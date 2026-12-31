@@ -318,7 +318,10 @@ public final class GameAdapterRunner {
         guard JsonValues.asInt(envelope["protocolVersion"]) == protocolVersion else {
             throw AdapterError("Unsupported adapter protocolVersion")
         }
-        if JsonValues.asBool(envelope["ok"]) == true {
+        guard let ok = JsonValues.asBool(envelope["ok"]) else {
+            throw AdapterError("Adapter response 'ok' field must be a boolean")
+        }
+        if ok {
             var res = (envelope["result"] as? [String: Any]) ?? [:]
             if let warns = res["preflightWarnings"] as? [Any] {
                 res["preflightWarnings"] = warns.map { redactText(String(describing: $0), secrets: secrets) }

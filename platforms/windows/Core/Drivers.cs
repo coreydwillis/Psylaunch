@@ -384,7 +384,11 @@ namespace Psylaunch
         {
             if (fmt == "bool_01") return (value is bool && (bool)value) ? "1" : "0";
             if (fmt == "bool_true_false") return (value is bool && (bool)value) ? "true" : "false";
-            if (fmt == "int") return Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            if (fmt == "int")
+            {
+                double d = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                return ((long)Math.Truncate(d)).ToString(CultureInfo.InvariantCulture);
+            }
             if (fmt == "float") return CanonicalFormat.FormatNumber(Convert.ToDouble(value, CultureInfo.InvariantCulture));
             if (fmt == "scaled_int")
             {
@@ -453,14 +457,16 @@ namespace Psylaunch
         public string DataDir { get; private set; }
         public string GameDir { get; private set; }
         public JsonStoreDriver JsonStore { get; private set; }
+        public GameAdapterRunner AdapterRunner { get; private set; }
         readonly Dictionary<string, IniDriver> _iniDrivers = new Dictionary<string, IniDriver>(StringComparer.Ordinal);
         readonly Dictionary<string, object> _memory = new Dictionary<string, object>(StringComparer.Ordinal);
 
-        public RuntimeSession(ResolvedManifest manifest, string dataDir, string gameDir)
+        public RuntimeSession(ResolvedManifest manifest, string dataDir, string gameDir, GameAdapterRunner adapterRunner = null)
         {
             Manifest = manifest;
             DataDir = Path.GetFullPath(dataDir);
             GameDir = Path.GetFullPath(gameDir);
+            AdapterRunner = adapterRunner;
 
             var schema = manifest.SettingsSchema;
             object storeObj;
@@ -541,12 +547,26 @@ namespace Psylaunch
         {
             ControlSpec ctrl;
             if (!Manifest.ControlsById.TryGetValue(controlId, out ctrl)) return null;
-            if (ctrl.Bind == null || ctrl.Type == "secret")
+            if (ctrl.Bind == null)
             {
                 object mv;
                 return _memory.TryGetValue(controlId, out mv) ? MiniJson.DeepClone(mv) : MiniJson.DeepClone(ctrl.DefaultValue);
             }
             string driver = StrProp(ctrl.Bind, "driver");
+            if (driver == "adapter")
+            {
+                string storage = StrProp(ctrl.Bind, "storage", "memory");
+                string settingKey = StrProp(ctrl.Bind, "settingKey", controlId);
+                if (ctrl.Type != "secret" && storage == "launcher_json")
+                    return JsonStore.Get(settingKey, ctrl.DefaultValue);
+                object av;
+                return _memory.TryGetValue(controlId, out av) ? MiniJson.DeepClone(av) : MiniJson.DeepClone(ctrl.DefaultValue);
+            }
+            if (ctrl.Type == "secret")
+            {
+                object sv;
+                return _memory.TryGetValue(controlId, out sv) ? MiniJson.DeepClone(sv) : MiniJson.DeepClone(ctrl.DefaultValue);
+            }
             if (driver == "launcher_json")
                 return JsonStore.Get(StrProp(ctrl.Bind, "key"), ctrl.DefaultValue);
             if (driver == "ini")
@@ -558,17 +578,49 @@ namespace Psylaunch
             return _memory.TryGetValue(controlId, out mem) ? MiniJson.DeepClone(mem) : MiniJson.DeepClone(ctrl.DefaultValue);
         }
 
-        public void SetValue(string controlId, object value, bool save = true)
+        public void SetValue(string controlId, object value, bool save = true, GameAdapterRunner adapterRunner = null)
         {
             ControlSpec ctrl;
             if (!Manifest.ControlsById.TryGetValue(controlId, out ctrl))
                 throw new KeyNotFoundException("Unknown control id: " + controlId);
-            if (ctrl.Bind == null || ctrl.Type == "secret")
+            if (ctrl.Bind == null)
             {
                 _memory[controlId] = MiniJson.DeepClone(value);
                 return;
             }
             string driver = StrProp(ctrl.Bind, "driver");
+            if (driver == "adapter")
+            {
+                string storage = StrProp(ctrl.Bind, "storage", "memory");
+                string settingKey = StrProp(ctrl.Bind, "settingKey", controlId);
+                if (ctrl.Type != "secret" && storage == "launcher_json")
+                {
+                    JsonStore.Set(settingKey, value, false);
+                    if (save) JsonStore.Save();
+                }
+                else
+                {
+                    _memory[controlId] = MiniJson.DeepClone(value);
+                }
+                var runner = adapterRunner ?? AdapterRunner;
+                if (runner != null)
+                {
+                    var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "settingKey", settingKey },
+                        { "value", value },
+                    };
+                    var res = runner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
+                    if (!res.Ok)
+                        throw new InvalidOperationException(res.ErrorMessage ?? "on_setting_changed failed");
+                }
+                return;
+            }
+            if (ctrl.Type == "secret")
+            {
+                _memory[controlId] = MiniJson.DeepClone(value);
+                return;
+            }
             if (driver == "launcher_json")
             {
                 bool eph = BoolProp(ctrl.Bind, "ephemeral");
@@ -687,33 +739,38 @@ namespace Psylaunch
                     foreach (var w in (IList<object>)warnObj) plan.PreflightWarnings.Add(Convert.ToString(w, CultureInfo.InvariantCulture));
             }
 
-            foreach (var kv in Manifest.ControlsById)
+            foreach (var tab in Manifest.Tabs)
             {
-                var ctrl = kv.Value;
-                if (ctrl.Bind == null || ctrl.Type == "secret" || StrProp(ctrl.Bind, "driver") != "launch_plan")
-                    continue;
-                object val = GetValue(ctrl.Id);
-                string envVar = StrProp(ctrl.Bind, "envVar", null);
-                if (!string.IsNullOrEmpty(envVar))
+                foreach (var sec in tab.Sections)
                 {
-                    if (val is bool) plan.Env[envVar] = (bool)val ? "1" : "0";
-                    else if (val != null) plan.Env[envVar] = Convert.ToString(val, CultureInfo.InvariantCulture);
-                }
-                string arg = StrProp(ctrl.Bind, "arg", null);
-                if (!string.IsNullOrEmpty(arg))
-                {
-                    if (val is bool) { if ((bool)val && !plan.Args.Contains(arg)) plan.Args.Add(arg); }
-                    else if (val != null && !string.IsNullOrEmpty(Convert.ToString(val, CultureInfo.InvariantCulture)) && !plan.Args.Contains(arg))
-                        plan.Args.Add(arg);
-                }
-                string tpl = StrProp(ctrl.Bind, "argTemplate", null);
-                if (!string.IsNullOrEmpty(tpl) && val != null)
-                {
-                    string vs = Convert.ToString(val, CultureInfo.InvariantCulture);
-                    if (!string.IsNullOrEmpty(vs))
+                    foreach (var ctrl in sec.Controls)
                     {
-                        string rendered = tpl.Replace("{value}", vs);
-                        if (!plan.Args.Contains(rendered)) plan.Args.Add(rendered);
+                        if (ctrl.Bind == null || ctrl.Type == "secret" || StrProp(ctrl.Bind, "driver") != "launch_plan")
+                            continue;
+                        object val = GetValue(ctrl.Id);
+                        string envVar = StrProp(ctrl.Bind, "envVar", null);
+                        if (!string.IsNullOrEmpty(envVar))
+                        {
+                            if (val is bool) plan.Env[envVar] = (bool)val ? "1" : "0";
+                            else if (val != null) plan.Env[envVar] = Convert.ToString(val, CultureInfo.InvariantCulture);
+                        }
+                        string arg = StrProp(ctrl.Bind, "arg", null);
+                        if (!string.IsNullOrEmpty(arg))
+                        {
+                            if (val is bool) { if ((bool)val && !plan.Args.Contains(arg)) plan.Args.Add(arg); }
+                            else if (val != null && !string.IsNullOrEmpty(Convert.ToString(val, CultureInfo.InvariantCulture)) && !plan.Args.Contains(arg))
+                                plan.Args.Add(arg);
+                        }
+                        string tpl = StrProp(ctrl.Bind, "argTemplate", null);
+                        if (!string.IsNullOrEmpty(tpl) && val != null)
+                        {
+                            string vs = Convert.ToString(val, CultureInfo.InvariantCulture);
+                            if (!string.IsNullOrEmpty(vs))
+                            {
+                                string rendered = tpl.Replace("{value}", vs);
+                                if (!plan.Args.Contains(rendered)) plan.Args.Add(rendered);
+                            }
+                        }
                     }
                 }
             }

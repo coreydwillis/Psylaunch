@@ -128,6 +128,8 @@ class GameAdapterRunner:
             envelope = json.loads(proc.stdout)
         except json.JSONDecodeError as exc:
             raise AdapterError(f"Game adapter hook {hook!r} returned invalid JSON: {exc}") from exc
+        if not isinstance(envelope, dict):
+            raise AdapterError(f"Game adapter hook {hook!r} returned non-object JSON")
 
         return _parse_envelope(envelope, secrets, safe_stderr)
 
@@ -188,6 +190,8 @@ class GameAdapterRunner:
                     if not line:
                         continue
                     event = json.loads(line)
+                    if not isinstance(event, dict):
+                        raise AdapterError("prepare_install emitted non-object NDJSON")
                     ev_type = event.get("event")
                     if ev_type == "progress" and on_progress is not None:
                         on_progress(
@@ -202,6 +206,10 @@ class GameAdapterRunner:
             proc.kill()
             proc.wait()
             raise AdapterError(f"prepare_install emitted invalid NDJSON: {exc}") from exc
+        except AdapterError:
+            proc.kill()
+            proc.wait()
+            raise
         finally:
             timer.cancel()
             stderr_thread.join(timeout=2.0)
@@ -223,7 +231,10 @@ class GameAdapterRunner:
 def _parse_envelope(envelope: dict[str, Any], secrets: list[str] | None, safe_stderr: str) -> AdapterResult:
     if envelope.get("protocolVersion") != PROTOCOL_VERSION:
         raise AdapterError(f"Unsupported adapter protocolVersion: {envelope.get('protocolVersion')!r}")
-    if envelope.get("ok"):
+    ok_val = envelope.get("ok")
+    if not isinstance(ok_val, bool):
+        raise AdapterError("Adapter response 'ok' field must be a boolean")
+    if ok_val:
         result = dict(envelope.get("result") or {})
         if isinstance(result.get("preflightWarnings"), list):
             result["preflightWarnings"] = [redact_text(str(w), secrets) for w in result["preflightWarnings"]]

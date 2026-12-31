@@ -385,6 +385,43 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(AdapterError):
                 stubborn_runner.invoke("detect_game", data_dir=td)
 
+            # Reject non-object JSON response and non-boolean ok field
+            bad_arr = root / "bad_arr.py"
+            bad_arr.write_text("print('[]')\n", encoding="utf-8")
+            with self.assertRaises(AdapterError):
+                GameAdapterRunner([sys.executable, str(bad_arr)], root).invoke("detect_game", data_dir=td)
+
+            bad_ok = root / "bad_ok.py"
+            bad_ok.write_text("import json\nprint(json.dumps({'protocolVersion': 1, 'ok': 'false'}))\n", encoding="utf-8")
+            with self.assertRaises(AdapterError):
+                GameAdapterRunner([sys.executable, str(bad_ok)], root).invoke("detect_game", data_dir=td)
+
+            # Verify adapter-bound secret invokes on_setting_changed without persisting secret
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            rec_path = root / "recorded.json"
+            rec_script = root / "recorder.py"
+            rec_script.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                f"open({str(rec_path)!r}, 'w', encoding='utf-8').write(json.dumps(req['payload']))\n"
+                "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'applied': True, 'message': 'ok', 'needsRestart': False}}))\n",
+                encoding="utf-8",
+            )
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            sess = RuntimeSession(manifest, data_dir, game_dir)
+            rec_runner = GameAdapterRunner([sys.executable, str(rec_script)], root)
+            sess.set_value("access_token", secret, adapter_runner=rec_runner)
+            self.assertEqual(json.loads(rec_path.read_text(encoding="utf-8")), {"settingKey": "session.accessToken", "value": secret})
+            self.assertFalse((data_dir / "settings.json").exists())
+
+            # Verify INI int truncation
+            from psylaunch_core.drivers import format_ini_value
+
+            self.assertEqual(format_ini_value(95.9, "int"), "95")
+
     def test_safe_path_rejects_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -144,7 +144,7 @@ namespace Psylaunch
                         sb.Append((char)int.Parse(s.Substring(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
                         i += 4;
                         break;
-                    default: sb.Append(e); break;
+                    default: throw Error(s, i, "invalid escape");
                 }
             }
             throw Error(s, i, "unterminated string");

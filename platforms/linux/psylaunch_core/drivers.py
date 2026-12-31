@@ -328,10 +328,17 @@ def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0) -> str
 class RuntimeSession:
     """Coordinates manifest defaults, Config Drivers, predicates, and launch plan assembly."""
 
-    def __init__(self, manifest: ResolvedManifest, data_dir: Path, game_dir: Path) -> None:
+    def __init__(
+        self,
+        manifest: ResolvedManifest,
+        data_dir: Path,
+        game_dir: Path,
+        adapter_runner: GameAdapterRunner | None = None,
+    ) -> None:
         self.manifest = manifest
         self.data_dir = data_dir.resolve()
         self.game_dir = game_dir.resolve()
+        self.adapter_runner = adapter_runner
         schema = manifest.settings_schema
         store_rel = str(schema.get("storeFile") or "settings.json")
         store_path = resolve_safe_path(self.data_dir, store_rel, "settingsSchema.storeFile")
@@ -381,6 +388,12 @@ class RuntimeSession:
         if bind is None:
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         driver = bind.get("driver")
+        if driver == "adapter":
+            storage = str(bind.get("storage") or "memory")
+            setting_key = str(bind.get("settingKey") or control_id)
+            if ctrl.type != "secret" and storage == "launcher_json":
+                return self.json_store.get(setting_key, ctrl.default)
+            return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         if ctrl.type == "secret":
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         if driver == "launcher_json":
@@ -396,15 +409,47 @@ class RuntimeSession:
             )
         return copy.deepcopy(self._memory.get(control_id, ctrl.default))
 
-    def set_value(self, control_id: str, value: Any, *, save: bool = True) -> None:
+    def set_value(
+        self,
+        control_id: str,
+        value: Any,
+        *,
+        save: bool = True,
+        adapter_runner: GameAdapterRunner | None = None,
+    ) -> None:
         ctrl = self.manifest.controls_by_id.get(control_id)
         if ctrl is None:
             raise KeyError(f"Unknown control id: {control_id}")
         bind = ctrl.bind
-        if bind is None or ctrl.type == "secret":
+        if bind is None:
             self._memory[control_id] = copy.deepcopy(value)
             return
         driver = bind.get("driver")
+        if driver == "adapter":
+            storage = str(bind.get("storage") or "memory")
+            setting_key = str(bind.get("settingKey") or control_id)
+            if ctrl.type != "secret" and storage == "launcher_json":
+                self.json_store.set(setting_key, value, ephemeral=False)
+                if save:
+                    self.json_store.save()
+            else:
+                self._memory[control_id] = copy.deepcopy(value)
+            runner = adapter_runner if adapter_runner is not None else self.adapter_runner
+            if runner is not None:
+                res = runner.invoke(
+                    "on_setting_changed",
+                    game_dir=str(self.game_dir),
+                    data_dir=str(self.data_dir),
+                    settings=self.all_settings_snapshot(include_secrets=False),
+                    payload={"settingKey": setting_key, "value": value},
+                    secrets=self.collect_secret_values(),
+                )
+                if not res.ok:
+                    raise RuntimeError(res.error_message or "on_setting_changed failed")
+            return
+        if ctrl.type == "secret":
+            self._memory[control_id] = copy.deepcopy(value)
+            return
         if driver == "launcher_json":
             self.json_store.set(str(bind["key"]), value, ephemeral=bool(bind.get("ephemeral")))
             if save and not bind.get("ephemeral"):
@@ -510,27 +555,29 @@ class RuntimeSession:
                 env[str(k)] = str(v)
             warnings.extend(str(w) for w in result.result.get("preflightWarnings") or [])
 
-        for cid, ctrl in self.manifest.controls_by_id.items():
-            bind = ctrl.bind
-            if not bind or bind.get("driver") != "launch_plan" or ctrl.type == "secret":
-                continue
-            value = self.get_value(cid)
-            if "envVar" in bind:
-                env_name = str(bind["envVar"])
-                if isinstance(value, bool):
-                    env[env_name] = "1" if value else "0"
-                elif value is not None:
-                    env[env_name] = str(value)
-            if "arg" in bind:
-                flag = str(bind["arg"])
-                if isinstance(value, bool):
-                    if value and flag not in args:
-                        args.append(flag)
-                elif value not in (None, "") and flag not in args:
-                    args.append(flag)
-            if "argTemplate" in bind and value not in (None, ""):
-                rendered = str(bind["argTemplate"]).replace("{value}", str(value))
-                if rendered not in args:
-                    args.append(rendered)
+        for tab in self.manifest.tabs:
+            for sec in tab.sections:
+                for ctrl in sec.controls:
+                    bind = ctrl.bind
+                    if not bind or bind.get("driver") != "launch_plan" or ctrl.type == "secret":
+                        continue
+                    value = self.get_value(ctrl.id)
+                    if "envVar" in bind:
+                        env_name = str(bind["envVar"])
+                        if isinstance(value, bool):
+                            env[env_name] = "1" if value else "0"
+                        elif value is not None:
+                            env[env_name] = str(value)
+                    if "arg" in bind:
+                        flag = str(bind["arg"])
+                        if isinstance(value, bool):
+                            if value and flag not in args:
+                                args.append(flag)
+                        elif value not in (None, "") and flag not in args:
+                            args.append(flag)
+                    if "argTemplate" in bind and value not in (None, ""):
+                        rendered = str(bind["argTemplate"]).replace("{value}", str(value))
+                        if rendered not in args:
+                            args.append(rendered)
 
         return LaunchPlan(executable=executable, args=args, cwd=cwd, env=env, preflight_warnings=warnings)

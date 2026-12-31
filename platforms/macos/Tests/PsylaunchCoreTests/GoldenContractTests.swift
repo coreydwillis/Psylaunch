@@ -324,6 +324,33 @@ final class GoldenContractTests: XCTestCase {
 
             XCTAssertFalse(ManifestLoader.evaluatePredicate(["setting": "flag", "equals": 1], getSetting: { _ in true }, getCapability: { _ in false }))
             XCTAssertTrue(ManifestLoader.evaluatePredicate(["setting": "flag", "notEquals": 1], getSetting: { _ in true }, getCapability: { _ in false }))
+            XCTAssertEqual(IniDriver.formatValue(95.9, format: "int"), "95")
+
+            let badArr = td.appendingPathComponent("bad_arr.py")
+            try "print('[]')\n".write(to: badArr, atomically: true, encoding: .utf8)
+            let badArrRunner = try GameAdapterRunner(command: ["python3", badArr.path], manifestDir: td, platform: "macos", environment: "native")
+            XCTAssertThrowsError(try badArrRunner.invoke(hook: "detect_game", dataDir: td.path))
+
+            let badOk = td.appendingPathComponent("bad_ok.py")
+            try "import json\nprint(json.dumps({'protocolVersion': 1, 'ok': 'false'}))\n".write(to: badOk, atomically: true, encoding: .utf8)
+            let badOkRunner = try GameAdapterRunner(command: ["python3", badOk.path], manifestDir: td, platform: "macos", environment: "native")
+            XCTAssertThrowsError(try badOkRunner.invoke(hook: "detect_game", dataDir: td.path))
+
+            let secret = "swift-adapter-secret-42"
+            let recURL = td.appendingPathComponent("recorded.json")
+            let recScript = td.appendingPathComponent("recorder.py")
+            let recBody = "import json, sys\nreq = json.loads(sys.stdin.read())\nopen('\(recURL.path)', 'w', encoding='utf-8').write(json.dumps(req['payload']))\nprint(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'applied': True, 'message': 'ok', 'needsRestart': False}}))\n"
+            try recBody.write(to: recScript, atomically: true, encoding: .utf8)
+            let recRunner = try GameAdapterRunner(command: ["python3", recScript.path], manifestDir: td, platform: "macos", environment: "native")
+            let secDataDir = td.appendingPathComponent("sec-data")
+            let secGameDir = td.appendingPathComponent("sec-game")
+            let secSess = try RuntimeSession(manifest: manifest, dataDir: secDataDir, gameDir: secGameDir)
+            try secSess.setValue("access_token", value: secret, adapterRunner: recRunner)
+            let recData = try Data(contentsOf: recURL)
+            let recObj = try XCTUnwrap(JSONSerialization.jsonObject(with: recData) as? [String: Any])
+            XCTAssertEqual(recObj["settingKey"] as? String, "session.accessToken")
+            XCTAssertEqual(recObj["value"] as? String, secret)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: secDataDir.appendingPathComponent("settings.json").path))
         }
     }
 }

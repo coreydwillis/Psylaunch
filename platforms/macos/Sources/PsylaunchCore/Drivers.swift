@@ -350,13 +350,15 @@ public final class RuntimeSession {
     public let dataDir: URL
     public let gameDir: URL
     public let jsonStore: JsonStoreDriver
+    public let adapterRunner: GameAdapterRunner?
     private var iniDrivers: [URL: IniDriver] = [:]
     private var memory: [String: Any] = [:]
 
-    public init(manifest: ResolvedManifest, dataDir: URL, gameDir: URL) throws {
+    public init(manifest: ResolvedManifest, dataDir: URL, gameDir: URL, adapterRunner: GameAdapterRunner? = nil) throws {
         self.manifest = manifest
         self.dataDir = dataDir.standardizedFileURL.resolvingSymlinksInPath()
         self.gameDir = gameDir.standardizedFileURL.resolvingSymlinksInPath()
+        self.adapterRunner = adapterRunner
         try FileManager.default.createDirectory(at: self.dataDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: self.gameDir, withIntermediateDirectories: true)
 
@@ -403,10 +405,21 @@ public final class RuntimeSession {
 
     public func getValue(_ controlId: String) -> Any? {
         guard let ctrl = manifest.controlsById[controlId] else { return nil }
-        guard let bind = ctrl.bind, ctrl.type != "secret" else {
+        guard let bind = ctrl.bind else {
             return memory[controlId] ?? ctrl.defaultValue
         }
         let driver = (bind["driver"] as? String) ?? ""
+        if driver == "adapter" {
+            let storage = (bind["storage"] as? String) ?? "memory"
+            let settingKey = (bind["settingKey"] as? String) ?? controlId
+            if ctrl.type != "secret" && storage == "launcher_json" {
+                return jsonStore.get(settingKey, fallback: ctrl.defaultValue)
+            }
+            return memory[controlId] ?? ctrl.defaultValue
+        }
+        if ctrl.type == "secret" {
+            return memory[controlId] ?? ctrl.defaultValue
+        }
         if driver == "launcher_json", let key = bind["key"] as? String {
             return jsonStore.get(key, fallback: ctrl.defaultValue)
         }
@@ -422,15 +435,44 @@ public final class RuntimeSession {
         return memory[controlId] ?? ctrl.defaultValue
     }
 
-    public func setValue(_ controlId: String, value: Any?, save: Bool = true) throws {
+    public func setValue(_ controlId: String, value: Any?, save: Bool = true, adapterRunner overrideRunner: GameAdapterRunner? = nil) throws {
         guard let ctrl = manifest.controlsById[controlId] else {
             throw ManifestError("Unknown control id: \(controlId)")
         }
-        guard let bind = ctrl.bind, ctrl.type != "secret" else {
+        guard let bind = ctrl.bind else {
             if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
             return
         }
         let driver = (bind["driver"] as? String) ?? ""
+        if driver == "adapter" {
+            let storage = (bind["storage"] as? String) ?? "memory"
+            let settingKey = (bind["settingKey"] as? String) ?? controlId
+            if ctrl.type != "secret" && storage == "launcher_json" {
+                jsonStore.set(settingKey, value: value, ephemeral: false)
+                if save { try jsonStore.save() }
+            } else {
+                if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
+            }
+            if let runner = overrideRunner ?? adapterRunner {
+                let payload: [String: Any] = ["settingKey": settingKey, "value": value ?? NSNull()]
+                let res = try runner.invoke(
+                    hook: "on_setting_changed",
+                    gameDir: gameDir.path,
+                    dataDir: dataDir.path,
+                    settings: allSettingsSnapshot(includeSecrets: false),
+                    payload: payload,
+                    secrets: collectSecretValues()
+                )
+                guard res.ok else {
+                    throw AdapterError(res.errorMessage ?? "on_setting_changed failed")
+                }
+            }
+            return
+        }
+        if ctrl.type == "secret" {
+            if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
+            return
+        }
         if driver == "launcher_json", let key = bind["key"] as? String {
             let eph = JsonValues.asBool(bind["ephemeral"]) == true
             jsonStore.set(key, value: value, ephemeral: eph)
@@ -537,28 +579,32 @@ public final class RuntimeSession {
             warnings = (body["preflightWarnings"] as? [String]) ?? []
         }
 
-        for (cid, ctrl) in manifest.controlsById {
-            guard let bind = ctrl.bind, ctrl.type != "secret", (bind["driver"] as? String) == "launch_plan" else { continue }
-            let val = getValue(cid)
-            if let envVar = bind["envVar"] as? String, !envVar.isEmpty {
-                if let b = val.flatMap(JsonValues.asBool) {
-                    env[envVar] = b ? "1" : "0"
-                } else if let v = val {
-                    env[envVar] = String(describing: v)
-                }
-            }
-            if let arg = bind["arg"] as? String, !arg.isEmpty {
-                if let b = val.flatMap(JsonValues.asBool) {
-                    if b && !args.contains(arg) { args.append(arg) }
-                } else if let v = val, !String(describing: v).isEmpty && !args.contains(arg) {
-                    args.append(arg)
-                }
-            }
-            if let tpl = bind["argTemplate"] as? String, !tpl.isEmpty, let v = val {
-                let vs = String(describing: v)
-                if !vs.isEmpty {
-                    let rendered = tpl.replacingOccurrences(of: "{value}", with: vs)
-                    if !args.contains(rendered) { args.append(rendered) }
+        for tab in manifest.tabs {
+            for sec in tab.sections {
+                for ctrl in sec.controls {
+                    guard let bind = ctrl.bind, ctrl.type != "secret", (bind["driver"] as? String) == "launch_plan" else { continue }
+                    let val = getValue(ctrl.id)
+                    if let envVar = bind["envVar"] as? String, !envVar.isEmpty {
+                        if let b = val.flatMap(JsonValues.asBool) {
+                            env[envVar] = b ? "1" : "0"
+                        } else if let v = val {
+                            env[envVar] = String(describing: v)
+                        }
+                    }
+                    if let arg = bind["arg"] as? String, !arg.isEmpty {
+                        if let b = val.flatMap(JsonValues.asBool) {
+                            if b && !args.contains(arg) { args.append(arg) }
+                        } else if let v = val, !String(describing: v).isEmpty && !args.contains(arg) {
+                            args.append(arg)
+                        }
+                    }
+                    if let tpl = bind["argTemplate"] as? String, !tpl.isEmpty, let v = val {
+                        let vs = String(describing: v)
+                        if !vs.isEmpty {
+                            let rendered = tpl.replacingOccurrences(of: "{value}", with: vs)
+                            if !args.contains(rendered) { args.append(rendered) }
+                        }
+                    }
                 }
             }
         }

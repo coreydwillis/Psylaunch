@@ -442,6 +442,48 @@ namespace PsylaunchTests
                 var neqPred = new Dictionary<string, object>(StringComparer.Ordinal) { { "setting", "flag" }, { "notEquals", 1L } };
                 Assert(!ManifestLoader.EvaluatePredicate(eqPred, _ => true, _ => false), "bool true matched int 1");
                 Assert(ManifestLoader.EvaluatePredicate(neqPred, _ => true, _ => false), "bool true failed notEquals int 1");
+                Assert(IniDriver.FormatValue(95.9, "int", 1.0) == "95", "INI int format did not truncate 95.9 to 95");
+
+                bool badEscRejected = false;
+                try { MiniJson.Parse("\"\\q\""); }
+                catch (FormatException) { badEscRejected = true; }
+                Assert(badEscRejected, "MiniJson accepted invalid escape \\q");
+
+                string badArr = Path.Combine(td, "bad_arr.py");
+                File.WriteAllText(badArr, "print('[]')\n", new UTF8Encoding(false));
+                bool badArrRejected = false;
+                try { new GameAdapterRunner(new[] { "python3", badArr }, td, "windows", "native", 10000).Invoke("detect_game", null, td, null, null, null, null); }
+                catch (AdapterException) { badArrRejected = true; }
+                Assert(badArrRejected, "non-object adapter JSON was not rejected");
+
+                string badOk = Path.Combine(td, "bad_ok.py");
+                File.WriteAllText(badOk, "import json\nprint(json.dumps({'protocolVersion': 1, 'ok': 'false'}))\n", new UTF8Encoding(false));
+                bool badOkRejected = false;
+                try { new GameAdapterRunner(new[] { "python3", badOk }, td, "windows", "native", 10000).Invoke("detect_game", null, td, null, null, null, null); }
+                catch (AdapterException) { badOkRejected = true; }
+                Assert(badOkRejected, "non-boolean ok field was not rejected");
+
+                string secret = "win-adapter-secret-42";
+                string recPath = Path.Combine(td, "recorded.json");
+                string recScript = Path.Combine(td, "recorder.py");
+                string recEscaped = recPath.Replace("\\", "\\\\");
+                File.WriteAllText(
+                    recScript,
+                    "import json, sys\n" +
+                    "req = json.loads(sys.stdin.read())\n" +
+                    "open('" + recEscaped + "', 'w', encoding='utf-8').write(json.dumps(req['payload']))\n" +
+                    "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'applied': True, 'message': 'ok', 'needsRestart': False}}))\n",
+                    new UTF8Encoding(false));
+                string secData = Path.Combine(td, "sec-data");
+                string secGame = Path.Combine(td, "sec-game");
+                Directory.CreateDirectory(secData);
+                Directory.CreateDirectory(secGame);
+                var recRunner = new GameAdapterRunner(new[] { "python3", recScript }, td, "windows", "native", 10000);
+                var secSess = new RuntimeSession(manifest, secData, secGame);
+                secSess.SetValue("access_token", secret, true, recRunner);
+                var recObj = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(recPath, Encoding.UTF8));
+                Assert((string)recObj["settingKey"] == "session.accessToken" && (string)recObj["value"] == secret, "adapter binding did not fire on_setting_changed");
+                Assert(!File.Exists(Path.Combine(secData, "settings.json")), "secret adapter binding wrote settings.json");
             });
             Console.WriteLine("PASS strict_store_inline_and_reload");
         }

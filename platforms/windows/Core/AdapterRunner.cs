@@ -375,7 +375,11 @@ namespace Psylaunch
                 throw new AdapterException("Unsupported adapter protocolVersion");
             }
             object okObj;
-            bool ok = envelope.TryGetValue("ok", out okObj) && (okObj is bool) && (bool)okObj;
+            if (!envelope.TryGetValue("ok", out okObj) || !(okObj is bool))
+            {
+                throw new AdapterException("Adapter response 'ok' field must be a boolean");
+            }
+            bool ok = (bool)okObj;
             if (ok)
             {
                 object resObj;

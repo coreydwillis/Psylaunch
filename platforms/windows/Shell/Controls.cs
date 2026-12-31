@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Psylaunch.Shell
@@ -669,56 +670,282 @@ namespace Psylaunch.Shell
             return Math.Max(Theme.S(22), y);
         }
 
+        static class GamepadPoller
+        {
+            [StructLayout(LayoutKind.Sequential)]
+            struct XInputGamepad
+            {
+                public ushort wButtons;
+                public byte bLeftTrigger;
+                public byte bRightTrigger;
+                public short sThumbLX;
+                public short sThumbLY;
+                public short sThumbRX;
+                public short sThumbRY;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct XInputState
+            {
+                public uint dwPacketNumber;
+                public XInputGamepad Gamepad;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct JoyInfoEx
+            {
+                public uint dwSize;
+                public uint dwFlags;
+                public uint dwXpos;
+                public uint dwYpos;
+                public uint dwZpos;
+                public uint dwRpos;
+                public uint dwUpos;
+                public uint dwVpos;
+                public uint dwButtons;
+                public uint dwButtonNumber;
+                public uint dwPOV;
+                public uint dwReserved1;
+                public uint dwReserved2;
+            }
+
+            [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
+            static extern uint XInputGetState(uint dwUserIndex, out XInputState pState);
+
+            [DllImport("winmm.dll", EntryPoint = "joyGetPosEx")]
+            static extern uint JoyGetPosEx(uint uJoyID, ref JoyInfoEx pji);
+
+            public static List<string> GetPressedButtons()
+            {
+                var pressed = new List<string>();
+                try
+                {
+                    for (uint i = 0; i < 4; i++)
+                    {
+                        XInputState state;
+                        if (XInputGetState(i, out state) != 0) continue;
+                        ushort b = state.Gamepad.wButtons;
+                        if ((b & 0x1000) != 0) pressed.Add("PadA");
+                        if ((b & 0x2000) != 0) pressed.Add("PadB");
+                        if ((b & 0x4000) != 0) pressed.Add("PadX");
+                        if ((b & 0x8000) != 0) pressed.Add("PadY");
+                        if ((b & 0x0100) != 0) pressed.Add("PadLB");
+                        if ((b & 0x0200) != 0) pressed.Add("PadRB");
+                        if ((b & 0x0020) != 0) pressed.Add("PadBack");
+                        if ((b & 0x0010) != 0) pressed.Add("PadStart");
+                        if ((b & 0x0040) != 0) pressed.Add("PadLStick");
+                        if ((b & 0x0080) != 0) pressed.Add("PadRStick");
+                        if ((b & 0x0001) != 0) pressed.Add("PadDPadUp");
+                        if ((b & 0x0002) != 0) pressed.Add("PadDPadDown");
+                        if ((b & 0x0004) != 0) pressed.Add("PadDPadLeft");
+                        if ((b & 0x0008) != 0) pressed.Add("PadDPadRight");
+                        if (state.Gamepad.bLeftTrigger > 140) pressed.Add("PadLT");
+                        if (state.Gamepad.bRightTrigger > 140) pressed.Add("PadRT");
+                    }
+                    if (pressed.Count > 0) return pressed;
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+
+                try
+                {
+                    for (uint id = 0; id < 4; id++)
+                    {
+                        var info = new JoyInfoEx { dwSize = (uint)Marshal.SizeOf(typeof(JoyInfoEx)), dwFlags = 0x80 };
+                        if (JoyGetPosEx(id, ref info) != 0) continue;
+                        for (int bit = 0; bit < 16; bit++)
+                        {
+                            if ((info.dwButtons & (1u << bit)) != 0)
+                                pressed.Add("PadButton" + (bit + 1).ToString(CultureInfo.InvariantCulture));
+                        }
+                    }
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                return pressed;
+            }
+        }
+
         static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged)
         {
             using (var dlg = new Form
             {
                 Text = binding.Title,
                 StartPosition = FormStartPosition.CenterParent,
-                Size = new Size(Theme.S(460), Theme.S(320)),
+                Size = new Size(Theme.S(480), Theme.S(380)),
                 BackColor = Theme.Window,
                 MinimizeBox = false,
                 MaximizeBox = false,
+                KeyPreview = true,
             })
+            using (var padTimer = new Timer { Interval = 30 })
             {
-                var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoScroll = true, Padding = new Padding(Theme.S(14)) };
+                var working = new Dictionary<string, object>(StringComparer.Ordinal);
                 var map = binding.Getter() as IDictionary<string, object>;
-                if (map == null || map.Count == 0)
+                if (map != null)
                 {
-                    panel.Controls.Add(new InkLabel { Text = Ui(ui, "ui.rebind.default_summary", "Default bindings"), Font = Theme.Body, Ink = Ink.Secondary, AutoSize = true });
+                    foreach (var kv in map)
+                        working[kv.Key] = kv.Value == null ? "" : kv.Value.ToString();
                 }
-                else
+
+                var panel = new FlowLayoutPanel
                 {
-                    var working = new Dictionary<string, object>(map, StringComparer.Ordinal);
-                    foreach (var kv in new List<KeyValuePair<string, object>>(working))
+                    Dock = DockStyle.Fill,
+                    FlowDirection = FlowDirection.TopDown,
+                    WrapContents = false,
+                    AutoScroll = true,
+                    Padding = new Padding(Theme.S(14)),
+                };
+                var addBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(48), BackColor = Theme.Card };
+                var txtAction = new TextBox
+                {
+                    Font = Theme.Body,
+                    Location = new Point(Theme.S(14), Theme.S(10)),
+                    Size = new Size(Theme.S(330), Theme.S(26)),
+                    AccessibleName = "Action name",
+                };
+                var btnAdd = new FluentButton
+                {
+                    Text = "Add",
+                    Location = new Point(Theme.S(354), Theme.S(8)),
+                    Width = Theme.S(96),
+                };
+                addBar.Controls.Add(txtAction);
+                addBar.Controls.Add(btnAdd);
+
+                var rowButtons = new Dictionary<string, FluentButton>(StringComparer.Ordinal);
+                string capturingAct = null;
+                var initialPadPressed = new HashSet<string>(StringComparer.Ordinal);
+
+                Action stopCapture = () =>
+                {
+                    padTimer.Stop();
+                    if (capturingAct != null)
                     {
-                        string act = kv.Key;
-                        string curKey = kv.Value == null ? "" : kv.Value.ToString();
-                        var row = new Panel { Width = Theme.S(410), Height = Theme.S(36), BackColor = Theme.Card };
-                        var lbl = new InkLabel { Text = act, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(8)), Size = new Size(Theme.S(220), Theme.S(22)) };
-                        var btn = new FluentButton { Text = curKey, Location = new Point(Theme.S(250), Theme.S(2)), Width = Theme.S(140) };
-                        btn.KeyDown += (s, ke) =>
+                        FluentButton prevBtn;
+                        if (rowButtons.TryGetValue(capturingAct, out prevBtn))
                         {
-                            if (ke.KeyCode == Keys.Escape) return;
-                            string next = ke.KeyCode.ToString();
-                            object prev = working[act];
-                            foreach (var other in new List<string>(working.Keys))
-                            {
-                                if (other != act && string.Equals(working[other] as string, next, StringComparison.OrdinalIgnoreCase))
-                                    working[other] = prev;
-                            }
-                            working[act] = next;
-                            btn.Text = next;
-                            binding.Setter(new Dictionary<string, object>(working, StringComparer.Ordinal));
-                            onChanged();
-                            ke.Handled = true;
-                        };
-                        row.Controls.Add(lbl);
-                        row.Controls.Add(btn);
-                        panel.Controls.Add(row);
+                            object val;
+                            string text = working.TryGetValue(capturingAct, out val) && val != null ? val.ToString() : "";
+                            prevBtn.Text = string.IsNullOrEmpty(text) ? "Unbound" : text;
+                        }
+                        capturingAct = null;
                     }
-                }
+                    initialPadPressed.Clear();
+                };
+
+                Action<string, string> commitBinding = (act, nextInput) =>
+                {
+                    object prevObj;
+                    string prev = working.TryGetValue(act, out prevObj) && prevObj != null ? prevObj.ToString() : "";
+                    foreach (var other in new List<string>(working.Keys))
+                    {
+                        if (other != act && string.Equals(working[other] as string, nextInput, StringComparison.OrdinalIgnoreCase))
+                            working[other] = prev;
+                    }
+                    working[act] = nextInput;
+                    binding.Setter(new Dictionary<string, object>(working, StringComparer.Ordinal));
+                    foreach (var kv in rowButtons)
+                    {
+                        object v;
+                        string t = working.TryGetValue(kv.Key, out v) && v != null ? v.ToString() : "";
+                        kv.Value.Text = string.IsNullOrEmpty(t) ? "Unbound" : t;
+                    }
+                    onChanged();
+                    stopCapture();
+                };
+
+                Action rebuildRows = () =>
+                {
+                    stopCapture();
+                    panel.SuspendLayout();
+                    panel.Controls.Clear();
+                    rowButtons.Clear();
+                    if (working.Count == 0)
+                    {
+                        panel.Controls.Add(new InkLabel { Text = Ui(ui, "ui.rebind.default_summary", "Default bindings"), Font = Theme.Body, Ink = Ink.Secondary, AutoSize = true });
+                    }
+                    else
+                    {
+                        var sortedKeys = new List<string>(working.Keys);
+                        sortedKeys.Sort(StringComparer.Ordinal);
+                        foreach (var actKey in sortedKeys)
+                        {
+                            string act = actKey;
+                            string curKey = working[act] == null ? "" : working[act].ToString();
+                            var row = new Panel { Width = Theme.S(426), Height = Theme.S(38), BackColor = Theme.Card, Margin = new Padding(0, 0, 0, Theme.S(6)) };
+                            var lbl = new InkLabel { Text = act, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(9)), Size = new Size(Theme.S(230), Theme.S(22)) };
+                            var btn = new FluentButton { Text = string.IsNullOrEmpty(curKey) ? "Unbound" : curKey, Location = new Point(Theme.S(256), Theme.S(3)), Width = Theme.S(156) };
+                            rowButtons[act] = btn;
+                            btn.Click += (s, e) =>
+                            {
+                                stopCapture();
+                                capturingAct = act;
+                                btn.Text = "...";
+                                initialPadPressed.Clear();
+                                foreach (var p in GamepadPoller.GetPressedButtons()) initialPadPressed.Add(p);
+                                padTimer.Start();
+                            };
+                            row.Controls.Add(lbl);
+                            row.Controls.Add(btn);
+                            panel.Controls.Add(row);
+                        }
+                    }
+                    panel.ResumeLayout();
+                };
+
+                Action addAction = () =>
+                {
+                    string name = (txtAction.Text ?? "").Trim();
+                    if (name.Length == 0) return;
+                    if (!working.ContainsKey(name))
+                    {
+                        working[name] = "";
+                        binding.Setter(new Dictionary<string, object>(working, StringComparer.Ordinal));
+                        onChanged();
+                        rebuildRows();
+                    }
+                    txtAction.Text = "";
+                };
+
+                btnAdd.Click += (s, e) => addAction();
+                txtAction.KeyDown += (s, ke) =>
+                {
+                    if (ke.KeyCode == Keys.Enter) { addAction(); ke.SuppressKeyPress = true; }
+                };
+
+                dlg.KeyDown += (s, ke) =>
+                {
+                    if (capturingAct == null) return;
+                    if (ke.KeyCode == Keys.Escape)
+                    {
+                        stopCapture();
+                    }
+                    else
+                    {
+                        commitBinding(capturingAct, ke.KeyCode.ToString());
+                    }
+                    ke.Handled = true;
+                    ke.SuppressKeyPress = true;
+                };
+
+                padTimer.Tick += (s, e) =>
+                {
+                    if (capturingAct == null) { padTimer.Stop(); return; }
+                    foreach (var p in GamepadPoller.GetPressedButtons())
+                    {
+                        if (!initialPadPressed.Contains(p))
+                        {
+                            commitBinding(capturingAct, p);
+                            break;
+                        }
+                    }
+                };
+
+                dlg.FormClosed += (s, e) => stopCapture();
+                rebuildRows();
                 dlg.Controls.Add(panel);
+                dlg.Controls.Add(addBar);
                 dlg.ShowDialog(owner);
             }
         }

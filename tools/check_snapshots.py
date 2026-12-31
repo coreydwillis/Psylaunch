@@ -7,9 +7,18 @@ import hashlib
 import json
 import struct
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LINUX_CORE_DIR = REPO_ROOT / "platforms" / "linux"
+if str(LINUX_CORE_DIR) not in sys.path:
+    sys.path.insert(0, str(LINUX_CORE_DIR))
+
+from psylaunch_core import RuntimeSession, load_manifest  # noqa: E402
+from psylaunch_core.manifest import DEFAULT_STD_PATH  # noqa: E402
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
@@ -51,13 +60,30 @@ def _read_png_info(path: Path) -> tuple[int, int, str, int]:
     return width, height, digest, samples
 
 
-def expected_pages(manifest_dir: Path) -> list[str]:
-    launcher = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
-    pages = ["home"]
-    for tab in launcher.get("tabs") or []:
-        if isinstance(tab, dict) and tab.get("id"):
-            pages.append(str(tab["id"]))
-    return pages
+def expected_pages(
+    manifest_dir: Path,
+    platform: str = "linux",
+    environment: str = "native",
+    std_catalog_path: Path = DEFAULT_STD_PATH,
+) -> list[str]:
+    manifest = load_manifest(
+        manifest_dir,
+        platform=platform,
+        environment=environment,
+        std_catalog_path=std_catalog_path,
+    )
+    with tempfile.TemporaryDirectory(prefix="psylaunch-pages-") as td:
+        data_dir = Path(td) / "data"
+        game_dir = Path(td) / "game"
+        data_dir.mkdir()
+        game_dir.mkdir()
+        inst_cap = manifest.capabilities.get("installer") or {}
+        for marker in inst_cap.get("fileMarkers") or []:
+            mp = game_dir / str(marker)
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mp.write_bytes(b"")
+        session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir)
+        return ["home"] + [tab.id for tab in manifest.tabs if session.is_visible(tab.visible_when)]
 
 
 def validate_snapshot_dir(
@@ -65,11 +91,13 @@ def validate_snapshot_dir(
     platform: str,
     snap_dir: Path,
     *,
+    environment: str = "native",
+    expected_scale: float | None = None,
     min_width: int = 800,
     min_height: int = 600,
 ) -> tuple[list[str], dict[str, Any]]:
     errors: list[str] = []
-    pages = expected_pages(manifest_dir)
+    pages = expected_pages(manifest_dir, platform=platform, environment=environment)
     info: dict[str, Any] = {"platform": platform, "dir": str(snap_dir), "pages": pages, "themes": {}}
 
     hashes_by_theme: dict[str, dict[str, str]] = {"light": {}, "dark": {}}
@@ -83,7 +111,12 @@ def validate_snapshot_dir(
                 errors.append(f"{layout_path.name}: ok is false (problems: {report.get('problems')})")
             if report.get("problems"):
                 errors.append(f"{layout_path.name}: layout problems detected: {report.get('problems')}")
-            info["themes"][theme] = {"scale": report.get("scale", 1.0), "ok": bool(report.get("ok"))}
+            actual_scale = float(report.get("scale", 1.0))
+            if expected_scale is not None and abs(actual_scale - expected_scale) > 0.02:
+                errors.append(f"{layout_path.name}: expected scale {expected_scale}, got {actual_scale}")
+            if "pages" in report and list(report.get("pages") or []) != pages:
+                errors.append(f"{layout_path.name}: expected pages {pages}, got {report.get('pages')}")
+            info["themes"][theme] = {"scale": actual_scale, "ok": bool(report.get("ok"))}
 
         seen_theme_hashes: dict[str, str] = {}
         for page in pages:
@@ -123,18 +156,18 @@ def render_all_platforms_summary(manifest_dir: Path, root_dir: Path) -> tuple[li
         "| :--- | :--- | :---: | :---: | :---: | :---: |",
     ]
     suites = [
-        ("demo-game", "linux", root_dir / "linux" / "demo"),
-        ("demo-game", "macos", root_dir / "macos" / "demo"),
-        ("demo-game (100%)", "windows", root_dir / "windows" / "dpi-100"),
-        ("demo-game (150%)", "windows", root_dir / "windows" / "dpi-150"),
-        ("demo-game (200%)", "windows", root_dir / "windows" / "dpi-200"),
+        ("demo-game", "linux", root_dir / "linux" / "demo", 1.0),
+        ("demo-game", "macos", root_dir / "macos" / "demo", 1.0),
+        ("demo-game (100%)", "windows", root_dir / "windows" / "dpi-100", 1.0),
+        ("demo-game (150%)", "windows", root_dir / "windows" / "dpi-150", 1.5),
+        ("demo-game (200%)", "windows", root_dir / "windows" / "dpi-200", 2.0),
     ]
-    for label, plat, path in suites:
+    for label, plat, path, exp_scale in suites:
         if not path.is_dir():
             errors.append(f"Missing snapshot directory for {label} ({plat}): {path}")
             lines.append(f"| {label} | {plat} | - | missing | missing | FAILED |")
             continue
-        errs, info = validate_snapshot_dir(manifest_dir, plat, path)
+        errs, info = validate_snapshot_dir(manifest_dir, plat, path, expected_scale=exp_scale)
         errors.extend(f"[{label}/{plat}] {e}" for e in errs)
         scale = info["themes"].get("light", {}).get("scale", 1.0)
         count = len(info["pages"])
@@ -150,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--platform", choices=("linux", "macos", "windows"))
+    parser.add_argument("--environment", choices=("native", "flatpak", "steam_deck"), default="native")
+    parser.add_argument("--expected-scale", type=float, default=None)
     parser.add_argument("--dir", type=Path)
     parser.add_argument("--all-platforms", type=Path)
     parser.add_argument("--summary-out", type=Path)
@@ -171,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
         args.manifest,
         args.platform,
         args.dir,
+        environment=args.environment,
+        expected_scale=args.expected_scale,
         min_width=args.min_width,
         min_height=args.min_height,
     )

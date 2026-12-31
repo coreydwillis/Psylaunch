@@ -49,21 +49,14 @@ namespace Psylaunch.Shell
                 AtomicFiles.WriteText(planOut, MiniJson.Write(payload, true));
             if (dryRun) return 0;
 
-            string exe = plan.Executable;
-            if (!string.IsNullOrEmpty(exe) && !Path.IsPathRooted(exe))
-            {
-                string local = Path.Combine(plan.Cwd, exe);
-                if (File.Exists(local)) exe = local;
-            }
+            string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return 1;
             var psi = new ProcessStartInfo(exe)
             {
                 WorkingDirectory = plan.Cwd,
                 UseShellExecute = false,
+                Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
             };
-            var quoted = new List<string>();
-            foreach (var a in plan.Args) quoted.Add(a.Contains(" ") ? "\"" + a + "\"" : a);
-            psi.Arguments = string.Join(" ", quoted.ToArray());
             foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
             using (var proc = Process.Start(psi))
             {

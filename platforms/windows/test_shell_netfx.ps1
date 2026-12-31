@@ -40,7 +40,7 @@ foreach ($scaleSpec in @(@("dpi-100", "1.0"), @("dpi-150", "1.5"), @("dpi-200", 
             throw "Snapshot failed ($theme @ $($scaleSpec[1])x, exit $($p.ExitCode))"
         }
     }
-    & $py (Join-Path $root "tools\check_snapshots.py") --manifest $demo --platform windows --dir $sub
+    & $py (Join-Path $root "tools\check_snapshots.py") --manifest $demo --platform windows --expected-scale $($scaleSpec[1]) --dir $sub
     if ($LASTEXITCODE -ne 0) { throw "Snapshot validation failed for $($scaleSpec[0])" }
 }
 
@@ -55,7 +55,7 @@ foreach ($theme in "light", "dark") {
         throw "Stress snapshot failed ($theme, exit $($p.ExitCode))"
     }
 }
-& $py (Join-Path $root "tools\check_snapshots.py") --manifest $stress --platform windows --dir $stressDir
+& $py (Join-Path $root "tools\check_snapshots.py") --manifest $stress --platform windows --expected-scale 1.0 --dir $stressDir
 if ($LASTEXITCODE -ne 0) { throw "Stress snapshot validation failed" }
 
 Write-Host "ALL WINDOWS SHELL CHECKS PASSED"

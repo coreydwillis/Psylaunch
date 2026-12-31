@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Psylaunch.Shell
@@ -15,7 +16,6 @@ namespace Psylaunch.Shell
         readonly ResolvedManifest _manifest;
         readonly GameAdapterRunner _runner;
         readonly string _themeArg;
-        string _gameDirOverride;
         string _launchState = "idle";
         Process _gameProc;
         readonly Timer _procTimer = new Timer { Interval = 250 };
@@ -137,7 +137,7 @@ namespace Psylaunch.Shell
 
         string EffectiveGameDir()
         {
-            return !string.IsNullOrEmpty(_gameDirOverride) ? _gameDirOverride : _session.GameDir;
+            return _session.GameDir;
         }
 
         bool GameReady()
@@ -184,10 +184,30 @@ namespace Psylaunch.Shell
                 nav.Click += (s, e) => ShowPage(tid);
                 _navItems[tid] = nav;
                 _navContainer.Controls.Add(nav);
+            }
+            BuildTabPages();
+        }
 
+        void BuildTabPages()
+        {
+            foreach (var kv in _tabPages)
+            {
+                _contentHost.Controls.Remove(kv.Value);
+                kv.Value.Dispose();
+            }
+            _tabPages.Clear();
+            _tabSections.Clear();
+            _renderedControls.Clear();
+            _hostingControls.Clear();
+            _sectionPredicates.Clear();
+            _hostingPage = null;
+
+            foreach (var tab in _manifest.Tabs)
+            {
+                string tid = tab.Id;
                 if (tab.Kind == "hosting")
                 {
-                    _hostingPage = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, AutoScroll = true, Visible = false };
+                    _hostingPage = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, AutoScroll = true, Visible = (_activePage == tid) };
                     _tabPages[tid] = _hostingPage;
                     _contentHost.Controls.Add(_hostingPage);
                     RebuildHostingPage();
@@ -195,6 +215,7 @@ namespace Psylaunch.Shell
                 else
                 {
                     var page = BuildSettingsPage(tab);
+                    page.Visible = (_activePage == tid);
                     _tabPages[tid] = page;
                     _contentHost.Controls.Add(page);
                 }
@@ -236,6 +257,8 @@ namespace Psylaunch.Shell
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
+                            if (capturedCtrl.BuiltinAction == "choose_game_folder" && v is string && !string.IsNullOrEmpty((string)v))
+                                _session.SetGameDir((string)v);
                             _session.SetValue(capturedCtrl.Id, v, true, _runner);
                             if (capturedCtrl.Id == "appearance" && v is string)
                             {
@@ -362,8 +385,10 @@ namespace Psylaunch.Shell
             }
             int sp = Theme.S(12);
             int sw = _sidebar.ClientSize.Width;
-            _brandLbl.SetBounds(sp, sp, Math.Max(Theme.S(60), sw - sp * 2), Theme.S(26));
-            _searchBox.SetBounds(sp, _brandLbl.Bottom + Theme.S(6), Math.Max(Theme.S(60), sw - sp * 2), Theme.S(26));
+            int brandW = Math.Max(Theme.S(60), sw - sp * 2);
+            int brandH = Math.Max(Theme.S(26), RowCard.MeasureTextHeight(_brandLbl.Text, _brandLbl.Font, brandW));
+            _brandLbl.SetBounds(sp, sp, brandW, brandH);
+            _searchBox.SetBounds(sp, _brandLbl.Bottom + Theme.S(6), brandW, Theme.S(26));
             int belowSearch = _searchBox.Bottom + Theme.S(8);
             if (_searchResults.Visible)
             {
@@ -562,7 +587,7 @@ namespace Psylaunch.Shell
             string picked = FolderPicker.Pick(this, Ui("ui.home.choose_game", "Choose Game"), EffectiveGameDir(), true);
             if (!string.IsNullOrEmpty(picked))
             {
-                _gameDirOverride = picked;
+                _session.SetGameDir(picked);
                 SetStatus(picked);
                 RefreshAll();
             }
@@ -577,22 +602,34 @@ namespace Psylaunch.Shell
         void StartGame()
         {
             if (_launchState != "idle") return;
+            bool ready;
+            string statusTitle, statusSub;
+            UITreeBuilder.DetectGameEditionStatus(_session, out ready, out statusTitle, out statusSub);
+            if (!ready)
+            {
+                SetStatus(statusSub);
+                return;
+            }
             LaunchPlan plan;
             try { plan = _session.AssembleLaunchPlan(_runner); }
             catch (Exception ex) { SetStatus(ex.Message); return; }
             if (string.IsNullOrEmpty(plan.Executable)) return;
+            string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            {
+                SetStatus("Launch executable not found: " + plan.Executable);
+                return;
+            }
             _launchState = "starting";
             RefreshAll();
             try
             {
-                var psi = new ProcessStartInfo(plan.Executable)
+                var psi = new ProcessStartInfo(exe)
                 {
                     WorkingDirectory = plan.Cwd,
                     UseShellExecute = false,
+                    Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
                 };
-                var quoted = new List<string>();
-                foreach (var a in plan.Args) quoted.Add(a.Contains(" ") ? "\"" + a + "\"" : a);
-                psi.Arguments = string.Join(" ", quoted.ToArray());
                 foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
                 _gameProc = Process.Start(psi);
                 _launchState = "running";
@@ -769,6 +806,54 @@ namespace Psylaunch.Shell
             };
             AtomicFiles.WriteText(Path.Combine(folder, "windows-layout-" + mode + ".json"), MiniJson.Write(report, true));
             return problems.Count == 0 ? 0 : 1;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_DPICHANGED = 0x02E0;
+            if (m.Msg == WM_DPICHANGED && m.LParam != IntPtr.Zero)
+            {
+                int newDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
+                int left = Marshal.ReadInt32(m.LParam, 0);
+                int top = Marshal.ReadInt32(m.LParam, 4);
+                int right = Marshal.ReadInt32(m.LParam, 8);
+                int bottom = Marshal.ReadInt32(m.LParam, 12);
+                base.WndProc(ref m);
+                if (Theme.UpdateMonitorDpi(newDpi))
+                {
+                    RebuildForScaleChange(new Rectangle(left, top, Math.Max(100, right - left), Math.Max(100, bottom - top)));
+                }
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        void RebuildForScaleChange(Rectangle suggestedBounds)
+        {
+            SuspendLayout();
+            Font = Theme.Body;
+            MinimumSize = new Size(Theme.S(760), Theme.S(540));
+            _brandLbl.Font = Theme.BodyStrong;
+            _searchBox.Font = Theme.Body;
+            _header.Height = Theme.S(52);
+            _headerTitle.Font = Theme.Subtitle;
+            _btnRestore.Font = Theme.Body;
+            _btnRestore.Height = Theme.S(32);
+            _btnRestore.Width = _btnRestore.IdealWidth(128);
+            _statusBar.Height = Theme.S(28);
+            _statusLabel.Font = Theme.Caption;
+            _statusLabel.Padding = new Padding(Theme.S(14), Theme.S(6), Theme.S(14), 0);
+            foreach (var nav in _navItems.Values)
+            {
+                nav.Font = Theme.Body;
+                nav.Height = Theme.S(38);
+            }
+            _homePanel.ApplyScale();
+            BuildTabPages();
+            Bounds = suggestedBounds;
+            ResumeLayout(true);
+            RefreshAll();
+            ShowPage(_activePage);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)

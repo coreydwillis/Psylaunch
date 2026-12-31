@@ -26,7 +26,6 @@ final class LauncherViewModel: ObservableObject {
     @Published var activeRebindTitle: String? = nil
 
     private var gameProcess: Process? = nil
-    private var gameDirOverride: URL? = nil
     private var activeObserver: NSObjectProtocol? = nil
 
     init(manifest: ResolvedManifest, session: RuntimeSession, adapterRunner: GameAdapterRunner?, theme: String) {
@@ -64,7 +63,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     var effectiveGameDir: URL {
-        gameDirOverride ?? session.gameDir
+        session.gameDir
     }
 
     var editionStatus: (ready: Bool, title: String, subtitle: String) {
@@ -102,6 +101,11 @@ final class LauncherViewModel: ObservableObject {
 
     func setControlValue(_ controlId: String, value: Any?) {
         do {
+            if manifest.controlsById[controlId]?.builtinAction == "choose_game_folder",
+               let path = value as? String,
+               !path.isEmpty {
+                session.setGameDir(URL(fileURLWithPath: path))
+            }
             try session.setValue(controlId, value: value, save: true, adapterRunner: adapterRunner)
             if controlId == "appearance", let themeVal = value as? String {
                 SnapshotRenderer.applyAppearance(theme: themeVal)
@@ -202,6 +206,12 @@ final class LauncherViewModel: ObservableObject {
         NSWorkspace.shared.open(effectiveGameDir)
     }
 
+    func selectGameFolder(_ url: URL) {
+        session.setGameDir(url)
+        statusMessage = url.path
+        bump()
+    }
+
     func chooseGameFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -209,21 +219,29 @@ final class LauncherViewModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.title = ui("ui.home.choose_game", fallback: "Choose Game")
         if panel.runModal() == .OK, let url = panel.url {
-            gameDirOverride = url
-            statusMessage = url.path
-            bump()
+            selectGameFolder(url)
         }
     }
 
     func launchGame() {
         guard launchState == .idle else { return }
+        let status = editionStatus
+        guard status.ready else {
+            statusMessage = status.subtitle
+            return
+        }
         do {
             let plan = try session.assembleLaunchPlan(adapterRunner: adapterRunner)
             guard !plan.executable.isEmpty else { return }
+            let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
+            guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
+                statusMessage = "Launch executable not found: \(plan.executable)"
+                return
+            }
             launchState = .starting
             bump()
             let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: plan.executable)
+            proc.executableURL = exeURL
             proc.arguments = plan.args
             proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
             var env = ProcessInfo.processInfo.environment

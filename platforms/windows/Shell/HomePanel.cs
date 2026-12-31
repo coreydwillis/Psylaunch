@@ -92,6 +92,21 @@ namespace Psylaunch.Shell
             return Theme.GlyphInfo;
         }
 
+        public int MeasureHeightForWidth(int width)
+        {
+            int rightX = width - Theme.S(14) - Theme.S(22);
+            if (!string.IsNullOrEmpty(Spec.Badge))
+            {
+                int bw = TextRenderer.MeasureText(Spec.Badge, Theme.Caption, new Size(int.MaxValue, Theme.S(22)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(16);
+                rightX -= bw + Theme.S(10);
+            }
+            int tx = Theme.S(48);
+            int tw = Math.Max(Theme.S(80), rightX - tx);
+            int th = TextRenderer.MeasureText(Spec.Title, Theme.BodyStrong, new Size(tw, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            int sh = string.IsNullOrEmpty(Spec.Subtitle) ? 0 : TextRenderer.MeasureText(Spec.Subtitle, Theme.Caption, new Size(tw, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            return Math.Max(Theme.S(60), th + sh + Theme.S(22));
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(Theme.Window);
@@ -247,7 +262,8 @@ namespace Psylaunch.Shell
             foreach (var card in RowCards)
             {
                 if (!card.Visible) continue;
-                card.SetBounds(x, y, colW, Theme.S(60));
+                int cardH = card.MeasureHeightForWidth(colW);
+                card.SetBounds(x, y, colW, cardH);
                 y = card.Bottom + Theme.S(6);
             }
 
@@ -256,6 +272,17 @@ namespace Psylaunch.Shell
             BtnChooseGame.Width = Math.Min(BtnChooseGame.IdealWidth(118), Math.Max(Theme.S(64), colW / 2));
             BtnChooseGame.SetBounds(_rectFooter.Right - BtnChooseGame.Width - Theme.S(14), _rectFooter.Y + (_rectFooter.Height - BtnChooseGame.Height) / 2, BtnChooseGame.Width, BtnChooseGame.Height);
             AutoScrollMinSize = new Size(0, _rectFooter.Bottom + Theme.S(20));
+        }
+
+        public void ApplyScale()
+        {
+            _btnMenu.Font = Theme.Body;
+            _btnMenu.Height = Theme.S(32);
+            _updateBar.Height = Theme.S(48);
+            BtnChooseGame.Font = Theme.Body;
+            BtnChooseGame.Height = Theme.S(32);
+            LayoutChildren();
+            Invalidate(true);
         }
 
         protected override void OnPaint(PaintEventArgs e)

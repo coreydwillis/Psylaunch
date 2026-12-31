@@ -556,6 +556,23 @@ namespace PsylaunchTests
 
                 session.RestoreTabDefaults("hosting");
                 Assert(session.GetHostingMode() == "coop", "restore hosting defaults failed");
+
+                string otherGame = Path.Combine(td, "other_game");
+                Directory.CreateDirectory(otherGame);
+                session.SetGameDir(otherGame);
+                Assert(session.GameDir == Path.GetFullPath(otherGame), "SetGameDir did not update GameDir");
+                bool ready2;
+                string st2, ss2;
+                UITreeBuilder.DetectGameEditionStatus(session, out ready2, out st2, out ss2);
+                Assert(!ready2, "missing marker should report not ready after SetGameDir");
+
+                string localExe = Path.Combine(otherGame, "local-bin.exe");
+                File.WriteAllBytes(localExe, new byte[0]);
+                Assert(GameAdapterRunner.ResolveLaunchExecutable("local-bin.exe", otherGame) == localExe, "ResolveLaunchExecutable failed for relative exe");
+                Assert(GameAdapterRunner.ResolveLaunchExecutable("local-bin", otherGame) == localExe, "ResolveLaunchExecutable failed for .exe fallback");
+
+                string joined = GameAdapterRunner.JoinQuotedArgs(new[] { "", "a b", "c\"d\\", "plain" });
+                Assert(joined == "\"\" \"a b\" \"c\\\"d\\\\\" plain", "JoinQuotedArgs mismatch: " + joined);
             });
             Console.WriteLine("PASS ui_tree_and_hosting");
         }

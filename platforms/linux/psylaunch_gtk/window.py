@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from psylaunch_core import (  # noqa: E402
     RuntimeSession,
     build_ui_tree,
     detect_game_edition_status,
+    resolve_launch_executable,
     search_settings,
     synthesize_hosting_sections,
 )
@@ -612,7 +614,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             except GLib.Error:
                 return
             if gf is not None and gf.get_path():
-                self.session.game_dir = Path(gf.get_path()).resolve()
+                self.session.set_game_dir(Path(gf.get_path()))
                 self._refresh_all()
 
         fd.select_folder(self, None, _done)
@@ -638,6 +640,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def _start_game(self) -> None:
         if self._launch_state != "idle":
             return
+        ready, _, status_sub = detect_game_edition_status(self.session)
+        if not ready:
+            self._set_status(status_sub)
+            return
         try:
             plan = self.session.assemble_launch_plan(self.runner)
         except Exception as exc:
@@ -645,10 +651,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         if not plan.executable:
             return
+        exe = resolve_launch_executable(plan.executable, plan.cwd)
+        env = os.environ.copy()
+        env.update(plan.env)
         self._launch_state = "starting"
         self._refresh_all()
         try:
-            self._game_proc = subprocess.Popen([plan.executable, *plan.args], cwd=plan.cwd)
+            self._game_proc = subprocess.Popen([exe, *plan.args], cwd=plan.cwd, env=env)
         except OSError as exc:
             self._launch_state = "idle"
             self._set_status(str(exc))
@@ -698,19 +707,44 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if root.get_width() <= 0 or root.get_height() <= 0:
             problems.append(f"{page_id}: root widget has zero size ({root.get_width()}x{root.get_height()})")
             return problems
+        require_mapped = bool(root.get_mapped())
         stack: list[Gtk.Widget] = [root]
         while stack:
             w = stack.pop()
-            if not w.get_visible():
+            if not w.get_visible() or (require_mapped and not w.get_mapped()):
                 continue
             if isinstance(w, Gtk.Label):
                 layout = w.get_layout()
                 if layout is not None and layout.is_ellipsized():
                     problems.append(f"{page_id}: ellipsized label {w.get_text()!r}")
+            direct_children: list[Gtk.Widget] = []
             child = w.get_first_child()
             while child is not None:
-                stack.append(child)
+                if child.get_visible() and (not require_mapped or child.get_mapped()):
+                    direct_children.append(child)
+                    stack.append(child)
                 child = child.get_next_sibling()
+            if isinstance(w, (Gtk.Box, Gtk.ListBox, Gtk.Grid, Gtk.FlowBox)) and not isinstance(
+                w, (Gtk.Overlay, Gtk.Stack, Adw.ViewStack, Gtk.ScrolledWindow)
+            ):
+                child_rects: list[tuple[Gtk.Widget, Graphene.Rect]] = []
+                for c in direct_children:
+                    ok, rect = c.compute_bounds(root)
+                    if ok and rect.get_width() > 1 and rect.get_height() > 1:
+                        child_rects.append((c, rect))
+                for i in range(len(child_rects)):
+                    a, ra = child_rects[i]
+                    for j in range(i + 1, len(child_rects)):
+                        b, rb = child_rects[j]
+                        if (
+                            ra.get_x() < rb.get_x() + rb.get_width() - 1.5
+                            and ra.get_x() + ra.get_width() > rb.get_x() + 1.5
+                            and ra.get_y() < rb.get_y() + rb.get_height() - 1.5
+                            and ra.get_y() + ra.get_height() > rb.get_y() + 1.5
+                        ):
+                            problems.append(
+                                f"{page_id}: overlapping sibling widgets {type(a).__name__} and {type(b).__name__} in {type(w).__name__}"
+                            )
         return problems
 
     def _save_png(self, out_path: Path) -> None:

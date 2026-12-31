@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import struct
 from typing import Any, Callable
 
 import gi
@@ -49,7 +51,7 @@ class RenderedControl:
         refresh_fn: Callable[[Any], None],
         ui_strings: dict[str, str],
         data_dir: Path,
-        game_dir: Path,
+        game_dir_fn: Callable[[], Path],
         game_ready_fn: Callable[[], bool],
     ) -> None:
         self.binding = binding
@@ -58,7 +60,7 @@ class RenderedControl:
         self._refresh_fn = refresh_fn
         self._ui_strings = ui_strings
         self._data_dir = data_dir
-        self._game_dir = game_dir
+        self._game_dir_fn = game_dir_fn
         self._game_ready_fn = game_ready_fn
         self.accessible_label = binding.title
         self.accessible_description = ""
@@ -75,7 +77,7 @@ class RenderedControl:
             raw,
             builtin_action=self.binding.builtin_action,
             data_dir=self._data_dir,
-            game_dir=self._game_dir,
+            game_dir=self._game_dir_fn(),
             game_ready=self._game_ready_fn(),
         )
         fmt = format_control_value(
@@ -186,7 +188,7 @@ def build_control_widget(
             finally:
                 updating[0] = False
 
-        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "choice":
         labels = [opt.label for opt in binding.choices]
@@ -212,7 +214,7 @@ def build_control_widget(
             finally:
                 updating[0] = False
 
-        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "segmented":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -248,7 +250,7 @@ def build_control_widget(
                 updating[0] = False
 
         focus = first_btn if first_btn is not None else row
-        return RenderedControl(binding, row, focus, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, focus, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "slider":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -296,7 +298,7 @@ def build_control_widget(
             finally:
                 updating[0] = False
 
-        return RenderedControl(binding, row, scale, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, scale, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "text":
         row = Adw.EntryRow(title=binding.title, use_markup=False)
@@ -311,7 +313,7 @@ def build_control_widget(
             finally:
                 updating[0] = False
 
-        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "secret":
         row = Adw.PasswordEntryRow(title=binding.title, use_markup=False)
@@ -326,7 +328,7 @@ def build_control_widget(
             finally:
                 updating[0] = False
 
-        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "color":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -354,7 +356,7 @@ def build_control_widget(
             finally:
                 updating[0] = False
 
-        return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "path_picker":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -373,6 +375,8 @@ def build_control_widget(
                 except GLib.Error:
                     return
                 if gf is not None and gf.get_path():
+                    if binding.builtin_action == "choose_game_folder":
+                        session.set_game_dir(Path(gf.get_path()))
                     _wrap_change(binding.setter, gf.get_path())
 
             if binding.picker_mode == "directory":
@@ -400,14 +404,14 @@ def build_control_widget(
                 sub = str(val) if val else binding.subtitle
             row.set_subtitle(sub)
 
-        return RenderedControl(binding, row, btn_browse, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, btn_browse, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "action_row":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
         btn = Gtk.Button(label=binding.button_label or binding.title, valign=Gtk.Align.CENTER)
         btn.connect("clicked", lambda _b: on_action(binding))
         row.add_suffix(btn)
-        return RenderedControl(binding, row, btn, lambda _v: None, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, btn, lambda _v: None, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -421,7 +425,7 @@ def build_control_widget(
             elif isinstance(val, (dict, list)):
                 row.set_subtitle(f"{len(val)} bindings")
 
-        return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "ordered_list":
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -480,11 +484,94 @@ def build_control_widget(
             items = list(val) if isinstance(val, (list, tuple)) else []
             _rebuild(items)
 
-        return RenderedControl(binding, container, header, _refresh, ui, session.data_dir, session.game_dir, game_ready_fn)
+        return RenderedControl(binding, container, header, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     # Fallback for unexpected future control type (should be rejected by Gate 1)
     row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
-    return RenderedControl(binding, row, row, lambda _v: None, ui, session.data_dir, session.game_dir, game_ready_fn)
+    return RenderedControl(binding, row, row, lambda _v: None, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
+
+_LINUX_PAD_BUTTONS = (
+    "PadA",
+    "PadB",
+    "PadX",
+    "PadY",
+    "PadLB",
+    "PadRB",
+    "PadBack",
+    "PadStart",
+    "PadGuide",
+    "PadLStick",
+    "PadRStick",
+)
+
+
+class _LinuxPadCapture:
+    """Non-blocking Linux joystick (/dev/input/js*) event poller using Python stdlib only."""
+
+    def __init__(self, on_input: Callable[[str], None]) -> None:
+        self._on_input = on_input
+        self._fds: list[int] = []
+        self._source_id: int | None = None
+
+    def start(self) -> None:
+        self.stop()
+        for idx in range(4):
+            dev = f"/dev/input/js{idx}"
+            try:
+                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                self._fds.append(fd)
+            except OSError:
+                continue
+        if self._fds:
+            self._source_id = GLib.timeout_add(30, self._poll)
+
+    def _poll(self) -> bool:
+        if not self._fds:
+            self._source_id = None
+            return False
+        for fd in list(self._fds):
+            while True:
+                try:
+                    raw = os.read(fd, 8)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    if fd in self._fds:
+                        self._fds.remove(fd)
+                    break
+                if len(raw) < 8:
+                    break
+                _ts, value, etype, number = struct.unpack("<IhBB", raw)
+                if etype & 0x80:
+                    continue
+                if etype == 0x01 and value == 1:
+                    name = _LINUX_PAD_BUTTONS[number] if number < len(_LINUX_PAD_BUTTONS) else f"PadButton{number}"
+                    self.stop()
+                    self._on_input(name)
+                    return False
+                if etype == 0x02 and abs(value) > 22000:
+                    direction = "+" if value > 0 else "-"
+                    name = f"PadAxis{number}{direction}"
+                    self.stop()
+                    self._on_input(name)
+                    return False
+        return True
+
+    def stop(self) -> None:
+        if self._source_id is not None:
+            GLib.source_remove(self._source_id)
+            self._source_id = None
+        for fd in self._fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._fds.clear()
 
 
 def _open_rebind_dialog(
@@ -493,42 +580,112 @@ def _open_rebind_dialog(
     ui: dict[str, str],
     on_changed: Callable[[], None],
 ) -> None:
-    dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=460, default_height=340)
+    dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=460, default_height=360)
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+    rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    outer.append(rows_box)
+
     raw = binding.getter()
     cur_map: dict[str, str] = {}
     if isinstance(raw, dict):
         cur_map = {str(k): str(v) for k, v in raw.items()}
-    if not cur_map:
-        outer.append(Adw.ActionRow(title=ui.get("ui.rebind.default_summary", "Default bindings"), sensitive=False, use_markup=False))
-    else:
-        for action_name, key_name in cur_map.items():
+
+    row_refs: dict[str, tuple[Adw.ActionRow, Gtk.Button]] = {}
+    active_key_ctrl: list[tuple[Gtk.Widget, Gtk.EventControllerKey] | None] = [None]
+    active_action: list[str | None] = [None]
+
+    def _stop_capture() -> None:
+        pad_cap.stop()
+        if active_key_ctrl[0] is not None:
+            w, ctrl = active_key_ctrl[0]
+            w.remove_controller(ctrl)
+            active_key_ctrl[0] = None
+        if active_action[0] is not None and active_action[0] in row_refs:
+            row_refs[active_action[0]][1].set_label(cur_map.get(active_action[0], "") or "Unbound")
+        active_action[0] = None
+
+    def _commit_binding(act: str, new_input: str) -> None:
+        prev = cur_map.get(act, "")
+        for other_act, other_key in list(cur_map.items()):
+            if other_act != act and other_key == new_input:
+                cur_map[other_act] = prev
+        cur_map[act] = new_input
+        binding.setter(dict(cur_map))
+        for k, (erow, button) in row_refs.items():
+            val = cur_map.get(k, "")
+            erow.set_subtitle(val)
+            button.set_label(val or "Unbound")
+        on_changed()
+
+    def _on_pad_input(name: str) -> None:
+        act = active_action[0]
+        _stop_capture()
+        if act:
+            _commit_binding(act, name)
+
+    pad_cap = _LinuxPadCapture(_on_pad_input)
+
+    def _rebuild_rows() -> None:
+        _stop_capture()
+        row_refs.clear()
+        child = rows_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            rows_box.remove(child)
+            child = nxt
+        if not cur_map:
+            rows_box.append(Adw.ActionRow(title=ui.get("ui.rebind.default_summary", "Default bindings"), sensitive=False, use_markup=False))
+            return
+        for action_name, key_name in sorted(cur_map.items()):
             erow = Adw.ActionRow(title=action_name, subtitle=key_name, use_markup=False)
-            btn = Gtk.Button(label=key_name, valign=Gtk.Align.CENTER)
+            btn = Gtk.Button(label=key_name or "Unbound", valign=Gtk.Align.CENTER)
+            row_refs[action_name] = (erow, btn)
 
             def _start_capture(_b, act=action_name, button=btn) -> None:
+                _stop_capture()
+                active_action[0] = act
+                button.set_label("...")
                 ctrl = Gtk.EventControllerKey()
 
                 def _on_key(_c, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
                     name = Gdk.keyval_name(keyval) or ""
+                    _stop_capture()
                     if name and name != "Escape":
-                        prev = cur_map.get(act, "")
-                        for other_act, other_key in list(cur_map.items()):
-                            if other_act != act and other_key == name:
-                                cur_map[other_act] = prev
-                        cur_map[act] = name
-                        binding.setter(dict(cur_map))
-                        button.set_label(name)
-                        on_changed()
-                    button.remove_controller(ctrl)
+                        _commit_binding(act, name)
                     return True
 
                 ctrl.connect("key-pressed", _on_key)
                 button.add_controller(ctrl)
+                active_key_ctrl[0] = (button, ctrl)
+                pad_cap.start()
                 button.grab_focus()
 
             btn.connect("clicked", _start_capture)
             erow.add_suffix(btn)
-            outer.append(erow)
+            rows_box.append(erow)
+
+    add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, margin_top=6)
+    add_entry = Gtk.Entry(placeholder_text="Action name", hexpand=True)
+    add_btn = Gtk.Button(label="Add")
+
+    def _on_add(_w=None) -> None:
+        name = add_entry.get_text().strip()
+        if not name:
+            return
+        if name not in cur_map:
+            cur_map[name] = ""
+            binding.setter(dict(cur_map))
+            on_changed()
+            _rebuild_rows()
+        add_entry.set_text("")
+
+    add_btn.connect("clicked", _on_add)
+    add_entry.connect("activate", _on_add)
+    add_box.append(add_entry)
+    add_box.append(add_btn)
+    outer.append(add_box)
+
+    dlg.connect("close-request", lambda _d: (_stop_capture(), False)[1])
+    _rebuild_rows()
     dlg.set_child(outer)
     dlg.present()

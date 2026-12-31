@@ -135,6 +135,73 @@ class LinuxShellTests(unittest.TestCase):
             self.assertEqual(ran["demo"], "1")
             self.assertIn("--demo", ran["args"])
 
+    def test_set_game_dir_and_resolve_launch_executable(self) -> None:
+        from psylaunch_core import detect_game_edition_status, resolve_launch_executable
+
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native", std_catalog_path=STD_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_a = Path(td) / "game_a"
+            game_b = Path(td) / "game_b"
+            data_dir.mkdir()
+            game_a.mkdir()
+            game_b.mkdir()
+            (game_a / "skyline_data.pak").write_bytes(b"")
+            session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_a)
+            self.assertTrue(detect_game_edition_status(session)[0])
+            session.set_game_dir(game_b)
+            self.assertEqual(session.game_dir, game_b.resolve())
+            self.assertFalse(detect_game_edition_status(session)[0])
+
+            local_bin = game_b / "run-local"
+            local_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            local_bin.chmod(local_bin.stat().st_mode | stat.S_IXUSR)
+            self.assertEqual(resolve_launch_executable("run-local", str(game_b)), str(local_bin))
+            self.assertEqual(resolve_launch_executable("./run-local", str(game_b)), str(game_b / "run-local"))
+
+    def test_gtk_overlap_detector_catches_overlap(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Gtk
+            from psylaunch_gtk.window import LauncherWindow
+        except (ImportError, ValueError):
+            self.skipTest("GTK 4 bindings not available")
+
+        # Exercise _walk_layout_problems directly on a Gtk.Box whose widgets have forced overlapping bounds
+        class _FakeRect:
+            def __init__(self, x: float, y: float, w: float, h: float) -> None:
+                self._x, self._y, self._w, self._h = x, y, w, h
+
+            def get_x(self) -> float:
+                return self._x
+
+            def get_y(self) -> float:
+                return self._y
+
+            def get_width(self) -> float:
+                return self._w
+
+            def get_height(self) -> float:
+                return self._h
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        a = Gtk.Button(label="One")
+        b = Gtk.Button(label="Two")
+        box.append(a)
+        box.append(b)
+        a.compute_bounds = lambda _r: (True, _FakeRect(0, 0, 100, 32))  # type: ignore[method-assign]
+        b.compute_bounds = lambda _r: (True, _FakeRect(50, 0, 100, 32))  # type: ignore[method-assign]
+        box.get_width = lambda: 200  # type: ignore[method-assign]
+        box.get_height = lambda: 40  # type: ignore[method-assign]
+        problems = LauncherWindow._walk_layout_problems(None, box, "test")  # type: ignore[arg-type]
+        self.assertTrue(any("overlapping sibling widgets" in p for p in problems), problems)
+
+        b.compute_bounds = lambda _r: (True, _FakeRect(110, 0, 100, 32))  # type: ignore[method-assign]
+        self.assertEqual(LauncherWindow._walk_layout_problems(None, box, "test"), [])  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

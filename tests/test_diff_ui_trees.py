@@ -82,6 +82,48 @@ class DiffUiTreesTests(unittest.TestCase):
         self.assertTrue(any("accessibleLabel" in e for e in errors), errors)
         self.assertTrue(any("visible tabOrder" in e for e in errors), errors)
 
+    def test_two_platform_order_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mdir = Path(td) / "manifest"
+            mdir.mkdir()
+            launcher = __import__("json").loads((DEMO_DIR / "launcher.json").read_text(encoding="utf-8"))
+            screen_ctrls = launcher["tabs"][0]["sections"][0]["controls"]
+            for cid in ("win_lin_a", "win_lin_b"):
+                screen_ctrls.append(
+                    {
+                        "id": cid,
+                        "type": "toggle",
+                        "titleKey": "control.gamescope.title",
+                        "default": False,
+                        "platforms": ["windows", "linux"],
+                        "platformReason": "Shared by Windows and Linux only.",
+                        "bind": {"driver": "launcher_json", "key": f"display.{cid}"},
+                    }
+                )
+            (mdir / "launcher.json").write_text(__import__("json").dumps(launcher), encoding="utf-8")
+            for fname in ("strings.json", "hosting-options.json", "psylaunch.lock.json"):
+                (mdir / fname).write_text((DEMO_DIR / fname).read_text(encoding="utf-8"), encoding="utf-8")
+            trees: dict[str, dict] = {}
+            for plat in ("windows", "macos", "linux"):
+                data_dir = Path(td) / plat / "data"
+                game_dir = Path(td) / plat / "game"
+                data_dir.mkdir(parents=True)
+                game_dir.mkdir(parents=True)
+                (game_dir / "skyline_data.pak").write_bytes(b"")
+                manifest = load_manifest(mdir, platform=plat, environment="native", std_catalog_path=STD_PATH)
+                session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir)
+                trees[plat] = build_ui_tree(session, theme="light")
+            # Swap win_lin_a and win_lin_b on linux relative to windows (absent on macos)
+            l_ctrls = trees["linux"]["tabs"][0]["sections"][0]["controls"]
+            idx_a = next(i for i, c in enumerate(l_ctrls) if c["id"] == "win_lin_a")
+            idx_b = next(i for i, c in enumerate(l_ctrls) if c["id"] == "win_lin_b")
+            l_ctrls[idx_a], l_ctrls[idx_b] = l_ctrls[idx_b], l_ctrls[idx_a]
+            errors, _ = diff_ui_trees.diff_trees(trees, mdir, STD_PATH)
+            self.assertTrue(
+                any("relative order mismatch between windows and linux" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

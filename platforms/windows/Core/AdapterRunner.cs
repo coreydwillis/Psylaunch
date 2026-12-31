@@ -97,6 +97,48 @@ namespace Psylaunch
             return sb.ToString();
         }
 
+        public static string JoinQuotedArgs(IList<string> args)
+        {
+            if (args == null || args.Count == 0) return "";
+            var quoted = new List<string>(args.Count);
+            foreach (var a in args) quoted.Add(QuoteArg(a));
+            return string.Join(" ", quoted.ToArray());
+        }
+
+        public static string ResolveLaunchExecutable(string executable, string cwd)
+        {
+            if (string.IsNullOrEmpty(executable)) return "";
+            if (Path.IsPathRooted(executable)) return executable;
+            bool hasExeSuffix = executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(cwd))
+            {
+                string local = Path.Combine(cwd, executable);
+                if (File.Exists(local)) return local;
+                if (!hasExeSuffix)
+                {
+                    string localExe = Path.Combine(cwd, executable + ".exe");
+                    if (File.Exists(localExe)) return localExe;
+                }
+                if (executable.IndexOf('\\') >= 0 || executable.IndexOf('/') >= 0)
+                    return Path.GetFullPath(local);
+            }
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string rawDir in pathEnv.Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrEmpty(rawDir)) continue;
+                string dir = rawDir.Trim().Trim('"');
+                if (string.IsNullOrEmpty(dir)) continue;
+                string cand = Path.Combine(dir, executable);
+                if (File.Exists(cand)) return cand;
+                if (!hasExeSuffix)
+                {
+                    string candExe = Path.Combine(dir, executable + ".exe");
+                    if (File.Exists(candExe)) return candExe;
+                }
+            }
+            return executable;
+        }
+
         string ResolveExecutable(string exe)
         {
             bool isWin = Path.DirectorySeparatorChar == '\\';

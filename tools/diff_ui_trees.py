@@ -135,14 +135,17 @@ def _check_a11y(item: dict[str, Any], scope: str, errors: list[str]) -> None:
 
 
 def _check_order_consistent(per_os_ids: dict[str, list[str]], scope: str, errors: list[str]) -> None:
-    common: list[str] = []
-    for item_id in per_os_ids[PLATFORMS[0]]:
-        if all(item_id in per_os_ids[p] for p in PLATFORMS[1:]):
-            common.append(item_id)
-    for plat in PLATFORMS[1:]:
-        plat_common = [i for i in per_os_ids[plat] if i in common]
-        if plat_common != common:
-            errors.append(f"{scope}: relative order mismatch on {plat} ({plat_common} vs {common})")
+    present = [p for p in PLATFORMS if p in per_os_ids]
+    for i in range(len(present)):
+        pa = present[i]
+        ids_a = per_os_ids[pa]
+        for j in range(i + 1, len(present)):
+            pb = present[j]
+            ids_b = per_os_ids[pb]
+            shared = [item_id for item_id in ids_a if item_id in ids_b]
+            b_shared = [item_id for item_id in ids_b if item_id in shared]
+            if b_shared != shared:
+                errors.append(f"{scope}: relative order mismatch between {pa} and {pb} ({b_shared} vs {shared})")
 
 
 def diff_trees(
@@ -271,7 +274,7 @@ def diff_trees(
 
         secs_by_os = {p: {str(s.get("id")): s for s in (tabs_by_os[p][tid].get("sections") or [])} for p in sorted(present_t)}
         sec_orders = {p: [str(s.get("id")) for s in (tabs_by_os[p][tid].get("sections") or [])] for p in PLATFORMS if p in present_t}
-        if len(sec_orders) == len(PLATFORMS):
+        if len(sec_orders) >= 2:
             _check_order_consistent(sec_orders, f"tabs[{tid}].sections", errors)
 
         all_sec_ids = list(dict.fromkeys([sid for p in sorted(present_t) for sid in sec_orders[p]]))
@@ -291,7 +294,7 @@ def diff_trees(
 
             ctrls_by_os = {p: {str(c.get("id")): c for c in (secs_by_os[p][sid].get("controls") or [])} for p in sorted(present_s)}
             ctrl_orders = {p: [str(c.get("id")) for c in (secs_by_os[p][sid].get("controls") or [])] for p in sorted(present_s)}
-            if len(ctrl_orders) == len(PLATFORMS):
+            if len(ctrl_orders) >= 2:
                 _check_order_consistent(ctrl_orders, f"tabs[{tid}].sections[{sid}].controls", errors)
 
             all_ctrl_ids = list(dict.fromkeys([cid for p in sorted(present_s) for cid in ctrl_orders[p]]))
@@ -314,7 +317,7 @@ def diff_trees(
 
                     ch_by_os = {p: {_choice_key(o.get("value")): o for o in (ctrls_by_os[p][cid].get("choices") or [])} for p in sorted(present_c)}
                     ch_orders = {p: [_choice_key(o.get("value")) for o in (ctrls_by_os[p][cid].get("choices") or [])] for p in sorted(present_c)}
-                    if len(ch_orders) == len(PLATFORMS):
+                    if len(ch_orders) >= 2:
                         _check_order_consistent(ch_orders, f"control[{tid}/{sid}/{cid}].choices", errors)
                     all_ch_keys = list(dict.fromkeys([ck for p in sorted(present_c) for ck in ch_orders[p]]))
                     for ck in all_ch_keys:

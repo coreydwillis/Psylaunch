@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,7 @@ from psylaunch_core import (  # noqa: E402
     GameAdapterRunner,
     RuntimeSession,
     load_manifest,
+    resolve_launch_executable,
 )
 from psylaunch_core.manifest import DEFAULT_STD_PATH  # noqa: E402
 
@@ -92,20 +92,6 @@ def resolve_theme(args: argparse.Namespace) -> str:
     return args.theme or "system"
 
 
-def _resolve_executable(executable: str, cwd: str) -> str:
-    if not executable:
-        return ""
-    p = Path(executable)
-    if p.is_absolute() or os.sep in executable or (os.altsep and os.altsep in executable):
-        candidate = p if p.is_absolute() else (Path(cwd) / p)
-        return str(candidate)
-    local = Path(cwd) / executable
-    if local.is_file() and os.access(local, os.X_OK):
-        return str(local)
-    found = shutil.which(executable)
-    return found or executable
-
-
 def run_headless_play(
     session: RuntimeSession,
     runner: GameAdapterRunner | None,
@@ -130,7 +116,7 @@ def run_headless_play(
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
         return 0
 
-    exe = _resolve_executable(plan.executable, plan.cwd)
+    exe = resolve_launch_executable(plan.executable, plan.cwd)
     if not exe or not (Path(exe).is_file() and os.access(exe, os.X_OK)):
         sys.stderr.write(f"Launch executable not found or not executable: {plan.executable}\n")
         return 1

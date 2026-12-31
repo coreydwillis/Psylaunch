@@ -27,8 +27,10 @@ namespace Psylaunch.Shell
         public static Color NavHover, NavSelected, NavPressed;
         public static Color Good, Warn, Bad, InfoBack;
 
-        public static readonly float ScreenScale = GetScreenScale();
-        public static float Scale = ScreenScale;
+        static readonly float SystemScale = GetScreenScale();
+        public static float ScreenScale { get; private set; }
+        public static float Scale = SystemScale;
+        public static bool HasCliScaleOverride { get; private set; }
 
         public static Font Caption, Body, BodyStrong, Subtitle, Title, Mono, Icon16, Icon12;
 
@@ -40,7 +42,10 @@ namespace Psylaunch.Shell
 
         static Theme()
         {
-            ApplyScale(GetCliScale(ScreenScale));
+            ScreenScale = SystemScale;
+            float? cli = GetCliScale();
+            if (cli.HasValue) ApplyScale(cli.Value, true);
+            else ApplyScale(SystemScale, false);
             Load();
         }
 
@@ -51,12 +56,23 @@ namespace Psylaunch.Shell
             Load();
         }
 
-        public static void ApplyScale(float scale)
+        public static void ApplyScale(float scale, bool lockOverride = true)
         {
             if (scale < 1f) scale = 1f;
             if (scale > 4f) scale = 4f;
+            if (lockOverride) HasCliScaleOverride = true;
             Scale = scale;
             RebuildFonts();
+        }
+
+        public static bool UpdateMonitorDpi(int dpi)
+        {
+            float monitorScale = Math.Max(1f, Math.Min(4f, dpi / 96f));
+            ScreenScale = monitorScale;
+            if (HasCliScaleOverride || Math.Abs(Scale - monitorScale) < 0.01f)
+                return false;
+            ApplyScale(monitorScale, false);
+            return true;
         }
 
         static float GetScreenScale()
@@ -69,7 +85,7 @@ namespace Psylaunch.Shell
             catch (Exception) { return 1f; }
         }
 
-        static float GetCliScale(float fallback)
+        static float? GetCliScale()
         {
             string[] args = Environment.GetCommandLineArgs();
             for (int i = 0; i < args.Length; i++)
@@ -88,7 +104,7 @@ namespace Psylaunch.Shell
                         return v;
                 }
             }
-            return fallback;
+            return null;
         }
 
         static void RebuildFonts()
@@ -114,7 +130,7 @@ namespace Psylaunch.Shell
 
         static Font Pick(float size, FontStyle style, params string[] names)
         {
-            float scaled = size * (Scale / ScreenScale);
+            float scaled = size * (Scale / SystemScale);
             foreach (var name in names)
             {
                 try

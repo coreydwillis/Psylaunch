@@ -480,6 +480,12 @@ namespace Psylaunch
             JsonStore = new JsonStoreDriver(storePath, version, migs);
         }
 
+        public void SetGameDir(string gameDir)
+        {
+            GameDir = Path.GetFullPath(gameDir);
+            _iniDrivers.Clear();
+        }
+
         IniDriver IniFor(string relFile)
         {
             string path = ManifestLoader.ResolveSafePath(GameDir, relFile, "bind.file");

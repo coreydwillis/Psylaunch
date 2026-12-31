@@ -5,6 +5,7 @@ import copy
 import json
 import math
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,19 @@ def format_number(value: float) -> str:
     if math.isfinite(num) and num.is_integer() and abs(num) < 1e15:
         return str(int(num))
     return f"{num:.15g}"
+
+
+def resolve_launch_executable(executable: str, cwd: str) -> str:
+    """Resolve a relative or bare launch executable against cwd and PATH."""
+    if not executable:
+        return ""
+    p = Path(executable)
+    if p.is_absolute() or os.sep in executable or (os.altsep and os.altsep in executable):
+        return str(p if p.is_absolute() else (Path(cwd) / p))
+    local = Path(cwd) / executable
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    return shutil.which(executable) or executable
 
 
 def _canonical_map_key(value: Any) -> str | None:
@@ -349,6 +363,10 @@ class RuntimeSession:
         )
         self._ini_drivers: dict[Path, IniDriver] = {}
         self._memory: dict[str, Any] = {}
+
+    def set_game_dir(self, game_dir: Path) -> None:
+        self.game_dir = game_dir.resolve()
+        self._ini_drivers.clear()
 
     def _ini_for(self, rel_file: str) -> IniDriver:
         path = resolve_safe_path(self.game_dir, rel_file, "bind.file")

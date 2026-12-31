@@ -43,30 +43,7 @@ enum SnapshotRenderer {
     }
 
     private static func walkLayoutProblems(view: NSView, pageId: String) -> [String] {
-        var problems: [String] = []
-        if view.bounds.width <= 0 || view.bounds.height <= 0 {
-            problems.append("\(pageId): root view has zero bounds \(view.bounds.size)")
-            return problems
-        }
-        var stack: [NSView] = [view]
-        while let cur = stack.popLast() {
-            if cur.isHidden || cur.alphaValue <= 0.01 { continue }
-            if let tf = cur as? NSTextField,
-               !tf.isEditable,
-               !(tf is NSSearchField),
-               let cell = tf.cell,
-               !tf.stringValue.isEmpty,
-               !cell.wraps,
-               (cell.lineBreakMode == .byTruncatingHead || cell.lineBreakMode == .byTruncatingTail || cell.lineBreakMode == .byTruncatingMiddle),
-               tf.bounds.width > 0 {
-                let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10000, height: max(20, tf.bounds.height))).width
-                if needed > tf.bounds.width + 16 {
-                    problems.append("\(pageId): possible truncated label '\(tf.stringValue)' (\(Int(needed)) > \(Int(tf.bounds.width)))")
-                }
-            }
-            for sub in cur.subviews { stack.append(sub) }
-        }
-        return problems
+        UITreeBuilder.findAppKitLayoutProblems(in: view, pageId: pageId)
     }
 
     static func capture(vm: LauncherViewModel, into outDir: URL, theme: String) throws -> Int32 {

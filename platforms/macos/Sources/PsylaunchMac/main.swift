@@ -101,17 +101,7 @@ func runHeadlessPlay(session: RuntimeSession, runner: GameAdapterRunner?, dryRun
         }
         return 0
     }
-    let exeURL: URL
-    if plan.executable.hasPrefix("/") {
-        exeURL = URL(fileURLWithPath: plan.executable)
-    } else {
-        let local = URL(fileURLWithPath: plan.cwd).appendingPathComponent(plan.executable)
-        if FileManager.default.isExecutableFile(atPath: local.path) {
-            exeURL = local
-        } else {
-            exeURL = URL(fileURLWithPath: plan.executable)
-        }
-    }
+    let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
     guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
         FileHandle.standardError.write(Data("Launch executable not found: \(plan.executable)\n".utf8))
         return 1

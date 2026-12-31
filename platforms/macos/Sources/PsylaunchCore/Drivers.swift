@@ -353,7 +353,7 @@ public final class IniDriver {
 public final class RuntimeSession {
     public let manifest: ResolvedManifest
     public let dataDir: URL
-    public let gameDir: URL
+    public private(set) var gameDir: URL
     public let jsonStore: JsonStoreDriver
     public let adapterRunner: GameAdapterRunner?
     private var iniDrivers: [URL: IniDriver] = [:]
@@ -373,6 +373,34 @@ public final class RuntimeSession {
         let version = JsonValues.asInt(schema["version"]) ?? 1
         let migrations = (schema["migrations"] as? [[String: Any]]) ?? []
         self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
+    }
+
+    public func setGameDir(_ url: URL) {
+        self.gameDir = url.standardizedFileURL.resolvingSymlinksInPath()
+        self.iniDrivers.removeAll()
+    }
+
+    public static func resolveLaunchExecutable(_ executable: String, cwd: String) -> URL {
+        if executable.hasPrefix("/") {
+            return URL(fileURLWithPath: executable)
+        }
+        let cwdURL = URL(fileURLWithPath: cwd, isDirectory: true)
+        if executable.contains("/") {
+            return cwdURL.appendingPathComponent(executable).standardizedFileURL
+        }
+        let local = cwdURL.appendingPathComponent(executable)
+        if FileManager.default.isExecutableFile(atPath: local.path) {
+            return local
+        }
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for part in pathEnv.split(separator: ":") {
+                let candidate = URL(fileURLWithPath: String(part), isDirectory: true).appendingPathComponent(executable)
+                if FileManager.default.isExecutableFile(atPath: candidate.path) {
+                    return candidate
+                }
+            }
+        }
+        return local
     }
 
     private func iniFor(_ relFile: String) throws -> IniDriver {

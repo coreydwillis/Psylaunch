@@ -71,6 +71,58 @@ class CheckSnapshotsTests(unittest.TestCase):
             errors, _ = check_snapshots.validate_snapshot_dir(DEMO_DIR, "linux", folder, min_width=64, min_height=48)
             self.assertTrue(any("clipped label" in e for e in errors), errors)
 
+    def test_expected_scale_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            self._populate(folder)
+            errors, _ = check_snapshots.validate_snapshot_dir(
+                DEMO_DIR,
+                "linux",
+                folder,
+                expected_scale=1.5,
+                min_width=64,
+                min_height=48,
+            )
+            self.assertTrue(any("expected scale 1.5" in e for e in errors), errors)
+
+    def test_expected_pages_filters_platform_and_predicate_tabs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mdir = Path(td) / "manifest"
+            mdir.mkdir()
+            launcher = json.loads((DEMO_DIR / "launcher.json").read_text(encoding="utf-8"))
+            launcher["tabs"].append(
+                {
+                    "id": "win_only",
+                    "titleKey": "tab.display",
+                    "icon": "settings",
+                    "kind": "settings",
+                    "restoreDefaults": False,
+                    "platforms": ["windows"],
+                    "platformReason": "Windows only tab fixture.",
+                    "sections": [],
+                }
+            )
+            launcher["tabs"].append(
+                {
+                    "id": "hidden_tab",
+                    "titleKey": "tab.display",
+                    "icon": "settings",
+                    "kind": "settings",
+                    "restoreDefaults": False,
+                    "visibleWhen": {"capability": "multiplayer", "equals": False},
+                    "sections": [],
+                }
+            )
+            (mdir / "launcher.json").write_text(json.dumps(launcher), encoding="utf-8")
+            for fname in ("strings.json", "hosting-options.json", "psylaunch.lock.json"):
+                (mdir / fname).write_text((DEMO_DIR / fname).read_text(encoding="utf-8"), encoding="utf-8")
+            linux_pages = check_snapshots.expected_pages(mdir, platform="linux")
+            win_pages = check_snapshots.expected_pages(mdir, platform="windows")
+            self.assertNotIn("win_only", linux_pages)
+            self.assertNotIn("hidden_tab", linux_pages)
+            self.assertIn("win_only", win_pages)
+            self.assertNotIn("hidden_tab", win_pages)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
 import AppKit
+import GameController
 import PsylaunchCore
 import SwiftUI
 
@@ -327,14 +328,142 @@ struct GenericControlRow: View {
     }
 }
 
+@MainActor
+private final class RebindCaptureController: ObservableObject {
+    private var keyMonitor: Any? = nil
+    private var padTimer: Timer? = nil
+
+    func start(onCapture: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        stop()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                onCancel()
+                return nil
+            }
+            if let keyName = Self.keyName(for: event) {
+                onCapture(keyName)
+            }
+            return nil
+        }
+
+        let initialPressed = Self.currentPressedPadButtons()
+        padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard self != nil else { return }
+                let nowPressed = Self.currentPressedPadButtons()
+                if let newlyPressed = nowPressed.first(where: { !initialPressed.contains($0) }) {
+                    onCapture(newlyPressed)
+                }
+            }
+        }
+    }
+
+    func stop() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        padTimer?.invalidate()
+        padTimer = nil
+    }
+
+    deinit {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        padTimer?.invalidate()
+    }
+
+    private static func keyName(for event: NSEvent) -> String? {
+        switch event.keyCode {
+        case 49: return "Space"
+        case 36: return "Return"
+        case 48: return "Tab"
+        case 51: return "Backspace"
+        case 123: return "Left"
+        case 124: return "Right"
+        case 125: return "Down"
+        case 126: return "Up"
+        default:
+            let chars = (event.charactersIgnoringModifiers ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return chars.isEmpty ? nil : chars.uppercased()
+        }
+    }
+
+    private static func currentPressedPadButtons() -> [String] {
+        var pressed: [String] = []
+        for controller in GCController.controllers() {
+            guard let pad = controller.extendedGamepad else { continue }
+            if pad.buttonA.isPressed { pressed.append("PadA") }
+            if pad.buttonB.isPressed { pressed.append("PadB") }
+            if pad.buttonX.isPressed { pressed.append("PadX") }
+            if pad.buttonY.isPressed { pressed.append("PadY") }
+            if pad.leftShoulder.isPressed { pressed.append("PadLB") }
+            if pad.rightShoulder.isPressed { pressed.append("PadRB") }
+            if pad.leftTrigger.isPressed { pressed.append("PadLT") }
+            if pad.rightTrigger.isPressed { pressed.append("PadRT") }
+            if pad.buttonMenu.isPressed { pressed.append("PadStart") }
+            if let opts = pad.buttonOptions, opts.isPressed { pressed.append("PadBack") }
+            if let lsb = pad.leftThumbstickButton, lsb.isPressed { pressed.append("PadLStick") }
+            if let rsb = pad.rightThumbstickButton, rsb.isPressed { pressed.append("PadRStick") }
+            if pad.dpad.up.isPressed { pressed.append("PadDPadUp") }
+            if pad.dpad.down.isPressed { pressed.append("PadDPadDown") }
+            if pad.dpad.left.isPressed { pressed.append("PadDPadLeft") }
+            if pad.dpad.right.isPressed { pressed.append("PadDPadRight") }
+        }
+        return pressed
+    }
+}
+
 private struct RebindSheetView: View {
     let desc: GenericControlDescriptor
     @ObservedObject var vm: LauncherViewModel
     @Environment(\.dismiss) private var dismiss
 
+    @State private var bindings: [String: String] = [:]
+    @State private var capturingAction: String? = nil
+    @State private var newActionName: String = ""
+    @StateObject private var captureController = RebindCaptureController()
+
+    private func loadBindings() {
+        var parsed: [String: String] = [:]
+        if let rawMap = desc.getValue() as? [String: Any] {
+            for (k, v) in rawMap {
+                parsed[k] = String(describing: v)
+            }
+        }
+        bindings = parsed
+    }
+
+    private func commitBinding(action: String, input: String) {
+        let prev = bindings[action] ?? ""
+        for (otherAct, otherVal) in bindings where otherAct != action && otherVal == input {
+            bindings[otherAct] = prev
+        }
+        bindings[action] = input
+        desc.setValue(bindings)
+        stopCapture()
+    }
+
+    private func startCapture(action: String) {
+        capturingAction = action
+        captureController.start(
+            onCapture: { input in
+                commitBinding(action: action, input: input)
+            },
+            onCancel: {
+                stopCapture()
+            }
+        )
+    }
+
+    private func stopCapture() {
+        captureController.stop()
+        capturingAction = nil
+    }
+
     var body: some View {
-        let rawMap = (desc.getValue() as? [String: Any]) ?? [:]
-        let keys = rawMap.keys.sorted()
+        let keys = bindings.keys.sorted()
         VStack(alignment: .leading, spacing: 12) {
             Text(desc.title).font(.headline)
             if keys.isEmpty {
@@ -345,19 +474,41 @@ private struct RebindSheetView: View {
                     HStack {
                         Text(action)
                         Spacer()
-                        Text(String(describing: rawMap[action] ?? ""))
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
+                        let cur = bindings[action] ?? ""
+                        Button(capturingAction == action ? "..." : (cur.isEmpty ? "Unbound" : cur)) {
+                            startCapture(action: action)
+                        }
+                        .font(.callout.monospaced())
+                        .buttonStyle(.bordered)
                     }
                 }
             }
+            HStack(spacing: 8) {
+                TextField("Action", text: $newActionName)
+                    .textFieldStyle(.roundedBorder)
+                Button("Add") {
+                    let trimmed = newActionName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    if bindings[trimmed] == nil {
+                        bindings[trimmed] = ""
+                        desc.setValue(bindings)
+                    }
+                    newActionName = ""
+                }
+                .buttonStyle(.bordered)
+            }
             HStack {
                 Spacer()
-                Button(vm.ui("ui.home.menu", fallback: "Menu")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                Button("Close") {
+                    stopCapture()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
-        .frame(minWidth: 360)
+        .frame(minWidth: 380)
+        .onAppear { loadBindings() }
+        .onDisappear { stopCapture() }
     }
 }

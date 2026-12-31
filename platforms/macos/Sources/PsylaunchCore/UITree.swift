@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#endif
 
 public struct SynthesizedControl {
     public let id: String
@@ -496,4 +499,85 @@ public enum UITreeBuilder {
             "tabs": tabsOut,
         ]
     }
+
+    #if canImport(AppKit)
+    @MainActor
+    public static func findAppKitLayoutProblems(in root: NSView, pageId: String) -> [String] {
+        var problems: [String] = []
+        if root.bounds.width <= 0 || root.bounds.height <= 0 {
+            problems.append("\(pageId): root view has zero bounds \(root.bounds.size)")
+            return problems
+        }
+
+        var leafControls: [(view: NSControl, rect: NSRect)] = []
+        var stack: [NSView] = [root]
+
+        func visibleRectInRoot(_ view: NSView) -> NSRect {
+            var r = view.convert(view.bounds, to: root).intersection(root.bounds)
+            var cur = view.superview
+            while let sup = cur, sup !== root {
+                if sup is NSClipView || sup.clipsToBounds {
+                    r = r.intersection(sup.convert(sup.bounds, to: root))
+                }
+                if r.isNull || r.isEmpty { return .zero }
+                cur = sup.superview
+            }
+            return r.isNull ? .zero : r
+        }
+
+        func isLeafControl(_ view: NSView) -> NSControl? {
+            if let btn = view as? NSButton { return btn }
+            if let pop = view as? NSPopUpButton { return pop }
+            if let seg = view as? NSSegmentedControl { return seg }
+            if let sld = view as? NSSlider { return sld }
+            if let sw = view as? NSSwitch { return sw }
+            if let col = view as? NSColorWell { return col }
+            if let tf = view as? NSTextField {
+                if tf.isEditable || !tf.stringValue.isEmpty { return tf }
+            }
+            return nil
+        }
+
+        while let cur = stack.popLast() {
+            if cur.isHidden || cur.alphaValue <= 0.01 { continue }
+            if let tf = cur as? NSTextField,
+               !tf.isEditable,
+               !(tf is NSSearchField),
+               let cell = tf.cell,
+               !tf.stringValue.isEmpty,
+               !cell.wraps,
+               (cell.lineBreakMode == .byTruncatingHead || cell.lineBreakMode == .byTruncatingTail || cell.lineBreakMode == .byTruncatingMiddle),
+               tf.bounds.width > 0 {
+                let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10000, height: max(20, tf.bounds.height))).width
+                if needed > tf.bounds.width + 16 {
+                    problems.append("\(pageId): possible truncated label '\(tf.stringValue)' (\(Int(needed)) > \(Int(tf.bounds.width)))")
+                }
+            }
+            if let leaf = isLeafControl(cur) {
+                let vr = visibleRectInRoot(leaf)
+                if vr.width > 4 && vr.height > 4 {
+                    leafControls.append((view: leaf, rect: vr))
+                }
+                continue
+            }
+            for sub in cur.subviews { stack.append(sub) }
+        }
+
+        for i in 0..<leafControls.count {
+            let a = leafControls[i]
+            let ra = a.rect.insetBy(dx: 2, dy: 2)
+            if ra.width <= 0 || ra.height <= 0 { continue }
+            for j in (i + 1)..<leafControls.count {
+                let b = leafControls[j]
+                if a.view.isDescendant(of: b.view) || b.view.isDescendant(of: a.view) { continue }
+                let rb = b.rect.insetBy(dx: 2, dy: 2)
+                if rb.width <= 0 || rb.height <= 0 { continue }
+                if ra.intersects(rb) {
+                    problems.append("\(pageId): overlapping controls \(type(of: a.view)) and \(type(of: b.view))")
+                }
+            }
+        }
+        return problems
+    }
+    #endif
 }

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#endif
 import XCTest
 @testable import PsylaunchCore
 
@@ -407,6 +410,34 @@ final class GoldenContractTests: XCTestCase {
 
             try session.restoreTabDefaults("hosting")
             XCTAssertEqual(session.getHostingMode(), "coop")
+
+            let otherGame = td.appendingPathComponent("other_game")
+            try FileManager.default.createDirectory(at: otherGame, withIntermediateDirectories: true)
+            session.setGameDir(otherGame)
+            XCTAssertEqual(session.gameDir.path, otherGame.standardizedFileURL.resolvingSymlinksInPath().path)
+            XCTAssertFalse(UITreeBuilder.detectGameEditionStatus(session: session).ready)
+
+            let localExe = otherGame.appendingPathComponent("local-bin")
+            try "#!/bin/sh\nexit 0\n".write(to: localExe, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: localExe.path)
+            let resolved = RuntimeSession.resolveLaunchExecutable("local-bin", cwd: otherGame.path)
+            XCTAssertEqual(resolved.path, localExe.path)
         }
     }
+
+    #if canImport(AppKit)
+    @MainActor
+    func testAppKitOverlapDetector() {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        let b1 = NSButton(frame: NSRect(x: 10, y: 10, width: 100, height: 30))
+        let b2 = NSButton(frame: NSRect(x: 50, y: 10, width: 100, height: 30))
+        container.addSubview(b1)
+        container.addSubview(b2)
+        let overlapProblems = UITreeBuilder.findAppKitLayoutProblems(in: container, pageId: "test")
+        XCTAssertTrue(overlapProblems.contains { $0.contains("overlapping controls") }, "\(overlapProblems)")
+        b2.frame = NSRect(x: 130, y: 10, width: 100, height: 30)
+        let cleanProblems = UITreeBuilder.findAppKitLayoutProblems(in: container, pageId: "test")
+        XCTAssertEqual(cleanProblems, [])
+    }
+    #endif
 }

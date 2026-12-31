@@ -59,7 +59,11 @@ public final class GameAdapterRunner {
         let proc = Process()
         let first = command[0]
         if first.contains("/") {
-            proc.executableURL = URL(fileURLWithPath: first)
+            if first.hasPrefix("/") {
+                proc.executableURL = URL(fileURLWithPath: first)
+            } else {
+                proc.executableURL = manifestDir.appendingPathComponent(first).standardizedFileURL
+            }
             proc.arguments = Array(command.dropFirst()) + ["--json", hook]
         } else {
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")

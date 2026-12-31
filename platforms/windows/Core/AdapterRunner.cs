@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 
@@ -165,6 +166,27 @@ namespace Psylaunch
             return null;
         }
 
+        static readonly object ConsoleEncodingLock = new object();
+        static readonly PropertyInfo StandardInputEncodingProp =
+            typeof(ProcessStartInfo).GetProperty("StandardInputEncoding");
+
+        static void EnsureBomFreeConsoleInputEncoding()
+        {
+            lock (ConsoleEncodingLock)
+            {
+                try
+                {
+                    Encoding cur = Console.InputEncoding;
+                    if (cur != null && cur.GetPreamble().Length > 0)
+                        Console.InputEncoding = new UTF8Encoding(false);
+                }
+                catch
+                {
+                    // No console attached (WinForms /target:winexe uses Encoding.Default, which has no preamble).
+                }
+            }
+        }
+
         static void WriteStdinUtf8NoBom(Process proc, string body)
         {
             byte[] reqBytes = new UTF8Encoding(false).GetBytes(body);
@@ -215,6 +237,8 @@ namespace Psylaunch
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8,
             };
+            if (StandardInputEncodingProp != null)
+                StandardInputEncodingProp.SetValue(psi, new UTF8Encoding(false), null);
             psi.EnvironmentVariables["PYTHONUTF8"] = "1";
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             return psi;
@@ -231,6 +255,7 @@ namespace Psylaunch
         {
             int limit = timeoutMs.HasValue ? timeoutMs.Value : _timeoutMs;
             string body = BuildRequestJson(hook, gameDir, dataDir, settings, payload);
+            EnsureBomFreeConsoleInputEncoding();
             using (var proc = new Process { StartInfo = CreateStartInfo(hook) })
             {
                 try { proc.Start(); }
@@ -293,6 +318,7 @@ namespace Psylaunch
         {
             int limit = timeoutMs.HasValue ? timeoutMs.Value : _timeoutMs;
             string body = BuildRequestJson("prepare_install", gameDir, dataDir, settings, payload);
+            EnsureBomFreeConsoleInputEncoding();
             using (var proc = new Process { StartInfo = CreateStartInfo("prepare_install") })
             {
                 try { proc.Start(); }

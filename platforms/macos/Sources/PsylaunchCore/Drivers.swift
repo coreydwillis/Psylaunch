@@ -181,40 +181,45 @@ public final class IniDriver {
     private var trailingNewline: Bool = true
     private var modDate: Date?
 
-    public init(url: URL) {
+    public init(url: URL) throws {
         self.url = url
-        load()
+        try load()
     }
 
-    public func load() {
-        lines = []
+    public func load() throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
+            lines = []
             newline = "\n"
             trailingNewline = true
             modDate = nil
             return
         }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        modDate = attrs?[.modificationDate] as? Date
-        guard let data = try? Data(contentsOf: url), let raw = String(data: data, encoding: .utf8) else { return }
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let data = try Data(contentsOf: url)
+        guard let raw = String(data: data, encoding: .utf8) else {
+            throw ManifestError("\(url.path): INI file is not valid UTF-8")
+        }
+        modDate = attrs[.modificationDate] as? Date
         newline = raw.contains("\r\n") ? "\r\n" : "\n"
         var normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
         trailingNewline = normalized.hasSuffix("\n")
         if trailingNewline { normalized.removeLast() }
         if !normalized.isEmpty || !raw.isEmpty {
             lines = normalized.components(separatedBy: "\n")
+        } else {
+            lines = []
         }
     }
 
-    public func reloadIfModified() -> Bool {
+    public func reloadIfModified() throws -> Bool {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            if modDate != nil { load(); return true }
+            if modDate != nil { try load(); return true }
             return false
         }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let current = attrs?[.modificationDate] as? Date
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let current = attrs[.modificationDate] as? Date
         if current != modDate {
-            load()
+            try load()
             return true
         }
         return false
@@ -373,7 +378,7 @@ public final class RuntimeSession {
     private func iniFor(_ relFile: String) throws -> IniDriver {
         let url = try ManifestLoader.resolveSafePath(baseDir: gameDir, relPath: relFile, fieldName: "bind.file")
         if let existing = iniDrivers[url] { return existing }
-        let created = IniDriver(url: url)
+        let created = try IniDriver(url: url)
         iniDrivers[url] = created
         return created
     }
@@ -393,12 +398,12 @@ public final class RuntimeSession {
         return disabled
     }
 
-    public func reloadExternalEdits() -> Bool {
+    public func reloadExternalEdits() throws -> Bool {
         let disabled = externalReloadDisabledURLs()
         var changed = false
         for (url, drv) in iniDrivers {
             if disabled.contains(url) { continue }
-            if drv.reloadIfModified() { changed = true }
+            if try drv.reloadIfModified() { changed = true }
         }
         return changed
     }

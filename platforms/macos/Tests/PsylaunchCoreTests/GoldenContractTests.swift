@@ -78,14 +78,14 @@ final class GoldenContractTests: XCTestCase {
         try withTempDir { td in
             let lf = td.appendingPathComponent("lf.ini")
             try (fixture["initialLf"] as! String).write(to: lf, atomically: true, encoding: .utf8)
-            let drvLf = IniDriver(url: lf)
+            let drvLf = try IniDriver(url: lf)
             drvLf.setTyped(section: "Display", key: "VSync", value: false, format: "bool_01")
             try drvLf.save()
             XCTAssertEqual(try String(contentsOf: lf, encoding: .utf8), fixture["expectedAfterVsyncFalseLf"] as? String)
 
             let crlf = td.appendingPathComponent("crlf.ini")
             try (fixture["initialCrlf"] as! String).write(to: crlf, atomically: true, encoding: .utf8)
-            let drvCrlf = IniDriver(url: crlf)
+            let drvCrlf = try IniDriver(url: crlf)
             drvCrlf.setTyped(section: "Display", key: "VSync", value: false, format: "bool_01")
             try drvCrlf.save()
             XCTAssertEqual(try String(contentsOf: crlf, encoding: .utf8), fixture["expectedAfterVsyncFalseCrlf"] as? String)
@@ -93,7 +93,7 @@ final class GoldenContractTests: XCTestCase {
             let insEx = fixture["insertExistingSection"] as! [String: Any]
             let ex = td.appendingPathComponent("ex.ini")
             try (fixture["initialLf"] as! String).write(to: ex, atomically: true, encoding: .utf8)
-            let drvEx = IniDriver(url: ex)
+            let drvEx = try IniDriver(url: ex)
             drvEx.setTyped(section: insEx["section"] as! String, key: insEx["key"] as! String, value: insEx["value"], format: insEx["format"] as! String)
             try drvEx.save()
             XCTAssertEqual(try String(contentsOf: ex, encoding: .utf8), insEx["expectedLf"] as? String)
@@ -101,12 +101,12 @@ final class GoldenContractTests: XCTestCase {
             let insNew = fixture["insertNewSection"] as! [String: Any]
             let newFile = td.appendingPathComponent("new.ini")
             try (fixture["initialLf"] as! String).write(to: newFile, atomically: true, encoding: .utf8)
-            let drvNew = IniDriver(url: newFile)
+            let drvNew = try IniDriver(url: newFile)
             drvNew.setTyped(section: insNew["section"] as! String, key: insNew["key"] as! String, value: insNew["value"], format: insNew["format"] as! String)
             try drvNew.save()
             XCTAssertEqual(try String(contentsOf: newFile, encoding: .utf8), insNew["expectedLf"] as? String)
 
-            let fmtDrv = IniDriver(url: td.appendingPathComponent("fmt.ini"))
+            let fmtDrv = try IniDriver(url: td.appendingPathComponent("fmt.ini"))
             for (idx, fc) in (fixture["formatCases"] as! [[String: Any]]).enumerated() {
                 let scale = JsonValues.asNumber(fc["scale"]) ?? 1.0
                 let fmt = fc["format"] as! String
@@ -119,12 +119,12 @@ final class GoldenContractTests: XCTestCase {
                 }
             }
 
-            XCTAssertFalse(drvLf.reloadIfModified())
+            XCTAssertFalse(try drvLf.reloadIfModified())
             let updated = (fixture["expectedAfterVsyncFalseLf"] as! String).replacingOccurrences(of: "FovPercent=100", with: "FovPercent=120")
             let future = Date().addingTimeInterval(3)
             try updated.write(to: lf, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.modificationDate: future], ofItemAtPath: lf.path)
-            XCTAssertTrue(drvLf.reloadIfModified())
+            XCTAssertTrue(try drvLf.reloadIfModified())
             XCTAssertEqual(JsonValues.asInt(drvLf.getTyped(section: "Camera", key: "FovPercent", format: "int")), 120)
         }
     }
@@ -278,12 +278,16 @@ final class GoldenContractTests: XCTestCase {
         try withTempDir { td in
             let inlineURL = td.appendingPathComponent("inline.ini")
             try ic["initial"]!.write(to: inlineURL, atomically: true, encoding: .utf8)
-            let idrv = IniDriver(url: inlineURL)
+            let idrv = try IniDriver(url: inlineURL)
             XCTAssertEqual(idrv.getRaw(section: "Display", key: "VSync"), "1")
             XCTAssertEqual(idrv.getRaw(section: "Display", key: "SubtitleColor"), "#FFAA00")
             idrv.setTyped(section: "Display", key: "VSync", value: false, format: "bool_01")
             try idrv.save()
             XCTAssertEqual(try String(contentsOf: inlineURL, encoding: .utf8), ic["expectedAfterVsyncFalse"])
+
+            let badIniURL = td.appendingPathComponent("bad.ini")
+            try Data([0xFF, 0xFE]).write(to: badIniURL)
+            XCTAssertThrowsError(try IniDriver(url: badIniURL))
 
             let storeURL = td.appendingPathComponent("settings.json")
             try "{\"schemaVersion\":1,\"display.fpsCap\":144}\n".write(to: storeURL, atomically: true, encoding: .utf8)
@@ -319,7 +323,7 @@ final class GoldenContractTests: XCTestCase {
             let future = Date().addingTimeInterval(3)
             try "[Camera]\nFov=70\n".write(to: iniURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.modificationDate: future], ofItemAtPath: iniURL.path)
-            XCTAssertFalse(sess.reloadExternalEdits())
+            XCTAssertFalse(try sess.reloadExternalEdits())
             XCTAssertEqual(JsonValues.asInt(sess.getValue("fov")), 110)
 
             XCTAssertFalse(ManifestLoader.evaluatePredicate(["setting": "flag", "equals": 1], getSetting: { _ in true }, getCapability: { _ in false }))
@@ -335,6 +339,13 @@ final class GoldenContractTests: XCTestCase {
             try "import json\nprint(json.dumps({'protocolVersion': 1, 'ok': 'false'}))\n".write(to: badOk, atomically: true, encoding: .utf8)
             let badOkRunner = try GameAdapterRunner(command: ["python3", badOk.path], manifestDir: td, platform: "macos", environment: "native")
             XCTAssertThrowsError(try badOkRunner.invoke(hook: "detect_game", dataDir: td.path))
+
+            let relAdapter = td.appendingPathComponent("rel_adapter.py")
+            try "#!/usr/bin/env python3\nimport json, sys\n_ = sys.stdin.read()\nprint(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'candidates': []}}))\n".write(to: relAdapter, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: relAdapter.path)
+            let relRunner = try GameAdapterRunner(command: ["./rel_adapter.py"], manifestDir: td, platform: "macos", environment: "native")
+            let relRes = try relRunner.invoke(hook: "detect_game", dataDir: td.path)
+            XCTAssertTrue(relRes.ok)
 
             let secret = "swift-adapter-secret-42"
             let recURL = td.appendingPathComponent("recorded.json")

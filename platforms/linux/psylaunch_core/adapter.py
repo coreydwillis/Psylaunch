@@ -68,6 +68,8 @@ class GameAdapterRunner:
         cmd = list(self.command)
         if cmd[0] in ("python3", "python") and sys.executable:
             cmd[0] = sys.executable
+        elif "/" in cmd[0] and not Path(cmd[0]).is_absolute():
+            cmd[0] = str((self.manifest_dir / cmd[0]).resolve())
         return [*cmd, "--json", hook]
 
     def _build_request(

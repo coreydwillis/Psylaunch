@@ -753,6 +753,11 @@ namespace PsylaunchTests
                 mgr4.RecordPendingBootVerify("v2.0.0", instDir4, Path.Combine(td, "missing.bak"), 1);
                 Assert(mgr4.OnStartupCheck() == "rollback_failed", "Expected rollback_failed when backup is missing");
 
+                var mgr5 = new UpdateTransactionManager(Path.Combine(td, "data5"));
+                Directory.CreateDirectory(Path.GetDirectoryName(mgr5.StatePath));
+                File.WriteAllText(mgr5.StatePath, "{truncated", Encoding.UTF8);
+                Assert(mgr5.OnStartupCheck() == "rollback_failed", "Expected rollback_failed when state file is malformed");
+
                 // Preparation cancel & cleanup
                 string prepData = Path.Combine(td, "pdata");
                 string prepGame = Path.Combine(td, "pgame");

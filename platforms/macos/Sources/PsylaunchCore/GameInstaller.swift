@@ -122,7 +122,15 @@ public enum GameInstaller {
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
             return (false, markers)
         }
-        let missing = markers.filter { !FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        let root = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let missing = markers.filter { marker in
+            if isUnsafeRelative(marker) { return true }
+            let rel = marker.replacingOccurrences(of: "\\", with: "/")
+            let cand = root.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
+            if !cand.path.hasPrefix(prefix) && cand.path != root.path { return true }
+            return !FileManager.default.fileExists(atPath: cand.path)
+        }
         return (missing.isEmpty, missing)
     }
 

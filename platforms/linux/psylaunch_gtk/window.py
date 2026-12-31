@@ -904,6 +904,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def start_preparation(self, payload: dict[str, Any] | None = None) -> Gtk.Window | None:
         if self.runner is None:
             return None
+        if self._active_prep is not None:
+            if self._prep_dialog is not None:
+                self._prep_dialog.set_visible(True)
+                self._prep_dialog.present()
+            return self._prep_dialog
         pr_cap = self.manifest.capabilities.get("problemReport") or {}
         patterns = [str(p) for p in (pr_cap.get("redactPatterns") or []) if isinstance(p, str)]
         coord = PreparationCoordinator(self.session.data_dir, self.session.game_dir, custom_patterns=patterns)
@@ -929,7 +934,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         btn_cancel = Gtk.Button(label=self.ui.get("ui.prep.cancel", "Cancel"))
         finished = [False]
         btn_hide.connect("clicked", lambda _b: dlg.set_visible(False))
-        btn_cancel.connect("clicked", lambda _b: dlg.close() if finished[0] else coord.cancel())
+
+        def _on_cancel_or_close(_b) -> None:
+            if finished[0]:
+                self._prep_dialog = None
+                dlg.close()
+            else:
+                coord.cancel()
+
+        btn_cancel.connect("clicked", _on_cancel_or_close)
 
         def _export(_b) -> None:
             out = self.session.data_dir / "prepare-failure.log"
@@ -971,9 +984,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 self._active_prep = None
                 if res.ok:
                     bar.set_fraction(1.0)
+                    self._prep_dialog = None
                     dlg.close()
                     self._set_status(self.ui.get("ui.home.status.ready", "Ready to launch"))
                 elif res.canceled:
+                    self._prep_dialog = None
                     dlg.close()
                     self._set_status(self.ui.get("ui.prep.canceled", "Preparation canceled"))
                 else:

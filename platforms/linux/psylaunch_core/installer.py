@@ -118,8 +118,16 @@ def has_file_markers(directory: Path, manifest: ResolvedManifest) -> tuple[bool,
     markers = [str(m) for m in (inst.get("fileMarkers") or []) if isinstance(m, str) and m]
     if not directory.is_dir():
         return False, tuple(markers)
-    missing = tuple(m for m in markers if not (directory / m).exists())
-    return len(missing) == 0, missing
+    root = directory.resolve()
+    missing: list[str] = []
+    for m in markers:
+        if _is_unsafe_rel(m):
+            missing.append(m)
+            continue
+        cand = (root / m.replace("\\", "/")).resolve()
+        if not cand.is_relative_to(root) or not cand.exists():
+            missing.append(m)
+    return len(missing) == 0, tuple(missing)
 
 
 def _parse_steam_libraries(vdf_path: Path) -> list[Path]:

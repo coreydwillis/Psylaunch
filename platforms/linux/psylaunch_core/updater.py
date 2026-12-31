@@ -331,11 +331,15 @@ class UpdateTransactionManager:
         self.state_path = data_dir / "updates" / "update-state.json"
 
     def _load(self) -> dict[str, Any]:
+        if not self.state_path.exists():
+            return {}
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            return {}
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            return {"status": "rollback_failed", "lastError": f"Failed to read update state: {exc}"}
+        if not isinstance(data, dict):
+            return {"status": "rollback_failed", "lastError": "Update state file is not a JSON object."}
+        return data
 
     def _save(self, state: dict[str, Any]) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -365,6 +369,8 @@ class UpdateTransactionManager:
     def on_startup_check(self) -> str:
         """Return 'none' | 'verifying' | 'rolled_back' | 'rollback_failed'."""
         state = self._load()
+        if state.get("status") == "rollback_failed":
+            return "rollback_failed"
         if state.get("status") != "pending_boot_verify":
             return "none"
         attempts = int(state.get("bootAttempts") or 0) + 1

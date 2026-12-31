@@ -283,6 +283,10 @@ final class LauncherViewModel: ObservableObject {
 
     func startPreparation() {
         guard let runner = adapterRunner else { return }
+        if activePrep != nil {
+            showingPrep = true
+            return
+        }
         let prCap = manifest.capabilities["problemReport"] as? [String: Any]
         let patterns = (prCap?["redactPatterns"] as? [String]) ?? []
         let coord = PreparationCoordinator(dataDir: session.dataDir, gameDir: effectiveGameDir, customPatterns: patterns)

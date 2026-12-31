@@ -391,6 +391,12 @@ class Phase3LifecycleTests(unittest.TestCase):
             )
             self.assertEqual(mgr_missing.on_startup_check(), "rollback_failed")
 
+            # Corrupted update-state.json must surface rollback_failed instead of returning none
+            mgr_bad = UpdateTransactionManager(Path(td) / "data_bad")
+            mgr_bad.state_path.parent.mkdir(parents=True, exist_ok=True)
+            mgr_bad.state_path.write_text("{truncated", encoding="utf-8")
+            self.assertEqual(mgr_bad.on_startup_check(), "rollback_failed")
+
 
 if __name__ == "__main__":
     unittest.main()

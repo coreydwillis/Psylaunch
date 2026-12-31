@@ -214,6 +214,11 @@ final class Phase3LifecycleTests: XCTestCase {
                 maxBootAttempts: 1
             )
             XCTAssertEqual(mgrMissing.onStartupCheck(), "rollback_failed")
+
+            let mgrBad = UpdateTransactionManager(dataDir: td.appendingPathComponent("data_bad"))
+            try FileManager.default.createDirectory(at: mgrBad.stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "{truncated".write(to: mgrBad.stateURL, atomically: true, encoding: .utf8)
+            XCTAssertEqual(mgrBad.onStartupCheck(), "rollback_failed")
         }
     }
 

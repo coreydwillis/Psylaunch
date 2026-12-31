@@ -320,11 +320,18 @@ public final class UpdateTransactionManager {
     }
 
     private func load() -> [String: Any] {
-        guard let data = try? Data(contentsOf: stateURL),
-              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard FileManager.default.fileExists(atPath: stateURL.path) else {
             return [:]
         }
-        return dict
+        do {
+            let data = try Data(contentsOf: stateURL)
+            guard let dict = (try JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return ["status": "rollback_failed", "lastError": "Update state file is not a JSON object."]
+            }
+            return dict
+        } catch {
+            return ["status": "rollback_failed", "lastError": "Failed to read update state: \(error.localizedDescription)"]
+        }
     }
 
     private func save(_ state: [String: Any]) throws {
@@ -347,6 +354,7 @@ public final class UpdateTransactionManager {
     @discardableResult
     public func onStartupCheck() -> String {
         var state = load()
+        if (state["status"] as? String) == "rollback_failed" { return "rollback_failed" }
         guard (state["status"] as? String) == "pending_boot_verify" else { return "none" }
         let attempts = (JsonValues.asInt(state["bootAttempts"]) ?? 0) + 1
         let maxAttempts = JsonValues.asInt(state["maxBootAttempts"]) ?? 2

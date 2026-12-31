@@ -181,14 +181,19 @@ namespace Psylaunch
                 }
                 return false;
             }
+            string root = Path.GetFullPath(dir);
+            if (!root.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                root += Path.DirectorySeparatorChar;
             if (markers != null)
             {
                 foreach (var m in markers)
                 {
                     string rel = m == null ? "" : m.ToString();
                     if (rel.Length == 0) continue;
-                    string full = Path.Combine(dir, rel.Replace('/', Path.DirectorySeparatorChar));
-                    if (!File.Exists(full) && !Directory.Exists(full)) missing.Add(rel);
+                    if (IsUnsafeRelative(rel)) { missing.Add(rel); continue; }
+                    string full = Path.GetFullPath(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || (!File.Exists(full) && !Directory.Exists(full)))
+                        missing.Add(rel);
                 }
             }
             return missing.Count == 0;
@@ -679,6 +684,42 @@ namespace Psylaunch
             }
         }
 
+        static string FindOnPath(string exeName)
+        {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string rawDir in pathEnv.Split(Path.PathSeparator))
+            {
+                string dir = (rawDir ?? "").Trim();
+                if (dir.Length == 0) continue;
+                try
+                {
+                    string cand = Path.Combine(dir, exeName);
+                    if (File.Exists(cand)) return cand;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        static int RunCaptureProcess(string fileName, string[] args, out string stdoutText, out string stderrText)
+        {
+            var psi = new ProcessStartInfo(fileName, GameAdapterRunner.JoinQuotedArgs(args))
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            using (var proc = Process.Start(psi))
+            {
+                if (proc == null) throw new InvalidOperationException("Failed to start " + fileName);
+                stdoutText = proc.StandardOutput.ReadToEnd();
+                stderrText = proc.StandardError.ReadToEnd();
+                proc.WaitForExit();
+                return proc.ExitCode;
+            }
+        }
+
         public static string ExtractGogInstaller(
             string installerPath,
             ResolvedManifest manifest,
@@ -706,9 +747,24 @@ namespace Psylaunch
                     "/DIR=\"" + staging + "\"",
                 };
                 int rc;
+                string inno = runInstaller == null ? FindOnPath("innoextract.exe") : null;
                 if (runInstaller != null)
                 {
                     rc = runInstaller(info.InstallerExe, args);
+                }
+                else if (!string.IsNullOrEmpty(inno))
+                {
+                    string listOut, listErr;
+                    int lrc = RunCaptureProcess(inno, new[] { "--list", info.InstallerExe }, out listOut, out listErr);
+                    if (lrc != 0) throw new InvalidOperationException("innoextract --list failed (" + lrc + "): " + listErr.Trim());
+                    foreach (string rawLine in (listOut ?? "").Split('\n'))
+                    {
+                        Match lm = Regex.Match(rawLine.Trim(), "^-\\s+\"([^\"]+)\"");
+                        if (lm.Success) ValidateArchiveEntryPath(staging, lm.Groups[1].Value);
+                    }
+                    string extOut, extErr;
+                    rc = RunCaptureProcess(inno, new[] { "--extract", "--output-dir", staging, info.InstallerExe }, out extOut, out extErr);
+                    if (rc != 0) throw new InvalidOperationException("innoextract --extract failed (" + rc + "): " + extErr.Trim());
                 }
                 else
                 {

@@ -408,16 +408,17 @@ namespace Psylaunch
 
         Dictionary<string, object> Load()
         {
+            if (!File.Exists(StatePath)) return new Dictionary<string, object>(StringComparer.Ordinal);
             try
             {
-                if (!File.Exists(StatePath)) return new Dictionary<string, object>(StringComparer.Ordinal);
                 var parsed = MiniJson.Parse(File.ReadAllText(StatePath, Encoding.UTF8)) as IDictionary<string, object>;
-                if (parsed == null) return new Dictionary<string, object>(StringComparer.Ordinal);
+                if (parsed == null)
+                    return new Dictionary<string, object>(StringComparer.Ordinal) { { "status", "rollback_failed" }, { "lastError", "Update state file is not a JSON object." } };
                 return new Dictionary<string, object>(parsed, StringComparer.Ordinal);
             }
-            catch
+            catch (Exception ex)
             {
-                return new Dictionary<string, object>(StringComparer.Ordinal);
+                return new Dictionary<string, object>(StringComparer.Ordinal) { { "status", "rollback_failed" }, { "lastError", "Failed to read update state: " + ex.Message } };
             }
         }
 
@@ -531,6 +532,8 @@ namespace Psylaunch
         {
             var state = Load();
             object stObj;
+            if (state.TryGetValue("status", out stObj) && string.Equals(stObj as string, "rollback_failed", StringComparison.Ordinal))
+                return "rollback_failed";
             if (!state.TryGetValue("status", out stObj) || !string.Equals(stObj as string, "pending_boot_verify", StringComparison.Ordinal))
                 return "none";
             object attObj, maxObj;

@@ -225,9 +225,46 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    func openUpdateAction() {
-        guard let upd = availableUpdate, let url = URL(string: upd.htmlURL), url.scheme == "https" else { return }
+    private var updaterAssetPrefix: String {
+        let upCap = manifest.capabilities["updater"] as? [String: Any]
+        return (upCap?["assetPrefix"] as? String) ?? ""
+    }
+
+    var canSelfInstallUpdate: Bool {
+        guard let upd = availableUpdate else { return false }
         let mode = SelfUpdater.detectInstallMode(installURL: Bundle.main.bundleURL)
+        guard mode.canSelfInstall else { return false }
+        return SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) != nil
+    }
+
+    func openUpdateAction() {
+        guard let upd = availableUpdate else { return }
+        let targetApp = Bundle.main.bundleURL
+        let mode = SelfUpdater.detectInstallMode(installURL: targetApp)
+        if mode.canSelfInstall,
+           let asset = SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) {
+            let dlURL = session.dataDir.appendingPathComponent("updates/\(asset.name)")
+            let txMgr = UpdateTransactionManager(dataDir: session.dataDir)
+            statusMessage = ui("ui.update.available", fallback: "Update available") + ": \(upd.tag)"
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                defer { try? FileManager.default.removeItem(at: dlURL) }
+                do {
+                    _ = try SelfUpdater.verifyAndDownloadAsset(update: upd, asset: asset, destURL: dlURL)
+                    _ = try txMgr.applyDmgUpdate(dmgURL: dlURL, targetAppURL: targetApp, newVersion: upd.tag)
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.statusMessage = "\(self.ui("ui.update.install_restart", fallback: "Install & Restart")): \(upd.tag)"
+                        self.bump()
+                    }
+                } catch {
+                    Task { @MainActor in
+                        self?.statusMessage = error.localizedDescription
+                    }
+                }
+            }
+            return
+        }
+        guard let url = URL(string: upd.htmlURL), SelfUpdater.isTrustedGitHubURL(upd.htmlURL) else { return }
         if !mode.canSelfInstall && !mode.reason.isEmpty {
             statusMessage = mode.reason
         }

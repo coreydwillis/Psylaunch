@@ -35,6 +35,7 @@ from psylaunch_core import (  # noqa: E402
     verify_game_edition,
     write_problem_report,
 )
+from psylaunch_core.updater import ReleaseAsset, is_trusted_github_url, select_platform_asset, verify_and_download_asset  # noqa: E402
 from .controls import ControlBinding, RenderedControl, build_control_widget  # noqa: E402
 
 SHELL_CSS = b"""
@@ -111,12 +112,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         theme: str,
         *,
         is_demo: bool = False,
+        install_path: Path | None = None,
     ) -> None:
         self.session = session
         self.manifest = session.manifest
         self.runner = runner
         self.theme_name = theme
         self._is_demo = is_demo
+        self._install_path = install_path
         self.ui = self.manifest.ui_strings
         self._game_proc: subprocess.Popen[bytes] | None = None
         self._launch_state = "idle"
@@ -669,8 +672,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             threading.Thread(target=_extract, daemon=True).start()
             return
 
-        resolved = resolve_chosen_game_dir(picked, self.manifest)
-        self.session.set_game_dir(resolved if resolved is not None else picked)
+        probe_target = picked.parent if picked.is_file() else picked
+        resolved = resolve_chosen_game_dir(probe_target, self.manifest)
+        self.session.set_game_dir(resolved if resolved is not None else probe_target)
         self._refresh_all()
 
     def _on_file_dropped(self, _target, value, _x, _y) -> bool:
@@ -680,17 +684,66 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         return False
 
     def _on_choose_game(self, _btn) -> None:
-        fd = Gtk.FileDialog(title=self.ui.get("ui.home.choose_game", "Choose Game"))
+        dlg = Gtk.Window(
+            title=self.ui.get("ui.home.choose_game", "Choose Game"),
+            transient_for=self,
+            modal=True,
+            default_width=360,
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
 
-        def _done(d, res) -> None:
-            try:
-                gf = d.select_folder_finish(res)
-            except GLib.Error:
-                return
-            if gf is not None and gf.get_path():
-                self._handle_selected_source(Path(gf.get_path()))
+        def _pick_folder(_b) -> None:
+            dlg.close()
+            fd = Gtk.FileDialog(title=self.ui.get("ui.installer.choose_folder", "Select Game Folder"))
 
-        fd.select_folder(self, None, _done)
+            def _done(d, res) -> None:
+                try:
+                    gf = d.select_folder_finish(res)
+                except GLib.Error:
+                    return
+                if gf is not None and gf.get_path():
+                    self._handle_selected_source(Path(gf.get_path()))
+
+            fd.select_folder(self, None, _done)
+
+        def _pick_installer(_b) -> None:
+            dlg.close()
+            fd = Gtk.FileDialog(title=self.ui.get("ui.installer.choose_installer", "Select GOG Installer (.exe)"))
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            exe_filter = Gtk.FileFilter()
+            exe_filter.set_name("GOG Installer (*.exe)")
+            exe_filter.add_pattern("*.exe")
+            exe_filter.add_pattern("*.EXE")
+            filters.append(exe_filter)
+            all_filter = Gtk.FileFilter()
+            all_filter.set_name("All Files")
+            all_filter.add_pattern("*")
+            filters.append(all_filter)
+            fd.set_filters(filters)
+            fd.set_default_filter(exe_filter)
+
+            def _done(d, res) -> None:
+                try:
+                    gf = d.open_finish(res)
+                except GLib.Error:
+                    return
+                if gf is not None and gf.get_path():
+                    self._handle_selected_source(Path(gf.get_path()))
+
+            fd.open(self, None, _done)
+
+        btn_folder = Gtk.Button(label=self.ui.get("ui.installer.choose_folder", "Select Game Folder"))
+        btn_folder.add_css_class("suggested-action")
+        btn_folder.connect("clicked", _pick_folder)
+        btn_inst = Gtk.Button(label=self.ui.get("ui.installer.choose_installer", "Select GOG Installer (.exe)"))
+        btn_inst.connect("clicked", _pick_installer)
+        btn_cancel = Gtk.Button(label=self.ui.get("ui.prep.cancel", "Cancel"))
+        btn_cancel.connect("clicked", lambda _b: dlg.close())
+        box.append(btn_folder)
+        box.append(btn_inst)
+        box.append(btn_cancel)
+        dlg.set_child(box)
+        dlg.present()
 
     def _on_generate_problem_report(self) -> None:
         ed = verify_game_edition(self.session.game_dir, self.manifest, invoke_adapter=False)
@@ -707,6 +760,18 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         write_problem_report(out_path, report)
         self._set_status(f"{self.ui.get('ui.report.saved', 'Saved redacted problem report')}: {out_path.name}")
 
+    def _can_self_install_update(self) -> tuple[bool, ReleaseAsset | None]:
+        upd = self._available_update
+        if upd is None or self._is_demo or self._install_path is None:
+            return False, None
+        mode = detect_install_mode(self._install_path, platform_name="linux")
+        if not mode.can_self_install:
+            return False, None
+        up_cap = self.manifest.capabilities.get("updater") or {}
+        prefix = str(up_cap.get("assetPrefix") or "")
+        asset = select_platform_asset(upd, "linux", asset_prefix=prefix)
+        return (asset is not None), asset
+
     def set_available_update(self, update: ReleaseUpdate | None) -> None:
         self._available_update = update
         if update is None:
@@ -715,9 +780,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         prefix = self.ui.get("ui.update.available", "Update available")
         self.update_label.set_label(f"{prefix}: {update.tag}")
-        mode = detect_install_mode(Path(__file__).resolve(), platform_name="linux")
-        action_key = "ui.update.install_restart" if mode.can_self_install else "ui.update.open_release"
-        fallback = "Install & Restart" if mode.can_self_install else "Open Release Page"
+        can_install, _ = self._can_self_install_update()
+        action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
+        fallback = "Install & Restart" if can_install else "Open Release Page"
         self.btn_update_action.set_label(self.ui.get(action_key, fallback))
         self.update_bar.set_visible(True)
 
@@ -752,7 +817,29 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _on_update_action(self) -> None:
         upd = self._available_update
-        if upd is not None and upd.html_url.startswith("https://"):
+        if upd is None:
+            return
+        can_install, asset = self._can_self_install_update()
+        if can_install and asset is not None and self._install_path is not None:
+            install_dir = self._install_path
+            dl_path = self.session.data_dir / "updates" / asset.name
+            self._set_status(f"{self.ui.get('ui.update.available', 'Update available')}: {upd.tag}")
+
+            def _install() -> None:
+                try:
+                    verify_and_download_asset(upd, asset, dl_path)
+                    UpdateTransactionManager(self.session.data_dir).apply_tar_swap(dl_path, install_dir, upd.tag)
+                except Exception as exc:
+                    GLib.idle_add(self._set_status, str(exc))
+                    return
+                finally:
+                    dl_path.unlink(missing_ok=True)
+                msg = f"{self.ui.get('ui.update.install_restart', 'Install & Restart')}: {upd.tag}"
+                GLib.idle_add(self._set_status, msg)
+
+            threading.Thread(target=_install, daemon=True).start()
+            return
+        if is_trusted_github_url(upd.html_url):
             Gio.AppInfo.launch_default_for_uri(upd.html_url, None)
 
     def _on_open_game_folder(self) -> None:
@@ -776,7 +863,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             notes = Gtk.Label(label=self._available_update.notes or "", xalign=0.0, yalign=0.0, wrap=True, selectable=True)
             scroll.set_child(notes)
             btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
-            btn_open = Gtk.Button(label=self.ui.get("ui.update.open_release", "Open Release Page"))
+            can_install, _ = self._can_self_install_update()
+            action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
+            action_fb = "Install & Restart" if can_install else "Open Release Page"
+            btn_open = Gtk.Button(label=self.ui.get(action_key, action_fb))
             btn_open.connect("clicked", lambda _b: self._on_update_action())
             btn_close = Gtk.Button(label=self.ui.get("ui.prep.close", "Close"))
             btn_close.connect("clicked", lambda _b: dlg.close())
@@ -1139,6 +1229,7 @@ class PsylaunchApp(Adw.Application):
         dump_ui_tree: str | None,
         snapshot_dir: str | None,
         is_demo: bool = False,
+        install_path: Path | None = None,
     ) -> None:
         app_id = str(session.manifest.product.get("appId") or "io.github.coreydwillis.Psylaunch")
         super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -1148,6 +1239,7 @@ class PsylaunchApp(Adw.Application):
         self.dump_ui_tree = dump_ui_tree
         self.snapshot_dir = snapshot_dir
         self.is_demo = is_demo
+        self.install_path = install_path
         self.exit_code = 0
 
     def do_activate(self) -> None:
@@ -1160,7 +1252,14 @@ class PsylaunchApp(Adw.Application):
         else:
             sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
 
-        win = PsylaunchWindow(self, self.session, self.runner, self.theme, is_demo=self.is_demo)
+        win = PsylaunchWindow(
+            self,
+            self.session,
+            self.runner,
+            self.theme,
+            is_demo=self.is_demo,
+            install_path=self.install_path,
+        )
         win.present()
 
         if self.dump_ui_tree:
@@ -1197,7 +1296,16 @@ def run_gtk_app(
     dump_ui_tree: str | None,
     snapshot_dir: str | None,
     is_demo: bool = False,
+    install_path: Path | None = None,
 ) -> int:
-    app = PsylaunchApp(session, runner, theme, dump_ui_tree, snapshot_dir, is_demo=is_demo)
+    app = PsylaunchApp(
+        session,
+        runner,
+        theme,
+        dump_ui_tree,
+        snapshot_dir,
+        is_demo=is_demo,
+        install_path=install_path,
+    )
     rc = app.run([])
     return app.exit_code if app.exit_code != 0 else int(rc)

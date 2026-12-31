@@ -657,6 +657,35 @@ def extract_gog_installer(
                 if not unar:
                     ui = manifest.ui_strings
                     raise RuntimeError(ui.get("ui.installer.missing_extractor", "Install innoextract and unar to unpack GOG offline installers"))
+                lsar = which_fn("lsar")
+                if not lsar:
+                    raise RuntimeError("lsar is required to validate archive entries before running unar")
+                lrc, lout, lerr = run_cmd([lsar, "-j", str(info.installer_exe)])
+                if lrc != 0:
+                    raise RuntimeError(f"lsar -j failed ({lrc}): {lerr.strip()}")
+                try:
+                    listing = json.loads(lout)
+                    contents = listing.get("lsarContents") if isinstance(listing, dict) else None
+                    if not isinstance(contents, list):
+                        raise ValueError("Missing lsarContents array")
+                except (ValueError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(f"Invalid lsar JSON output: {exc}") from exc
+                staging_root = staging.resolve()
+                for entry in contents:
+                    if not isinstance(entry, dict):
+                        continue
+                    fname = entry.get("XADFileName")
+                    if isinstance(fname, str) and fname:
+                        member_path = validate_archive_entry_path(staging_root, fname)
+                        link_target = entry.get("XADLinkTarget")
+                        if entry.get("XADIsLink") or isinstance(link_target, str):
+                            if not isinstance(link_target, str) or not link_target:
+                                raise ValueError(f"Invalid link entry in archive: {fname!r}")
+                            if link_target.replace("\\", "/").startswith("/") or _DRIVE_LETTER_RE.match(link_target):
+                                raise ValueError(f"Absolute link target rejected in archive: {link_target!r}")
+                            resolved_link = (member_path.parent / link_target.replace("\\", "/")).resolve()
+                            if not resolved_link.is_relative_to(staging_root):
+                                raise ValueError(f"Link target escapes staging directory: {link_target!r}")
                 erc, _eout, eerr = run_cmd([unar, "-force-overwrite", "-no-directory", "-output-directory", str(staging), str(info.installer_exe)])
                 if erc != 0:
                     raise RuntimeError(f"unar failed ({erc}): {eerr.strip()}")

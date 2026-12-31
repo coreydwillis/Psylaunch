@@ -192,6 +192,27 @@ class Phase3LifecycleTests(unittest.TestCase):
             final_dir = extract_gog_installer(exe, manifest, dest_dir=dest, which_fn=lambda n: "/usr/bin/innoextract" if n == "innoextract" else None, run_cmd=_fake_run_ok)
             self.assertTrue((final_dir / "starlight_core.pak").is_file())
 
+            # unar path must validate entries with lsar -j and reject escaping link target before calling unar
+            unar_called = False
+
+            def _fake_unar_bad(cmd):
+                nonlocal unar_called
+                if cmd[0].endswith("lsar"):
+                    payload = {"lsarContents": [{"XADFileName": "app/link", "XADIsLink": True, "XADLinkTarget": "../../etc/passwd"}]}
+                    return 0, json.dumps(payload), ""
+                unar_called = True
+                return 0, "", ""
+
+            with self.assertRaises(ValueError):
+                extract_gog_installer(
+                    exe,
+                    manifest,
+                    dest_dir=Path(td) / "Games" / "starlight_unar",
+                    which_fn=lambda n: f"/usr/bin/{n}" if n in ("unar", "lsar") else None,
+                    run_cmd=_fake_unar_bad,
+                )
+            self.assertFalse(unar_called)
+
     def test_preparation_success_cancel_cleanup_and_log_export(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             data_dir = Path(td) / "data"
@@ -354,6 +375,16 @@ class Phase3LifecycleTests(unittest.TestCase):
             mgr.mark_startup_healthy()
             self.assertFalse(bak_dir.exists())
             self.assertEqual(mgr.on_startup_check(), "none")
+
+            # Missing backup during startup rollback reports rollback_failed
+            mgr_missing = UpdateTransactionManager(Path(td) / "data_missing")
+            mgr_missing.record_pending_boot_verify(
+                version="v2.0.0",
+                install_path=install_dir,
+                backup_path=Path(td) / "missing.bak",
+                max_boot_attempts=1,
+            )
+            self.assertEqual(mgr_missing.on_startup_check(), "rollback_failed")
 
 
 if __name__ == "__main__":

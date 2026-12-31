@@ -52,6 +52,8 @@
     "ui.installer.missing_extractor": "Install innoextract and unar to unpack GOG offline installers",
     "ui.installer.extracting": "Unpacking GOG offline installer...",
     "ui.installer.complete": "Game unpacked to user folder",
+    "ui.installer.choose_folder": "Select Game Folder",
+    "ui.installer.choose_installer": "Select GOG Installer (.exe)",
     "ui.prep.title": "First-Run Preparation",
     "ui.prep.starting": "Preparing game files...",
     "ui.prep.hide": "Hide",

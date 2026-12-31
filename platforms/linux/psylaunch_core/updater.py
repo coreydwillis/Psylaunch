@@ -363,7 +363,7 @@ class UpdateTransactionManager:
         )
 
     def on_startup_check(self) -> str:
-        """Return 'none' | 'verifying' | 'rolled_back'."""
+        """Return 'none' | 'verifying' | 'rolled_back' | 'rollback_failed'."""
         state = self._load()
         if state.get("status") != "pending_boot_verify":
             return "none"
@@ -373,15 +373,31 @@ class UpdateTransactionManager:
         if attempts >= max_attempts:
             install_p = Path(str(state.get("installPath") or ""))
             backup_p = Path(str(state.get("backupPath") or ""))
-            if backup_p.exists():
-                failed_p = install_p.with_name(install_p.name + ".failed")
+            if not str(backup_p) or not backup_p.exists():
+                state["status"] = "rollback_failed"
+                state["lastError"] = "Backup directory missing during startup rollback."
+                self._save(state)
+                return "rollback_failed"
+            failed_p = install_p.with_name(install_p.name + ".failed")
+            try:
                 if failed_p.exists():
                     shutil.rmtree(failed_p, ignore_errors=True)
                 if install_p.exists():
                     install_p.rename(failed_p)
                 backup_p.rename(install_p)
-                shutil.rmtree(failed_p, ignore_errors=True)
+            except OSError as exc:
+                if failed_p.exists() and not install_p.exists():
+                    try:
+                        failed_p.rename(install_p)
+                    except OSError:
+                        pass
+                state["status"] = "rollback_failed"
+                state["lastError"] = str(exc)
+                self._save(state)
+                return "rollback_failed"
+            shutil.rmtree(failed_p, ignore_errors=True)
             state["status"] = "rolled_back"
+            state.pop("lastError", None)
             self._save(state)
             return "rolled_back"
         self._save(state)
@@ -414,16 +430,31 @@ class UpdateTransactionManager:
         safe_extract_tar_archive(archive_path, new_dir)
         entries = list(new_dir.iterdir())
         source_dir = entries[0] if len(entries) == 1 and entries[0].is_dir() else new_dir
-        if install_dir.exists():
-            install_dir.rename(bak_dir)
+        self.record_pending_boot_verify(version=new_version, install_path=install_dir, backup_path=bak_dir)
+        moved_existing = False
         try:
+            if install_dir.exists():
+                install_dir.rename(bak_dir)
+                moved_existing = True
             source_dir.rename(install_dir)
-        except Exception:
-            if bak_dir.exists() and not install_dir.exists():
-                bak_dir.rename(install_dir)
+        except Exception as exc:
+            rollback_ok = True
+            if moved_existing and bak_dir.exists() and not install_dir.exists():
+                try:
+                    bak_dir.rename(install_dir)
+                except OSError:
+                    rollback_ok = False
             shutil.rmtree(new_dir, ignore_errors=True)
+            self._save(
+                {
+                    "status": "failed" if rollback_ok else "rollback_failed",
+                    "version": new_version,
+                    "installPath": str(install_dir),
+                    "backupPath": str(bak_dir),
+                    "lastError": str(exc),
+                }
+            )
             raise
         if new_dir.exists():
             shutil.rmtree(new_dir, ignore_errors=True)
-        self.record_pending_boot_verify(version=new_version, install_path=install_dir, backup_path=bak_dir)
         return install_dir

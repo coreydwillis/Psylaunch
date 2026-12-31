@@ -742,6 +742,13 @@ namespace PsylaunchTests
                 Assert(!Directory.Exists(instDir3 + ".bak"), "Expected .bak moved back after rollback");
                 Assert(mgr3.OnStartupCheck() == "none", "Rolled back state should not verify again");
 
+                // Missing backup during startup rollback reports rollback_failed
+                string instDir4 = Path.Combine(td, "app4");
+                Directory.CreateDirectory(instDir4);
+                var mgr4 = new UpdateTransactionManager(Path.Combine(td, "data4"));
+                mgr4.RecordPendingBootVerify("v2.0.0", instDir4, Path.Combine(td, "missing.bak"), 1);
+                Assert(mgr4.OnStartupCheck() == "rollback_failed", "Expected rollback_failed when backup is missing");
+
                 // Preparation cancel & cleanup
                 string prepData = Path.Combine(td, "pdata");
                 string prepGame = Path.Combine(td, "pgame");

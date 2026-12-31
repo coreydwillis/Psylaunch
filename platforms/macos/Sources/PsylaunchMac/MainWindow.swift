@@ -52,9 +52,8 @@ struct MainLauncherView: View {
             .frame(minHeight: 180, maxHeight: 280)
             HStack {
                 Spacer()
-                let canSelfInstall = SelfUpdater.detectInstallMode(installURL: Bundle.main.bundleURL).canSelfInstall
                 Button(
-                    canSelfInstall
+                    vm.canSelfInstallUpdate
                         ? vm.ui("ui.update.install_restart", fallback: "Install & Restart")
                         : vm.ui("ui.update.open_release", fallback: "Open Release Page")
                 ) {
@@ -251,9 +250,8 @@ struct MainLauncherView: View {
                             vm.showingWhatsNew = true
                         }
                         .buttonStyle(.bordered)
-                        let canSelfInstall = SelfUpdater.detectInstallMode(installURL: Bundle.main.bundleURL).canSelfInstall
                         Button(
-                            canSelfInstall
+                            vm.canSelfInstallUpdate
                                 ? vm.ui("ui.update.install_restart", fallback: "Install & Restart")
                                 : vm.ui("ui.update.open_release", fallback: "Open Release Page")
                         ) {

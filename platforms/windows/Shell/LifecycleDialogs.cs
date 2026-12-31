@@ -10,10 +10,12 @@ namespace Psylaunch.Shell
 {
     sealed class WhatsNewDialog : Form
     {
-        public WhatsNewDialog(ReleaseUpdate update, Dictionary<string, string> ui, Action openRelease)
+        public WhatsNewDialog(ReleaseUpdate update, Dictionary<string, string> ui, Action openRelease, string actionLabel = null)
         {
             string whatsNew = ui != null && ui.ContainsKey("ui.update.whats_new") ? ui["ui.update.whats_new"] : "What's New";
-            string openLabel = ui != null && ui.ContainsKey("ui.update.open_release") ? ui["ui.update.open_release"] : "Open Release Page";
+            string openLabel = !string.IsNullOrEmpty(actionLabel)
+                ? actionLabel
+                : (ui != null && ui.ContainsKey("ui.update.open_release") ? ui["ui.update.open_release"] : "Open Release Page");
             string closeLabel = ui != null && ui.ContainsKey("ui.prep.close") ? ui["ui.prep.close"] : "Close";
 
             Text = whatsNew + " (" + update.Tag + ")";

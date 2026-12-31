@@ -68,6 +68,50 @@ final class Phase3LifecycleTests: XCTestCase {
             XCTAssertFalse(info.complete)
             XCTAssertEqual(info.missingParts, ["setup_starlight_odyssey_1.0-2.bin"])
             XCTAssertThrowsError(try GameInstaller.validateArchiveEntryPath(destRoot: td, entryPath: "../evil"))
+
+            // Single-file installer with gogBinParts omitted/0 must not trap on 1...0
+            let singleManifestDir = td.appendingPathComponent("single_manifest")
+            try FileManager.default.createDirectory(at: singleManifestDir, withIntermediateDirectories: true)
+            var launcherDict = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: showcaseDir.appendingPathComponent("launcher.json"))) as? [String: Any]
+            )
+            var caps = launcherDict["capabilities"] as! [String: Any]
+            var inst = caps["installer"] as! [String: Any]
+            inst["gogBinParts"] = 0
+            caps["installer"] = inst
+            launcherDict["capabilities"] = caps
+            try JSONSerialization.data(withJSONObject: launcherDict).write(to: singleManifestDir.appendingPathComponent("launcher.json"))
+            for name in ["strings.json", "hosting-options.json", "psylaunch.lock.json"] {
+                try FileManager.default.copyItem(at: showcaseDir.appendingPathComponent(name), to: singleManifestDir.appendingPathComponent(name))
+            }
+            let singleManifest = try ManifestLoader.load(manifestDir: singleManifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let singleDl = td.appendingPathComponent("single_dl")
+            try FileManager.default.createDirectory(at: singleDl, withIntermediateDirectories: true)
+            let singleExe = singleDl.appendingPathComponent("setup_starlight_odyssey_single.exe")
+            try Data("exe".utf8).write(to: singleExe)
+            let singleInfo = GameInstaller.inspectGogInstaller(at: singleDl, manifest: singleManifest)
+            XCTAssertTrue(singleInfo.found)
+            XCTAssertTrue(singleInfo.complete)
+            XCTAssertEqual(singleInfo.expectedParts, [])
+
+            // unar path must validate entries via lsar -j and reject escaping link targets before running unar
+            var unarCalled = false
+            XCTAssertThrowsError(
+                try GameInstaller.extractGogInstaller(
+                    at: singleExe,
+                    manifest: singleManifest,
+                    destDir: td.appendingPathComponent("Games/starlight_unar"),
+                    whichFn: { name in (name == "unar" || name == "lsar") ? "/usr/bin/\(name)" : nil },
+                    runCmd: { args in
+                        if args[0].hasSuffix("lsar") {
+                            return (0, "{\"lsarContents\":[{\"XADFileName\":\"app/link\",\"XADIsLink\":true,\"XADLinkTarget\":\"../../etc/passwd\"}]}", "")
+                        }
+                        unarCalled = true
+                        return (0, "", "")
+                    }
+                )
+            )
+            XCTAssertFalse(unarCalled)
         }
     }
 
@@ -155,6 +199,15 @@ final class Phase3LifecycleTests: XCTestCase {
             mgr.markStartupHealthy()
             XCTAssertFalse(FileManager.default.fileExists(atPath: bakApp.path))
             XCTAssertEqual(mgr.onStartupCheck(), "none")
+
+            let mgrMissing = UpdateTransactionManager(dataDir: td.appendingPathComponent("data_missing"))
+            try mgrMissing.recordPendingBootVerify(
+                version: "v2.0.0",
+                installPath: targetApp,
+                backupPath: td.appendingPathComponent("missing.app.bak"),
+                maxBootAttempts: 1
+            )
+            XCTAssertEqual(mgrMissing.onStartupCheck(), "rollback_failed")
         }
     }
 

@@ -45,11 +45,26 @@ namespace Psylaunch.Shell
         string _updateMessage = "";
         ReleaseUpdate _availableUpdate;
 
+        bool CanSelfInstallUpdate(out ReleaseAsset asset)
+        {
+            asset = null;
+            if (_availableUpdate == null) return false;
+            if (!SelfUpdater.DetectInstallMode(AppDomain.CurrentDomain.BaseDirectory).CanSelfInstall) return false;
+            object upObj, prefObj;
+            var upCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("updater", out upObj) ? upObj as IDictionary<string, object> : null;
+            string prefix = upCap != null && upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
+            var cand = SelfUpdater.SelectPlatformAsset(_availableUpdate, "windows", prefix);
+            if (cand == null || !cand.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            asset = cand;
+            return true;
+        }
+
         public void SetUpdateBanner(bool visible, string message)
         {
             _updateVisible = visible;
             _updateMessage = message ?? "";
-            bool canSelfInstall = SelfUpdater.DetectInstallMode(AppDomain.CurrentDomain.BaseDirectory).CanSelfInstall;
+            ReleaseAsset asset;
+            bool canSelfInstall = CanSelfInstallUpdate(out asset);
             string actionLabel = canSelfInstall
                 ? Ui("ui.update.install_restart", "Install & Restart")
                 : Ui("ui.update.open_release", "Open Release Page");
@@ -640,8 +655,42 @@ namespace Psylaunch.Shell
 
         void OpenUpdateAction()
         {
-            if (_availableUpdate != null && SelfUpdater.IsTrustedGitHubUrl(_availableUpdate.HtmlUrl))
-                Process.Start(new ProcessStartInfo(_availableUpdate.HtmlUrl) { UseShellExecute = true });
+            var upd = _availableUpdate;
+            if (upd == null) return;
+            ReleaseAsset asset;
+            if (CanSelfInstallUpdate(out asset))
+            {
+                string dlPath = Path.Combine(_session.DataDir, "updates", asset.Name);
+                string installDir = AppDomain.CurrentDomain.BaseDirectory;
+                string dataDir = _session.DataDir;
+                SetStatus(Ui("ui.update.available", "Update available") + ": " + upd.Tag);
+                var t = new System.Threading.Thread(() =>
+                {
+                    try
+                    {
+                        SelfUpdater.VerifyAndDownloadAsset(upd, asset, dlPath);
+                        new UpdateTransactionManager(dataDir).ApplyVerifiedInstallerUpdate(dlPath, installDir, upd.Tag);
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            SetStatus(Ui("ui.update.install_restart", "Install & Restart") + ": " + upd.Tag);
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(dlPath)) File.Delete(dlPath); } catch { }
+                    }
+                }) { IsBackground = true };
+                t.Start();
+                return;
+            }
+            if (SelfUpdater.IsTrustedGitHubUrl(upd.HtmlUrl))
+                Process.Start(new ProcessStartInfo(upd.HtmlUrl) { UseShellExecute = true });
         }
 
         void StartPreparation()
@@ -675,7 +724,11 @@ namespace Psylaunch.Shell
         {
             if (_availableUpdate != null)
             {
-                using (var dlg = new WhatsNewDialog(_availableUpdate, _manifest.UiStrings, OpenUpdateAction))
+                ReleaseAsset asset;
+                string actionLabel = CanSelfInstallUpdate(out asset)
+                    ? Ui("ui.update.install_restart", "Install & Restart")
+                    : Ui("ui.update.open_release", "Open Release Page");
+                using (var dlg = new WhatsNewDialog(_availableUpdate, _manifest.UiStrings, OpenUpdateAction, actionLabel))
                     dlg.ShowDialog(this);
                 return;
             }

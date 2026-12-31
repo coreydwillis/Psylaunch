@@ -504,8 +504,9 @@ namespace Psylaunch
                     throw new InvalidOperationException("Update installer exited with code " + rc);
                 return fullInstall;
             }
-            catch
+            catch (Exception ex)
             {
+                bool rollbackOk = true;
                 if (Directory.Exists(backupDir))
                 {
                     try
@@ -513,10 +514,14 @@ namespace Psylaunch
                         if (Directory.Exists(fullInstall)) Directory.Delete(fullInstall, true);
                         Directory.Move(backupDir, fullInstall);
                     }
-                    catch { }
+                    catch
+                    {
+                        rollbackOk = false;
+                    }
                 }
                 var failedState = Load();
-                failedState["status"] = "rolled_back";
+                failedState["status"] = rollbackOk ? "rolled_back" : "rollback_failed";
+                failedState["lastError"] = ex.Message;
                 Save(failedState);
                 throw;
             }
@@ -537,23 +542,47 @@ namespace Psylaunch
                 object instObj, bakObj;
                 string instPath = state.TryGetValue("installPath", out instObj) ? instObj as string : "";
                 string bakPath = state.TryGetValue("backupPath", out bakObj) ? bakObj as string : "";
-                if (!string.IsNullOrEmpty(instPath) && !string.IsNullOrEmpty(bakPath) && (Directory.Exists(bakPath) || File.Exists(bakPath)))
+                if (string.IsNullOrEmpty(instPath) || string.IsNullOrEmpty(bakPath) || (!Directory.Exists(bakPath) && !File.Exists(bakPath)))
                 {
-                    string failedPath = instPath + ".failed";
+                    state["status"] = "rollback_failed";
+                    state["lastError"] = "Backup path missing during startup rollback.";
+                    Save(state);
+                    return "rollback_failed";
+                }
+                string failedPath = instPath + ".failed";
+                try
+                {
+                    if (Directory.Exists(failedPath)) Directory.Delete(failedPath, true);
+                    else if (File.Exists(failedPath)) File.Delete(failedPath);
+                    if (Directory.Exists(instPath)) Directory.Move(instPath, failedPath);
+                    else if (File.Exists(instPath)) File.Move(instPath, failedPath);
+                    if (Directory.Exists(bakPath)) Directory.Move(bakPath, instPath);
+                    else if (File.Exists(bakPath)) File.Move(bakPath, instPath);
+                }
+                catch (Exception ex)
+                {
                     try
                     {
-                        if (Directory.Exists(failedPath)) Directory.Delete(failedPath, true);
-                        else if (File.Exists(failedPath)) File.Delete(failedPath);
-                        if (Directory.Exists(instPath)) Directory.Move(instPath, failedPath);
-                        else if (File.Exists(instPath)) File.Move(instPath, failedPath);
-                        if (Directory.Exists(bakPath)) Directory.Move(bakPath, instPath);
-                        else if (File.Exists(bakPath)) File.Move(bakPath, instPath);
-                        if (Directory.Exists(failedPath)) Directory.Delete(failedPath, true);
-                        else if (File.Exists(failedPath)) File.Delete(failedPath);
+                        if (!Directory.Exists(instPath) && !File.Exists(instPath))
+                        {
+                            if (Directory.Exists(failedPath)) Directory.Move(failedPath, instPath);
+                            else if (File.Exists(failedPath)) File.Move(failedPath, instPath);
+                        }
                     }
                     catch { }
+                    state["status"] = "rollback_failed";
+                    state["lastError"] = ex.Message;
+                    Save(state);
+                    return "rollback_failed";
                 }
+                try
+                {
+                    if (Directory.Exists(failedPath)) Directory.Delete(failedPath, true);
+                    else if (File.Exists(failedPath)) File.Delete(failedPath);
+                }
+                catch { }
                 state["status"] = "rolled_back";
+                state.Remove("lastError");
                 Save(state);
                 return "rolled_back";
             }

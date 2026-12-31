@@ -195,6 +195,14 @@ def main(argv: list[str] | None = None) -> int:
         # Defer GTK import so headless --play works without X11/Wayland or PyGObject
         from .window import run_gtk_app
 
+        env_install = os.environ.get("PSYLAUNCH_INSTALL_DIR", "").strip()
+        if env_install:
+            install_path: Path | None = Path(env_install).resolve()
+        elif getattr(sys, "frozen", False):
+            install_path = Path(sys.executable).resolve().parent
+        else:
+            install_path = None
+
         return run_gtk_app(
             session=session,
             runner=runner,
@@ -202,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
             dump_ui_tree=args.dump_ui_tree,
             snapshot_dir=args.snapshot,
             is_demo=is_demo,
+            install_path=install_path,
         )
     finally:
         for td in temp_holder:

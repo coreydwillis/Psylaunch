@@ -353,22 +353,43 @@ public final class UpdateTransactionManager {
         state["bootAttempts"] = attempts
         if attempts >= maxAttempts {
             let fm = FileManager.default
-            if let instStr = state["installPath"] as? String,
-               let bakStr = state["backupPath"] as? String,
-               !instStr.isEmpty, !bakStr.isEmpty {
-                let instURL = URL(fileURLWithPath: instStr)
-                let bakURL = URL(fileURLWithPath: bakStr)
-                if fm.fileExists(atPath: bakURL.path) {
-                    let failedURL = instURL.deletingLastPathComponent().appendingPathComponent(instURL.lastPathComponent + ".failed")
-                    try? fm.removeItem(at: failedURL)
-                    if fm.fileExists(atPath: instURL.path) {
-                        try? fm.moveItem(at: instURL, to: failedURL)
-                    }
-                    try? fm.moveItem(at: bakURL, to: instURL)
-                    try? fm.removeItem(at: failedURL)
-                }
+            guard let instStr = state["installPath"] as? String,
+                  let bakStr = state["backupPath"] as? String,
+                  !instStr.isEmpty, !bakStr.isEmpty else {
+                state["status"] = "rollback_failed"
+                state["lastError"] = "Missing install or backup path during startup rollback."
+                try? save(state)
+                return "rollback_failed"
             }
+            let instURL = URL(fileURLWithPath: instStr)
+            let bakURL = URL(fileURLWithPath: bakStr)
+            guard fm.fileExists(atPath: bakURL.path) else {
+                state["status"] = "rollback_failed"
+                state["lastError"] = "Backup bundle missing during startup rollback."
+                try? save(state)
+                return "rollback_failed"
+            }
+            let failedURL = instURL.deletingLastPathComponent().appendingPathComponent(instURL.lastPathComponent + ".failed")
+            do {
+                if fm.fileExists(atPath: failedURL.path) {
+                    try fm.removeItem(at: failedURL)
+                }
+                if fm.fileExists(atPath: instURL.path) {
+                    try fm.moveItem(at: instURL, to: failedURL)
+                }
+                try fm.moveItem(at: bakURL, to: instURL)
+            } catch {
+                if fm.fileExists(atPath: failedURL.path), !fm.fileExists(atPath: instURL.path) {
+                    try? fm.moveItem(at: failedURL, to: instURL)
+                }
+                state["status"] = "rollback_failed"
+                state["lastError"] = error.localizedDescription
+                try? save(state)
+                return "rollback_failed"
+            }
+            try? fm.removeItem(at: failedURL)
             state["status"] = "rolled_back"
+            state.removeValue(forKey: "lastError")
             try? save(state)
             return "rolled_back"
         }
@@ -401,24 +422,38 @@ public final class UpdateTransactionManager {
         try? fm.removeItem(at: bakURL)
 
         try fm.copyItem(at: stagedAppURL, to: newURL)
-        if fm.fileExists(atPath: targetAppURL.path) {
-            do {
-                try fm.moveItem(at: targetAppURL, to: bakURL)
-            } catch {
-                try? fm.removeItem(at: newURL)
-                throw error
-            }
-        }
         do {
-            try fm.moveItem(at: newURL, to: targetAppURL)
+            try recordPendingBootVerify(version: newVersion, installPath: targetAppURL, backupPath: bakURL)
         } catch {
-            if fm.fileExists(atPath: bakURL.path), !fm.fileExists(atPath: targetAppURL.path) {
-                try? fm.moveItem(at: bakURL, to: targetAppURL)
-            }
             try? fm.removeItem(at: newURL)
             throw error
         }
-        try recordPendingBootVerify(version: newVersion, installPath: targetAppURL, backupPath: bakURL)
+        var movedExisting = false
+        do {
+            if fm.fileExists(atPath: targetAppURL.path) {
+                try fm.moveItem(at: targetAppURL, to: bakURL)
+                movedExisting = true
+            }
+            try fm.moveItem(at: newURL, to: targetAppURL)
+        } catch {
+            var rollbackOk = true
+            if movedExisting && fm.fileExists(atPath: bakURL.path) && !fm.fileExists(atPath: targetAppURL.path) {
+                do {
+                    try fm.moveItem(at: bakURL, to: targetAppURL)
+                } catch {
+                    rollbackOk = false
+                }
+            }
+            try? fm.removeItem(at: newURL)
+            try? save([
+                "status": rollbackOk ? "failed" : "rollback_failed",
+                "version": newVersion,
+                "installPath": targetAppURL.path,
+                "backupPath": bakURL.path,
+                "lastError": error.localizedDescription,
+            ])
+            throw error
+        }
         return targetAppURL
     }
 

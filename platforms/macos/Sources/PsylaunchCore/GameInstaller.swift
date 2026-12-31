@@ -471,7 +471,7 @@ public enum GameInstaller {
                 }
             }
         }
-        let expected = (1...max(0, maxPart)).compactMap { maxPart > 0 ? "\(stem)-\($0).bin" : nil }
+        let expected: [String] = maxPart > 0 ? (1...maxPart).map { "\(stem)-\($0).bin" } : []
         let missing = expected.filter { !fm.fileExists(atPath: folder.appendingPathComponent($0).path) }
         return GogInstallerInfo(installerExe: installerExe, expectedParts: expected, missingParts: missing)
     }
@@ -555,6 +555,39 @@ public enum GameInstaller {
             let (erc, _, eerr) = runCmd([inno, "--extract", "--output-dir", staging.path, exe.path])
             guard erc == 0 else { throw ManifestError("innoextract --extract failed (\(erc)): \(eerr)") }
         } else if let unar = whichFn("unar") {
+            guard let lsar = whichFn("lsar") else {
+                throw ManifestError("lsar is required to validate archive entries before running unar")
+            }
+            let (lrc, lout, lerr) = runCmd([lsar, "-j", exe.path])
+            guard lrc == 0 else { throw ManifestError("lsar -j failed (\(lrc)): \(lerr)") }
+            guard let listingData = lout.data(using: .utf8),
+                  let listing = try? JSONSerialization.jsonObject(with: listingData) as? [String: Any],
+                  let contents = listing["lsarContents"] as? [[String: Any]] else {
+                throw ManifestError("Invalid lsar JSON output")
+            }
+            let stagingRoot = staging.standardizedFileURL.resolvingSymlinksInPath()
+            let stagingPrefix = stagingRoot.path.hasSuffix("/") ? stagingRoot.path : stagingRoot.path + "/"
+            for entry in contents {
+                if let fname = entry["XADFileName"] as? String, !fname.isEmpty {
+                    let memberURL = try validateArchiveEntryPath(destRoot: stagingRoot, entryPath: fname)
+                    let isLink = JsonValues.asBool(entry["XADIsLink"]) == true
+                    let linkTarget = entry["XADLinkTarget"] as? String
+                    if isLink || linkTarget != nil {
+                        guard let lt = linkTarget, !lt.isEmpty else {
+                            throw ManifestError("Invalid link entry in archive: \(fname)")
+                        }
+                        let normLT = lt.replacingOccurrences(of: "\\", with: "/")
+                        let ltRange = NSRange(location: 0, length: normLT.utf16.count)
+                        if normLT.hasPrefix("/") || drivePrefixRegex.firstMatch(in: normLT, range: ltRange) != nil {
+                            throw ManifestError("Absolute link target rejected in archive: \(lt)")
+                        }
+                        let resolvedLink = memberURL.deletingLastPathComponent().appendingPathComponent(normLT).standardizedFileURL.resolvingSymlinksInPath()
+                        if !resolvedLink.path.hasPrefix(stagingPrefix) && resolvedLink.path != stagingRoot.path {
+                            throw ManifestError("Link target escapes staging directory: \(lt)")
+                        }
+                    }
+                }
+            }
             let (erc, _, eerr) = runCmd([unar, "-force-overwrite", "-no-directory", "-output-directory", staging.path, exe.path])
             guard erc == 0 else { throw ManifestError("unar failed (\(erc)): \(eerr)") }
         } else {

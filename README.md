@@ -52,7 +52,7 @@ Consuming games pin an immutable Psylaunch release tag in `psylaunch.lock.json` 
 
 ## Status
 
-Phase 1 complete: Draft 2020-12 JSON Schemas, the `std.*` Standard Control Library, the JSON-over-stdio Game Adapter protocol, the synthetic `demo-game/` fixture, and the Gate 1 offline manifest linter (`tools/lint_manifest.py`). Phase 2 (Config Drivers, Settings Search, 3-OS native shells and Gates 2-4 CI) is next.
+Phase 1 complete (Draft 2020-12 JSON Schemas, `std.*` Standard Control Library, Game Adapter protocol, synthetic `demo-game/` fixture, and Gate 1 manifest linter). Phase 2 core runtime (`PsylaunchCore` Config Drivers, automatic Settings Search, Game Adapter runner, and 3-OS Gate 3 golden contract CI across Python, Swift and C# 7.3) is implemented; native GUI shells (`#6`, `#7`, `#8`) and Gates 2/4 visual parity CI (`#9`) are next.
 
 ## License
 

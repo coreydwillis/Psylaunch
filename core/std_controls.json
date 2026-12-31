@@ -26,7 +26,7 @@
     "std.display.resolution.subtitle": "Display output resolution. Defaults to the native screen size on launch.",
     "std.display.window_mode.title": {
       "text": "Window Mode",
-      "keywords": ["fullscreen", "windowed", "borderless", "display mode"]
+      "keywords": ["fullscreen", "windowed", "display mode"]
     },
     "std.display.window_mode.fullscreen": "Fullscreen",
     "std.display.window_mode.windowed": "Windowed",
@@ -56,7 +56,7 @@
     },
     "std.graphics.anti_aliasing.title": {
       "text": "Anti-Aliasing",
-      "keywords": ["msaa", "metalfx", "jaggies", "smoothing", "upscaling"]
+      "keywords": ["jaggies", "smoothing"]
     },
     "std.graphics.anti_aliasing.off": "Off",
     "std.graphics.anti_aliasing.msaa_2x": "2x MSAA",

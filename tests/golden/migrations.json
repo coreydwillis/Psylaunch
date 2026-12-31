@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "v1_to_v2_demo_migration",
+      "mode": "demo_manifest",
+      "targetVersion": 2,
+      "input": {
+        "schemaVersion": 1,
+        "display.fpsCap": 120
+      },
+      "expected": {
+        "schemaVersion": 2,
+        "display.frameRateCap": 120,
+        "display.showFps": false
+      }
+    },
+    {
+      "id": "multi_step_v1_to_v3",
+      "mode": "inline_migrations",
+      "targetVersion": 3,
+      "migrations": [
+        {
+          "fromVersion": 1,
+          "toVersion": 2,
+          "operations": [
+            { "op": "renameKey", "from": "gfx.quality", "to": "graphics.quality" },
+            { "op": "setDefault", "key": "graphics.hdr", "value": false }
+          ]
+        },
+        {
+          "fromVersion": 2,
+          "toVersion": 3,
+          "operations": [
+            { "op": "mapValues", "key": "graphics.quality", "mapping": { "low": 1, "high": 3 } },
+            { "op": "deleteKey", "key": "legacy.flag" }
+          ]
+        }
+      ],
+      "input": {
+        "schemaVersion": 1,
+        "gfx.quality": "high",
+        "legacy.flag": true
+      },
+      "expected": {
+        "schemaVersion": 3,
+        "graphics.quality": 3,
+        "graphics.hdr": false
+      }
+    },
+    {
+      "id": "ephemeral_and_secret_exclusion",
+      "mode": "demo_persistence",
+      "setValues": {
+        "profile_name": "Scout",
+        "access_token": "never-write-to-disk-token"
+      },
+      "ephemeralKey": "session.tempFlag",
+      "ephemeralValue": true,
+      "expectedPersisted": {
+        "schemaVersion": 2,
+        "profile.name": "Scout"
+      },
+      "forbiddenSubstrings": [
+        "never-write-to-disk-token",
+        "session.accessToken",
+        "session.tempFlag"
+      ]
+    }
+  ]
+}

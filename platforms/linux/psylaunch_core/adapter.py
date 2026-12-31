@@ -1,0 +1,235 @@
+"""Safe JSON-over-stdio Game Adapter runner with timeouts, NDJSON streaming, and secret redaction."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+PROTOCOL_VERSION = 1
+SENSITIVE_KEY_PARTS = ("password", "token", "secret", "api_key", "authorization")
+
+
+class AdapterError(RuntimeError):
+    """Raised when launching or communicating with a Game Adapter fails."""
+
+
+def redact_text(text: str, extra_secrets: list[str] | None = None) -> str:
+    """Scrub known secret values from diagnostic or error text."""
+    out = text or ""
+    for secret in extra_secrets or []:
+        if secret:
+            out = out.replace(secret, "[REDACTED]")
+    return out
+
+
+@dataclass(frozen=True)
+class AdapterResult:
+    ok: bool
+    result: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    recoverable: bool = True
+    stderr: str = ""
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    executable: str
+    args: list[str] = field(default_factory=list)
+    cwd: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    preflight_warnings: list[str] = field(default_factory=list)
+
+
+class GameAdapterRunner:
+    """Invokes a consumer Game Adapter via argv (shell=False) using protocol v1."""
+
+    def __init__(
+        self,
+        command: list[str],
+        manifest_dir: Path,
+        platform: str = "linux",
+        environment: str = "native",
+        timeout_ms: int = 15000,
+    ) -> None:
+        if not command:
+            raise ValueError("Adapter command must be non-empty")
+        self.command = list(command)
+        self.manifest_dir = manifest_dir.resolve()
+        self.platform = platform
+        self.environment = environment
+        self.timeout_ms = timeout_ms
+
+    def _resolved_command(self, hook: str) -> list[str]:
+        cmd = list(self.command)
+        if cmd[0] in ("python3", "python") and sys.executable:
+            cmd[0] = sys.executable
+        return [*cmd, "--json", hook]
+
+    def _build_request(
+        self,
+        hook: str,
+        game_dir: str | None,
+        data_dir: str,
+        settings: dict[str, Any] | None,
+        payload: dict[str, Any] | None,
+    ) -> str:
+        req = {
+            "protocolVersion": PROTOCOL_VERSION,
+            "hook": hook,
+            "platform": self.platform,
+            "environment": self.environment,
+            "gameDir": game_dir,
+            "dataDir": data_dir,
+            "settings": settings or {},
+            "payload": payload or {},
+        }
+        return json.dumps(req)
+
+    def invoke(
+        self,
+        hook: str,
+        *,
+        game_dir: str | None = None,
+        data_dir: str = "",
+        settings: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+        secrets: list[str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> AdapterResult:
+        cmd = self._resolved_command(hook)
+        body = self._build_request(hook, game_dir, data_dir, settings, payload)
+        limit_sec = (self.timeout_ms if timeout_ms is None else timeout_ms) / 1000.0
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=body,
+                text=True,
+                capture_output=True,
+                cwd=str(self.manifest_dir),
+                shell=False,
+                timeout=limit_sec,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AdapterError(f"Game adapter hook {hook!r} timed out after {limit_sec:.2f}s") from exc
+        except OSError as exc:
+            raise AdapterError(f"Failed to start game adapter for {hook!r}: {redact_text(str(exc), secrets)}") from exc
+
+        safe_stderr = redact_text(proc.stderr or "", secrets)
+        if proc.returncode != 0:
+            raise AdapterError(
+                f"Game adapter hook {hook!r} exited with code {proc.returncode}: {safe_stderr.strip()}"
+            )
+        try:
+            envelope = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise AdapterError(f"Game adapter hook {hook!r} returned invalid JSON: {exc}") from exc
+
+        return _parse_envelope(envelope, secrets, safe_stderr)
+
+    def stream_prepare_install(
+        self,
+        *,
+        game_dir: str | None = None,
+        data_dir: str = "",
+        settings: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+        secrets: list[str] | None = None,
+        timeout_ms: int | None = None,
+        on_progress: Callable[[float, str, str], None] | None = None,
+    ) -> AdapterResult:
+        cmd = self._resolved_command("prepare_install")
+        body = self._build_request("prepare_install", game_dir, data_dir, settings, payload)
+        limit_sec = (self.timeout_ms if timeout_ms is None else timeout_ms) / 1000.0
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(self.manifest_dir),
+                shell=False,
+            )
+        except OSError as exc:
+            raise AdapterError(f"Failed to start game adapter for 'prepare_install': {redact_text(str(exc), secrets)}") from exc
+
+        stderr_chunks: list[str] = []
+
+        def _drain_stderr() -> None:
+            if proc.stderr is not None:
+                stderr_chunks.append(proc.stderr.read())
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
+
+        timed_out = False
+
+        def _kill_on_timeout() -> None:
+            nonlocal timed_out
+            timed_out = True
+            proc.kill()
+
+        timer = threading.Timer(limit_sec, _kill_on_timeout)
+        timer.start()
+        done_event: dict[str, Any] | None = None
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write(body)
+                proc.stdin.close()
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    event = json.loads(line)
+                    ev_type = event.get("event")
+                    if ev_type == "progress" and on_progress is not None:
+                        on_progress(
+                            float(event.get("fraction") or 0.0),
+                            redact_text(str(event.get("message") or ""), secrets),
+                            str(event.get("step") or ""),
+                        )
+                    elif ev_type == "done":
+                        done_event = event
+            proc.wait()
+        except json.JSONDecodeError as exc:
+            proc.kill()
+            proc.wait()
+            raise AdapterError(f"prepare_install emitted invalid NDJSON: {exc}") from exc
+        finally:
+            timer.cancel()
+            stderr_thread.join(timeout=2.0)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+        safe_stderr = redact_text("".join(stderr_chunks), secrets)
+        if timed_out:
+            raise AdapterError(f"Game adapter hook 'prepare_install' timed out after {limit_sec:.2f}s")
+        if proc.returncode != 0:
+            raise AdapterError(f"prepare_install exited with code {proc.returncode}: {safe_stderr.strip()}")
+        if done_event is None:
+            raise AdapterError("prepare_install ended without a terminal 'done' event")
+        return _parse_envelope(done_event, secrets, safe_stderr)
+
+
+def _parse_envelope(envelope: dict[str, Any], secrets: list[str] | None, safe_stderr: str) -> AdapterResult:
+    if envelope.get("protocolVersion") != PROTOCOL_VERSION:
+        raise AdapterError(f"Unsupported adapter protocolVersion: {envelope.get('protocolVersion')!r}")
+    if envelope.get("ok"):
+        return AdapterResult(ok=True, result=envelope.get("result") or {}, stderr=safe_stderr)
+    err = envelope.get("error") or {}
+    return AdapterResult(
+        ok=False,
+        error_code=str(err.get("code") or "adapter_error"),
+        error_message=redact_text(str(err.get("fallbackMessage") or "Adapter error"), secrets),
+        recoverable=bool(err.get("recoverable", True)),
+        stderr=safe_stderr,
+    )

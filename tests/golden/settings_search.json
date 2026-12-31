@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "query": "fps",
+      "platform": "linux",
+      "environment": "native",
+      "expected": [
+        { "tabId": "display", "sectionId": "screen", "controlId": "frame_rate_cap", "title": "Frame Rate Limit" },
+        { "tabId": "display", "sectionId": "screen", "controlId": "show_fps", "title": "Show Framerate" }
+      ]
+    },
+    {
+      "query": "frame",
+      "platform": "windows",
+      "environment": "native",
+      "expected": [
+        { "tabId": "display", "sectionId": "screen", "controlId": "frame_rate_cap", "title": "Frame Rate Limit" },
+        { "tabId": "display", "sectionId": "screen", "controlId": "show_fps", "title": "Show Framerate" },
+        { "tabId": "display", "sectionId": "screen", "controlId": "vsync", "title": "VSync" }
+      ]
+    },
+    {
+      "query": "gamescope",
+      "platform": "linux",
+      "environment": "native",
+      "expected": [
+        { "tabId": "display", "sectionId": "screen", "controlId": "gamescope_mode", "title": "Gamescope Compositor" }
+      ]
+    },
+    {
+      "query": "gamescope",
+      "platform": "macos",
+      "environment": "native",
+      "expected": []
+    },
+    {
+      "query": "gamescope",
+      "platform": "windows",
+      "environment": "native",
+      "expected": []
+    },
+    {
+      "query": "metalfx",
+      "platform": "macos",
+      "environment": "native",
+      "expected": [
+        { "tabId": "display", "sectionId": "graphics", "controlId": "anti_aliasing", "title": "Anti-Aliasing" }
+      ]
+    },
+    {
+      "query": "metalfx",
+      "platform": "windows",
+      "environment": "native",
+      "expected": []
+    },
+    {
+      "query": "metalfx",
+      "platform": "linux",
+      "environment": "native",
+      "expected": []
+    },
+    {
+      "query": "borderless",
+      "platform": "windows",
+      "environment": "native",
+      "expected": [
+        { "tabId": "display", "sectionId": "screen", "controlId": "window_mode", "title": "Window Mode" }
+      ]
+    },
+    {
+      "query": "borderless",
+      "platform": "macos",
+      "environment": "native",
+      "expected": []
+    },
+    {
+      "query": "steam deck",
+      "platform": "linux",
+      "environment": "native",
+      "expected": [
+        { "tabId": "display", "sectionId": "screen", "controlId": "resolution", "title": "Resolution" },
+        { "tabId": "display", "sectionId": "screen", "controlId": "gamescope_mode", "title": "Gamescope Compositor" }
+      ]
+    },
+    {
+      "query": "   ",
+      "platform": "linux",
+      "environment": "native",
+      "expected": []
+    }
+  ]
+}

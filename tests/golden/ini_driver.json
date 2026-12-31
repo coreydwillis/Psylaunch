@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "initialLf": "; Header comment\n# Hash comment\n\n[Display]\nWindowMode=fullscreen\nVSync=1\n\n[Camera]\nFovPercent=100\n\n[Other]\nKeepMe=42\n",
+  "initialCrlf": "; Header comment\r\n# Hash comment\r\n\r\n[Display]\r\nWindowMode=fullscreen\r\nVSync=1\r\n\r\n[Camera]\r\nFovPercent=100\r\n\r\n[Other]\r\nKeepMe=42\r\n",
+  "expectedAfterVsyncFalseLf": "; Header comment\n# Hash comment\n\n[Display]\nWindowMode=fullscreen\nVSync=0\n\n[Camera]\nFovPercent=100\n\n[Other]\nKeepMe=42\n",
+  "expectedAfterVsyncFalseCrlf": "; Header comment\r\n# Hash comment\r\n\r\n[Display]\r\nWindowMode=fullscreen\r\nVSync=0\r\n\r\n[Camera]\r\nFovPercent=100\r\n\r\n[Other]\r\nKeepMe=42\r\n",
+  "formatCases": [
+    { "format": "bool_01", "value": true, "raw": "1", "readAliases": ["1", "true", "TRUE", "yes"] },
+    { "format": "bool_01", "value": false, "raw": "0", "readAliases": ["0", "false", "FALSE", "no"] },
+    { "format": "bool_true_false", "value": true, "raw": "true", "readAliases": ["true", "1", "yes"] },
+    { "format": "bool_true_false", "value": false, "raw": "false", "readAliases": ["false", "0", "no"] },
+    { "format": "int", "value": 95, "raw": "95", "readAliases": ["95"] },
+    { "format": "float", "value": 1.25, "raw": "1.25", "readAliases": ["1.25"] },
+    { "format": "scaled_int", "scale": 100, "value": 1.5, "raw": "150", "readAliases": ["150"] },
+    { "format": "string", "value": "windowed", "raw": "windowed", "readAliases": ["windowed"] }
+  ],
+  "insertExistingSection": {
+    "section": "Display",
+    "key": "RefreshRate",
+    "format": "int",
+    "value": 144,
+    "expectedLf": "; Header comment\n# Hash comment\n\n[Display]\nWindowMode=fullscreen\nVSync=1\nRefreshRate=144\n\n[Camera]\nFovPercent=100\n\n[Other]\nKeepMe=42\n"
+  },
+  "insertNewSection": {
+    "section": "Audio",
+    "key": "MasterVolume",
+    "format": "int",
+    "value": 80,
+    "expectedLf": "; Header comment\n# Hash comment\n\n[Display]\nWindowMode=fullscreen\nVSync=1\n\n[Camera]\nFovPercent=100\n\n[Other]\nKeepMe=42\n\n[Audio]\nMasterVolume=80\n"
+  }
+}

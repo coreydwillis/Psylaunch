@@ -1,0 +1,294 @@
+"""Manifest loader, std.* control resolver, platform filter, and predicate evaluator."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+RELATIVE_PATH_RE = re.compile(r"^(?!/)(?![A-Za-z]:)(?!.*\\)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+$")
+DEFAULT_STD_PATH = Path(__file__).resolve().parents[3] / "core" / "std_controls.json"
+
+
+class ManifestError(ValueError):
+    """Raised when a manifest file or relative path reference is invalid."""
+
+
+def resolve_safe_path(base_dir: Path, rel_path: str, field_name: str = "path") -> Path:
+    """Resolve a relative POSIX-style path strictly inside base_dir."""
+    if not isinstance(rel_path, str) or not rel_path or not RELATIVE_PATH_RE.match(rel_path):
+        raise ManifestError(f"{field_name}: {rel_path!r} must be a safe relative path")
+    root = base_dir.resolve()
+    target = (root / rel_path).resolve()
+    if not target.is_relative_to(root):
+        raise ManifestError(f"{field_name}: {rel_path!r} escapes {root}")
+    return target
+
+
+def _matches_context(item: dict[str, Any], platform: str, environment: str) -> bool:
+    platforms = item.get("platforms")
+    if platforms is not None and platform not in platforms:
+        return False
+    envs = item.get("environments")
+    if envs is not None and environment not in envs:
+        return False
+    return True
+
+
+def _string_entry(
+    key: str,
+    strings: dict[str, Any],
+    std_strings: dict[str, Any],
+    allow_std_fallback: bool,
+) -> tuple[str, list[str]]:
+    raw = strings.get(key)
+    if raw is None and allow_std_fallback:
+        raw = std_strings.get(key)
+    if isinstance(raw, str):
+        return raw, []
+    if isinstance(raw, dict):
+        text = str(raw.get("text") or "")
+        kws = [str(k) for k in raw.get("keywords") or [] if isinstance(k, str) and k]
+        return text, kws
+    return key, []
+
+
+@dataclass(frozen=True)
+class ChoiceOption:
+    value: Any
+    label: str
+
+
+@dataclass(frozen=True)
+class ControlSpec:
+    id: str
+    type: str
+    title: str
+    subtitle: str
+    keywords: tuple[str, ...]
+    default: Any
+    min_value: float | None
+    max_value: float | None
+    step: float | None
+    choices: tuple[ChoiceOption, ...]
+    dynamic_source: str | None
+    bind: dict[str, Any] | None
+    visible_when: dict[str, Any] | None
+    enabled_when: dict[str, Any] | None
+    builtin_action: str | None
+    action_id: str | None
+    unit: str
+
+
+@dataclass(frozen=True)
+class SectionSpec:
+    id: str
+    title: str
+    subtitle: str
+    visible_when: dict[str, Any] | None
+    controls: tuple[ControlSpec, ...]
+
+
+@dataclass(frozen=True)
+class TabSpec:
+    id: str
+    title: str
+    kind: str
+    icon: str
+    restore_defaults: bool
+    visible_when: dict[str, Any] | None
+    sections: tuple[SectionSpec, ...]
+
+
+@dataclass(frozen=True)
+class ResolvedManifest:
+    manifest_dir: Path
+    platform: str
+    environment: str
+    product: dict[str, Any]
+    capabilities: dict[str, Any]
+    settings_schema: dict[str, Any]
+    adapter: dict[str, Any] | None
+    tabs: tuple[TabSpec, ...]
+    controls_by_id: dict[str, ControlSpec] = field(default_factory=dict)
+    hosting_options: dict[str, Any] | None = None
+
+    def capability_enabled(self, name: str) -> bool:
+        entry = self.capabilities.get(name)
+        return isinstance(entry, dict) and bool(entry.get("enabled"))
+
+    def tab_by_id(self, tab_id: str) -> TabSpec | None:
+        for tab in self.tabs:
+            if tab.id == tab_id:
+                return tab
+        return None
+
+
+def evaluate_predicate(
+    pred: dict[str, Any] | None,
+    get_setting: Callable[[str], Any],
+    get_capability: Callable[[str], bool],
+) -> bool:
+    """Evaluate a manifest visibleWhen or enabledWhen predicate."""
+    if pred is None:
+        return True
+    if "setting" in pred:
+        actual = get_setting(str(pred["setting"]))
+        if "equals" in pred and actual != pred["equals"]:
+            return False
+        if "notEquals" in pred and actual == pred["notEquals"]:
+            return False
+        if "in" in pred and actual not in pred["in"]:
+            return False
+        return True
+    if "capability" in pred:
+        return get_capability(str(pred["capability"])) == bool(pred.get("equals"))
+    if "all" in pred:
+        return all(evaluate_predicate(p, get_setting, get_capability) for p in pred["all"])
+    if "any" in pred:
+        return any(evaluate_predicate(p, get_setting, get_capability) for p in pred["any"])
+    return True
+
+
+def _load_json_file(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"{path}: failed to load JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ManifestError(f"{path}: root must be an object")
+    return data
+
+
+def load_manifest(
+    manifest_dir: Path,
+    platform: str = "linux",
+    environment: str = "native",
+    std_catalog_path: Path = DEFAULT_STD_PATH,
+) -> ResolvedManifest:
+    """Load and resolve a game manifest set for the requested platform and environment."""
+    manifest_root = manifest_dir.resolve()
+    launcher = _load_json_file(manifest_root / "launcher.json")
+    strings_rel = launcher.get("stringsFile") or "strings.json"
+    strings_doc = _load_json_file(resolve_safe_path(manifest_root, strings_rel, "stringsFile"))
+    strings = strings_doc.get("strings") or {}
+
+    std_doc = _load_json_file(std_catalog_path)
+    std_controls = std_doc.get("controls") or {}
+    std_strings = std_doc.get("defaultStrings") or {}
+
+    product = dict(launcher.get("product") or {})
+    if "icon" in product:
+        resolve_safe_path(manifest_root, product["icon"], "product.icon")
+    capabilities = dict(launcher.get("capabilities") or {})
+    settings_schema = dict(launcher.get("settingsSchema") or {"version": 1, "storeFile": "settings.json"})
+    adapter = dict(launcher["adapter"]) if isinstance(launcher.get("adapter"), dict) else None
+
+    hosting_options: dict[str, Any] | None = None
+    hosting_rel = launcher.get("hostingOptionsFile")
+    if hosting_rel:
+        hosting_options = _load_json_file(resolve_safe_path(manifest_root, hosting_rel, "hostingOptionsFile"))
+
+    tabs: list[TabSpec] = []
+    controls_by_id: dict[str, ControlSpec] = {}
+    for raw_tab in launcher.get("tabs") or []:
+        if not _matches_context(raw_tab, platform, environment):
+            continue
+        tab_title, _ = _string_entry(raw_tab["titleKey"], strings, std_strings, False)
+        sections: list[SectionSpec] = []
+        for raw_sec in raw_tab.get("sections") or []:
+            if not _matches_context(raw_sec, platform, environment):
+                continue
+            sec_title, _ = _string_entry(raw_sec["titleKey"], strings, std_strings, False)
+            sec_sub = ""
+            if raw_sec.get("subtitleKey"):
+                sec_sub, _ = _string_entry(raw_sec["subtitleKey"], strings, std_strings, False)
+            controls: list[ControlSpec] = []
+            for raw_ctrl in raw_sec.get("controls") or []:
+                use_id = raw_ctrl.get("use")
+                allow_std = use_id is not None
+                if use_id is not None:
+                    if use_id not in std_controls:
+                        raise ManifestError(f"Unknown std.* control: {use_id}")
+                    merged = dict(std_controls[use_id])
+                    merged.update(raw_ctrl)
+                    merged["type"] = std_controls[use_id]["type"]
+                else:
+                    merged = dict(raw_ctrl)
+                if not _matches_context(merged, platform, environment):
+                    continue
+
+                title, title_kws = _string_entry(merged["titleKey"], strings, std_strings, allow_std)
+                subtitle = ""
+                if merged.get("subtitleKey"):
+                    subtitle, sub_kws = _string_entry(merged["subtitleKey"], strings, std_strings, allow_std)
+                else:
+                    sub_kws = []
+                unit = ""
+                if merged.get("unitKey"):
+                    unit, _ = _string_entry(merged["unitKey"], strings, std_strings, allow_std)
+
+                kws = list(title_kws) + list(sub_kws) + [str(k) for k in merged.get("keywords") or [] if k]
+                choices: list[ChoiceOption] = []
+                for opt in merged.get("choices") or []:
+                    if not _matches_context(opt, platform, environment):
+                        continue
+                    label, opt_kws = _string_entry(opt["labelKey"], strings, std_strings, allow_std)
+                    choices.append(ChoiceOption(value=opt.get("value"), label=label))
+                    kws.extend(opt_kws)
+
+                spec = ControlSpec(
+                    id=str(merged["id"]),
+                    type=str(merged["type"]),
+                    title=title,
+                    subtitle=subtitle,
+                    keywords=tuple(kws),
+                    default=merged.get("default"),
+                    min_value=merged.get("min"),
+                    max_value=merged.get("max"),
+                    step=merged.get("step"),
+                    choices=tuple(choices),
+                    dynamic_source=merged.get("dynamicSource"),
+                    bind=dict(merged["bind"]) if isinstance(merged.get("bind"), dict) else None,
+                    visible_when=merged.get("visibleWhen"),
+                    enabled_when=merged.get("enabledWhen"),
+                    builtin_action=merged.get("builtinAction"),
+                    action_id=merged.get("actionId"),
+                    unit=unit,
+                )
+                controls.append(spec)
+                controls_by_id[spec.id] = spec
+            sections.append(
+                SectionSpec(
+                    id=str(raw_sec["id"]),
+                    title=sec_title,
+                    subtitle=sec_sub,
+                    visible_when=raw_sec.get("visibleWhen"),
+                    controls=tuple(controls),
+                )
+            )
+        tabs.append(
+            TabSpec(
+                id=str(raw_tab["id"]),
+                title=tab_title,
+                kind=str(raw_tab["kind"]),
+                icon=str(raw_tab.get("icon") or ""),
+                restore_defaults=bool(raw_tab.get("restoreDefaults", True)),
+                visible_when=raw_tab.get("visibleWhen"),
+                sections=tuple(sections),
+            )
+        )
+
+    return ResolvedManifest(
+        manifest_dir=manifest_root,
+        platform=platform,
+        environment=environment,
+        product=product,
+        capabilities=capabilities,
+        settings_schema=settings_schema,
+        adapter=adapter,
+        tabs=tuple(tabs),
+        controls_by_id=controls_by_id,
+        hosting_options=hosting_options,
+    )

@@ -1,4 +1,4 @@
-name: Gate 1 - Schema and manifest lint
+name: Parity CI (Gates 1 and 3)
 
 on:
   push:
@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   gate1-manifest-lint:
+    name: Gate 1 - Schema and manifest lint
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -23,7 +24,7 @@ jobs:
           python-version: '3.12'
       - name: Check Python syntax and stdlib-only Gate 1 tests
         run: |
-          python3 -m compileall -q tools demo-game tests
+          python3 -m compileall -q tools demo-game tests platforms/linux
           python3 tools/lint_manifest.py demo-game --check-platform-docs demo-game/PLATFORMS.md
           python3 -m unittest discover -s tests -v
       - name: Run full Draft 2020-12 validation with jsonschema
@@ -33,3 +34,48 @@ jobs:
       - name: Check docs and manifests have no em dashes
         run: |
           ! git grep -n $'\u2014'
+
+  gate3-linux:
+    name: Gate 3 - Core contracts (Linux Python + .NET 8)
+    needs: gate1-manifest-lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+      - name: Run Python core golden tests
+        run: python3 -m unittest discover -s platforms/linux/tests -v
+      - name: Run C# 7.3 core golden tests (.NET 8)
+        run: dotnet run --project platforms/windows/Tests/PsylaunchCoreTests.csproj
+
+  gate3-macos:
+    name: Gate 3 - Core contracts (macOS Swift)
+    needs: gate1-manifest-lint
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Swift core golden tests
+        working-directory: platforms/macos
+        run: swift test
+
+  gate3-windows:
+    name: Gate 3 - Core contracts (Windows .NET Framework 4 + .NET 8)
+    needs: gate1-manifest-lint
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+      - name: Run C# 7.3 core golden tests (.NET Framework 4 csc.exe)
+        shell: pwsh
+        run: ./platforms/windows/test_core_netfx.ps1
+      - name: Run C# 7.3 core golden tests (.NET 8)
+        run: dotnet run --project platforms/windows/Tests/PsylaunchCoreTests.csproj

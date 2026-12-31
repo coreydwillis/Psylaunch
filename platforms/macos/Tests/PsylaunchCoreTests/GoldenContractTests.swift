@@ -1,0 +1,367 @@
+import Foundation
+import XCTest
+@testable import PsylaunchCore
+
+final class GoldenContractTests: XCTestCase {
+    private var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // PsylaunchCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // macos
+            .deletingLastPathComponent() // platforms
+            .deletingLastPathComponent() // repo root
+    }
+
+    private var demoDir: URL { repoRoot.appendingPathComponent("demo-game") }
+    private var stdURL: URL { repoRoot.appendingPathComponent("core/std_controls.json") }
+
+    private func loadGolden(_ name: String) throws -> [String: Any] {
+        let url = repoRoot.appendingPathComponent("tests/golden/\(name)")
+        let data = try Data(contentsOf: url)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func withTempDir(_ body: (URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("psylaunch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try body(dir)
+    }
+
+    func testMigrationsAndSecretExclusion() throws {
+        let fixture = try loadGolden("migrations.json")
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let demoMigs = (manifest.settingsSchema["migrations"] as? [[String: Any]]) ?? []
+
+        for c in (fixture["cases"] as? [[String: Any]]) ?? [] {
+            let mode = c["mode"] as? String
+            if mode == "demo_manifest" {
+                let got = try JsonStoreDriver.applyMigrations(
+                    c["input"] as! [String: Any],
+                    targetVersion: JsonValues.asInt(manifest.settingsSchema["version"]) ?? 1,
+                    migrations: demoMigs
+                )
+                XCTAssertTrue(JsonValues.equals(got, c["expected"]))
+            } else if mode == "inline_migrations" {
+                let got = try JsonStoreDriver.applyMigrations(
+                    c["input"] as! [String: Any],
+                    targetVersion: JsonValues.asInt(c["targetVersion"]) ?? 1,
+                    migrations: c["migrations"] as! [[String: Any]]
+                )
+                XCTAssertTrue(JsonValues.equals(got, c["expected"]))
+            } else if mode == "demo_persistence" {
+                try withTempDir { td in
+                    let session = try RuntimeSession(
+                        manifest: manifest,
+                        dataDir: td.appendingPathComponent("data"),
+                        gameDir: td.appendingPathComponent("game")
+                    )
+                    let setValues = c["setValues"] as! [String: Any]
+                    for (k, v) in setValues { try session.setValue(k, value: v) }
+                    session.jsonStore.set(c["ephemeralKey"] as! String, value: c["ephemeralValue"], ephemeral: true)
+                    try session.jsonStore.save()
+                    let raw = try String(contentsOf: td.appendingPathComponent("data/settings.json"), encoding: .utf8)
+                    let parsed = try JSONSerialization.jsonObject(with: Data(raw.utf8))
+                    XCTAssertTrue(JsonValues.equals(parsed, c["expectedPersisted"]))
+                    for forbidden in c["forbiddenSubstrings"] as! [String] {
+                        XCTAssertFalse(raw.contains(forbidden))
+                    }
+                    XCTAssertTrue(JsonValues.equals(session.getValue("access_token"), setValues["access_token"]))
+                    XCTAssertTrue(JsonValues.equals(session.jsonStore.get(c["ephemeralKey"] as! String), c["ephemeralValue"]))
+                }
+            }
+        }
+    }
+
+    func testIniDriverFormatsCommentsEndingsAndMtimeReload() throws {
+        let fixture = try loadGolden("ini_driver.json")
+        try withTempDir { td in
+            let lf = td.appendingPathComponent("lf.ini")
+            try (fixture["initialLf"] as! String).write(to: lf, atomically: true, encoding: .utf8)
+            let drvLf = try IniDriver(url: lf)
+            drvLf.setTyped(section: "Display", key: "VSync", value: false, format: "bool_01")
+            try drvLf.save()
+            XCTAssertEqual(try String(contentsOf: lf, encoding: .utf8), fixture["expectedAfterVsyncFalseLf"] as? String)
+
+            let crlf = td.appendingPathComponent("crlf.ini")
+            try (fixture["initialCrlf"] as! String).write(to: crlf, atomically: true, encoding: .utf8)
+            let drvCrlf = try IniDriver(url: crlf)
+            drvCrlf.setTyped(section: "Display", key: "VSync", value: false, format: "bool_01")
+            try drvCrlf.save()
+            XCTAssertEqual(try String(contentsOf: crlf, encoding: .utf8), fixture["expectedAfterVsyncFalseCrlf"] as? String)
+
+            let insEx = fixture["insertExistingSection"] as! [String: Any]
+            let ex = td.appendingPathComponent("ex.ini")
+            try (fixture["initialLf"] as! String).write(to: ex, atomically: true, encoding: .utf8)
+            let drvEx = try IniDriver(url: ex)
+            drvEx.setTyped(section: insEx["section"] as! String, key: insEx["key"] as! String, value: insEx["value"], format: insEx["format"] as! String)
+            try drvEx.save()
+            XCTAssertEqual(try String(contentsOf: ex, encoding: .utf8), insEx["expectedLf"] as? String)
+
+            let insNew = fixture["insertNewSection"] as! [String: Any]
+            let newFile = td.appendingPathComponent("new.ini")
+            try (fixture["initialLf"] as! String).write(to: newFile, atomically: true, encoding: .utf8)
+            let drvNew = try IniDriver(url: newFile)
+            drvNew.setTyped(section: insNew["section"] as! String, key: insNew["key"] as! String, value: insNew["value"], format: insNew["format"] as! String)
+            try drvNew.save()
+            XCTAssertEqual(try String(contentsOf: newFile, encoding: .utf8), insNew["expectedLf"] as? String)
+
+            let fmtDrv = try IniDriver(url: td.appendingPathComponent("fmt.ini"))
+            for (idx, fc) in (fixture["formatCases"] as! [[String: Any]]).enumerated() {
+                let scale = JsonValues.asNumber(fc["scale"]) ?? 1.0
+                let fmt = fc["format"] as! String
+                let key = "K\(idx)"
+                fmtDrv.setTyped(section: "Types", key: key, value: fc["value"], format: fmt, scale: scale)
+                XCTAssertEqual(fmtDrv.getRaw(section: "Types", key: key), fc["raw"] as? String)
+                for alias in fc["readAliases"] as! [String] {
+                    fmtDrv.setRaw(section: "Types", key: key, value: alias)
+                    XCTAssertTrue(JsonValues.equals(fmtDrv.getTyped(section: "Types", key: key, format: fmt, scale: scale), fc["value"]))
+                }
+            }
+
+            XCTAssertFalse(try drvLf.reloadIfModified())
+            let updated = (fixture["expectedAfterVsyncFalseLf"] as! String).replacingOccurrences(of: "FovPercent=100", with: "FovPercent=120")
+            let future = Date().addingTimeInterval(3)
+            try updated.write(to: lf, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: future], ofItemAtPath: lf.path)
+            XCTAssertTrue(try drvLf.reloadIfModified())
+            XCTAssertEqual(JsonValues.asInt(drvLf.getTyped(section: "Camera", key: "FovPercent", format: "int")), 120)
+        }
+    }
+
+    func testSettingsSearchGolden() throws {
+        let fixture = try loadGolden("settings_search.json")
+        for c in (fixture["cases"] as? [[String: Any]]) ?? [] {
+            let query = c["query"] as! String
+            let plat = c["platform"] as! String
+            let env = c["environment"] as! String
+            let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: plat, environment: env, stdCatalogURL: stdURL)
+            let actual: [[String: Any]] = SettingsSearch.search(manifest: manifest, query: query).map { hit in
+                ["tabId": hit.tabId, "sectionId": hit.sectionId, "controlId": hit.controlId, "title": hit.title]
+            }
+            XCTAssertTrue(JsonValues.equals(actual, c["expected"]), "Search mismatch for '\(query)' on \(plat): \(actual)")
+        }
+    }
+
+    func testVisibilityDefaultsAndLaunchPlan() throws {
+        let fixture = try loadGolden("launch_plan_and_defaults.json")
+        for (plat, rawExp) in fixture["platformVisibility"] as! [String: [String: Any]] {
+            let m = try ManifestLoader.load(manifestDir: demoDir, platform: plat, environment: "native", stdCatalogURL: stdURL)
+            XCTAssertEqual(m.tabs.map(\.id), rawExp["tabs"] as? [String])
+            XCTAssertEqual(m.tabs[0].sections[0].controls.map(\.id), rawExp["screenControls"] as? [String])
+            let wm = m.controlsById["window_mode"]!.choices.map(\.value)
+            XCTAssertTrue(JsonValues.equals(wm, rawExp["windowModeChoices"]))
+        }
+
+        try withTempDir { td in
+            let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "linux", environment: "native", stdCatalogURL: stdURL)
+            let session = try RuntimeSession(manifest: manifest, dataDir: td.appendingPathComponent("data"), gameDir: td.appendingPathComponent("game"))
+
+            let pred = fixture["enabledPredicate"] as! [String: Any]
+            let target = manifest.controlsById[pred["target"] as! String]!
+            try session.setValue(pred["setting"] as! String, value: true)
+            XCTAssertEqual(session.isControlEnabled(target), JsonValues.asBool(pred["whenTrue"]))
+            try session.setValue(pred["setting"] as! String, value: false)
+            XCTAssertEqual(session.isControlEnabled(target), JsonValues.asBool(pred["whenFalse"]))
+
+            let rd = fixture["restoreDefaults"] as! [String: Any]
+            for (k, v) in rd["mutations"] as! [String: Any] { try session.setValue(k, value: v) }
+            XCTAssertTrue(try session.restoreTabDefaults(rd["tabId"] as! String))
+            for (k, v) in rd["expectedAfterRestore"] as! [String: Any] {
+                XCTAssertTrue(JsonValues.equals(session.getValue(k), v), "Restore mismatch for \(k)")
+            }
+            for (k, v) in rd["disabledTabMutation"] as! [String: Any] { try session.setValue(k, value: v) }
+            XCTAssertFalse(try session.restoreTabDefaults(rd["disabledTabId"] as! String))
+            for (k, v) in rd["disabledTabExpected"] as! [String: Any] {
+                XCTAssertTrue(JsonValues.equals(session.getValue(k), v))
+            }
+
+            let lp = fixture["launchPlan"] as! [String: Any]
+            let cmd = manifest.adapter!["command"] as! [String]
+            let runner = try GameAdapterRunner(command: cmd, manifestDir: demoDir, platform: "linux", environment: "native")
+            for (k, v) in lp["settingsWhenTrue"] as! [String: Any] { try session.setValue(k, value: v) }
+            let pTrue = try session.assembleLaunchPlan(adapterRunner: runner)
+            XCTAssertEqual(pTrue.args, lp["expectedArgsWhenTrue"] as? [String])
+            XCTAssertEqual(pTrue.env, lp["expectedEnvWhenTrue"] as? [String: String])
+
+            for (k, v) in lp["settingsWhenFalse"] as! [String: Any] { try session.setValue(k, value: v) }
+            let pFalse = try session.assembleLaunchPlan(adapterRunner: runner)
+            XCTAssertEqual(pFalse.args, lp["expectedArgsWhenFalse"] as? [String])
+            XCTAssertEqual(pFalse.env, lp["expectedEnvWhenFalse"] as? [String: String])
+        }
+    }
+
+    func testAdapterAndSafePaths() throws {
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let cmd = manifest.adapter!["command"] as! [String]
+        let runner = try GameAdapterRunner(command: cmd, manifestDir: demoDir, platform: "macos", environment: "native")
+
+        try withTempDir { td in
+            let det = try runner.invoke(hook: "detect_game", dataDir: td.path)
+            XCTAssertTrue(det.ok)
+            XCTAssertFalse(((det.result?["candidates"] as? [Any]) ?? []).isEmpty)
+
+            let ver = try runner.invoke(hook: "verify_edition", gameDir: td.path, dataDir: td.path)
+            XCTAssertTrue(ver.ok)
+            XCTAssertEqual(ver.result?["status"] as? String, "unsupported")
+
+            var steps: [String] = []
+            let done = try runner.streamPrepareInstall(dataDir: td.path) { _, _, step in
+                steps.append(step)
+            }
+            XCTAssertTrue(done.ok)
+            XCTAssertEqual(steps, ["check", "prepare", "finish"])
+
+            let secret = "top-secret-abc123"
+            let secRes = try runner.invoke(
+                hook: "on_setting_changed",
+                dataDir: td.path,
+                payload: ["settingKey": "session.accessToken", "value": secret],
+                secrets: [secret]
+            )
+            XCTAssertTrue(secRes.ok)
+            XCTAssertEqual(GameAdapterRunner.redactText("err=\(secret)", secrets: [secret]), "err=[REDACTED]")
+
+            let leaky = td.appendingPathComponent("leaky.py")
+            let leakyScript = """
+            import json, sys
+            hook = sys.argv[sys.argv.index('--json') + 1]
+            s = '\(secret)'
+            if hook == 'prepare_install':
+                print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'step': 'tok-' + s, 'message': 'msg-' + s}), flush=True)
+                print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'prepared': True}}), flush=True)
+            elif hook == 'build_launch_plan':
+                print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'preflightWarnings': ['warn-' + s]}}), flush=True)
+            """
+            try leakyScript.write(to: leaky, atomically: true, encoding: .utf8)
+            let leakyRunner = try GameAdapterRunner(command: ["python3", leaky.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 10000)
+            var seenSteps: [String] = []
+            var seenMsgs: [String] = []
+            let leakyDone = try leakyRunner.streamPrepareInstall(dataDir: td.path, secrets: [secret]) { _, msg, step in
+                seenMsgs.append(msg)
+                seenSteps.append(step)
+            }
+            XCTAssertTrue(leakyDone.ok)
+            XCTAssertEqual(seenSteps, ["tok-[REDACTED]"])
+            XCTAssertEqual(seenMsgs, ["msg-[REDACTED]"])
+            let lpRes = try leakyRunner.invoke(hook: "build_launch_plan", dataDir: td.path, secrets: [secret])
+            XCTAssertTrue(lpRes.ok)
+            XCTAssertEqual(lpRes.result?["preflightWarnings"] as? [String], ["warn-[REDACTED]"])
+
+            let slow = td.appendingPathComponent("slow_adapter.py")
+            try "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(5)\n".write(to: slow, atomically: true, encoding: .utf8)
+            let slowRunner = try GameAdapterRunner(command: ["python3", slow.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 250)
+            XCTAssertThrowsError(try slowRunner.invoke(hook: "detect_game", dataDir: td.path))
+
+            for bad in ["../secret.json", "/etc/passwd", "sub\\file.json", "C:/foo.json"] {
+                XCTAssertThrowsError(try ManifestLoader.resolveSafePath(baseDir: td, relPath: bad, fieldName: "test"))
+            }
+
+            let outside = td.deletingLastPathComponent().appendingPathComponent("\(td.lastPathComponent)-outside.ini")
+            try "secret=1\n".write(to: outside, atomically: true, encoding: .utf8)
+            let link = td.appendingPathComponent("escape.ini")
+            defer {
+                try? FileManager.default.removeItem(at: link)
+                try? FileManager.default.removeItem(at: outside)
+            }
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+            XCTAssertThrowsError(try ManifestLoader.resolveSafePath(baseDir: td, relPath: "escape.ini", fieldName: "test"))
+        }
+    }
+
+    func testStrictStoreInlineAndReload() throws {
+        let iniFixture = try loadGolden("ini_driver.json")
+        let ic = iniFixture["inlineComment"] as! [String: String]
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let migs = (manifest.settingsSchema["migrations"] as? [[String: Any]]) ?? []
+
+        try withTempDir { td in
+            let inlineURL = td.appendingPathComponent("inline.ini")
+            try ic["initial"]!.write(to: inlineURL, atomically: true, encoding: .utf8)
+            let idrv = try IniDriver(url: inlineURL)
+            XCTAssertEqual(idrv.getRaw(section: "Display", key: "VSync"), "1")
+            XCTAssertEqual(idrv.getRaw(section: "Display", key: "SubtitleColor"), "#FFAA00")
+            idrv.setTyped(section: "Display", key: "VSync", value: false, format: "bool_01")
+            try idrv.save()
+            XCTAssertEqual(try String(contentsOf: inlineURL, encoding: .utf8), ic["expectedAfterVsyncFalse"])
+
+            let badIniURL = td.appendingPathComponent("bad.ini")
+            try Data([0xFF, 0xFE]).write(to: badIniURL)
+            XCTAssertThrowsError(try IniDriver(url: badIniURL))
+
+            let storeURL = td.appendingPathComponent("settings.json")
+            try "{\"schemaVersion\":1,\"display.fpsCap\":144}\n".write(to: storeURL, atomically: true, encoding: .utf8)
+            let sdrv = try JsonStoreDriver(url: storeURL, targetVersion: 2, migrations: migs)
+            let persistedData = try Data(contentsOf: storeURL)
+            let persisted = try XCTUnwrap(JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
+            XCTAssertEqual(JsonValues.asInt(persisted["schemaVersion"]), 2)
+            XCTAssertEqual(JsonValues.asInt(persisted["display.frameRateCap"]), 144)
+            XCTAssertEqual(JsonValues.asBool(sdrv.get("display.showFps")), false)
+
+            let futureURL = td.appendingPathComponent("future.json")
+            try "{\"schemaVersion\":99}\n".write(to: futureURL, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try JsonStoreDriver(url: futureURL, targetVersion: 2, migrations: migs))
+
+            let badURL = td.appendingPathComponent("bad.json")
+            try "{bad".write(to: badURL, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try JsonStoreDriver(url: badURL, targetVersion: 2, migrations: migs))
+            XCTAssertEqual(try String(contentsOf: badURL, encoding: .utf8), "{bad")
+
+            let mDir = td.appendingPathComponent("manifest")
+            try FileManager.default.createDirectory(at: mDir, withIntermediateDirectories: true)
+            try "{\"strings\":{\"t\":\"Tab\",\"s\":\"Sec\",\"c\":\"Ctrl\"}}\n".write(to: mDir.appendingPathComponent("strings.json"), atomically: true, encoding: .utf8)
+            let launcherJson = "{\"schemaVersion\":1,\"stringsFile\":\"strings.json\",\"tabs\":[{\"id\":\"main\",\"titleKey\":\"t\",\"kind\":\"settings\",\"sections\":[{\"id\":\"sec\",\"titleKey\":\"s\",\"controls\":[{\"id\":\"fov\",\"type\":\"slider\",\"titleKey\":\"c\",\"default\":90,\"bind\":{\"driver\":\"ini\",\"file\":\"game.ini\",\"section\":\"Camera\",\"key\":\"Fov\",\"format\":\"int\",\"reloadOnExternalEdit\":false}}]}]}]}\n"
+            try launcherJson.write(to: mDir.appendingPathComponent("launcher.json"), atomically: true, encoding: .utf8)
+            let noReloadManifest = try ManifestLoader.load(manifestDir: mDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let iniURL = gameDir.appendingPathComponent("game.ini")
+            try "[Camera]\nFov=95\n".write(to: iniURL, atomically: true, encoding: .utf8)
+            let sess = try RuntimeSession(manifest: noReloadManifest, dataDir: td.appendingPathComponent("data"), gameDir: gameDir)
+            XCTAssertEqual(JsonValues.asInt(sess.getValue("fov")), 95)
+            try sess.setValue("fov", value: 110, save: false)
+            let future = Date().addingTimeInterval(3)
+            try "[Camera]\nFov=70\n".write(to: iniURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: future], ofItemAtPath: iniURL.path)
+            XCTAssertFalse(try sess.reloadExternalEdits())
+            XCTAssertEqual(JsonValues.asInt(sess.getValue("fov")), 110)
+
+            XCTAssertFalse(ManifestLoader.evaluatePredicate(["setting": "flag", "equals": 1], getSetting: { _ in true }, getCapability: { _ in false }))
+            XCTAssertTrue(ManifestLoader.evaluatePredicate(["setting": "flag", "notEquals": 1], getSetting: { _ in true }, getCapability: { _ in false }))
+            XCTAssertEqual(IniDriver.formatValue(95.9, format: "int"), "95")
+
+            let badArr = td.appendingPathComponent("bad_arr.py")
+            try "print('[]')\n".write(to: badArr, atomically: true, encoding: .utf8)
+            let badArrRunner = try GameAdapterRunner(command: ["python3", badArr.path], manifestDir: td, platform: "macos", environment: "native")
+            XCTAssertThrowsError(try badArrRunner.invoke(hook: "detect_game", dataDir: td.path))
+
+            let badOk = td.appendingPathComponent("bad_ok.py")
+            try "import json\nprint(json.dumps({'protocolVersion': 1, 'ok': 'false'}))\n".write(to: badOk, atomically: true, encoding: .utf8)
+            let badOkRunner = try GameAdapterRunner(command: ["python3", badOk.path], manifestDir: td, platform: "macos", environment: "native")
+            XCTAssertThrowsError(try badOkRunner.invoke(hook: "detect_game", dataDir: td.path))
+
+            let relAdapter = td.appendingPathComponent("rel_adapter.py")
+            try "#!/usr/bin/env python3\nimport json, sys\n_ = sys.stdin.read()\nprint(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'candidates': []}}))\n".write(to: relAdapter, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: relAdapter.path)
+            let relRunner = try GameAdapterRunner(command: ["./rel_adapter.py"], manifestDir: td, platform: "macos", environment: "native")
+            let relRes = try relRunner.invoke(hook: "detect_game", dataDir: td.path)
+            XCTAssertTrue(relRes.ok)
+
+            let secret = "swift-adapter-secret-42"
+            let recURL = td.appendingPathComponent("recorded.json")
+            let recScript = td.appendingPathComponent("recorder.py")
+            let recBody = "import json, sys\nreq = json.loads(sys.stdin.read())\nopen('\(recURL.path)', 'w', encoding='utf-8').write(json.dumps(req['payload']))\nprint(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'applied': True, 'message': 'ok', 'needsRestart': False}}))\n"
+            try recBody.write(to: recScript, atomically: true, encoding: .utf8)
+            let recRunner = try GameAdapterRunner(command: ["python3", recScript.path], manifestDir: td, platform: "macos", environment: "native")
+            let secDataDir = td.appendingPathComponent("sec-data")
+            let secGameDir = td.appendingPathComponent("sec-game")
+            let secSess = try RuntimeSession(manifest: manifest, dataDir: secDataDir, gameDir: secGameDir)
+            try secSess.setValue("access_token", value: secret, adapterRunner: recRunner)
+            let recData = try Data(contentsOf: recURL)
+            let recObj = try XCTUnwrap(JSONSerialization.jsonObject(with: recData) as? [String: Any])
+            XCTAssertEqual(recObj["settingKey"] as? String, "session.accessToken")
+            XCTAssertEqual(recObj["value"] as? String, secret)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: secDataDir.appendingPathComponent("settings.json").path))
+        }
+    }
+}

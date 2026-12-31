@@ -1,0 +1,446 @@
+"""Gate 3 golden contract tests for platforms/linux/psylaunch_core."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+DEMO_DIR = ROOT / "demo-game"
+GOLDEN_DIR = ROOT / "tests" / "golden"
+sys.path.insert(0, str(ROOT / "platforms" / "linux"))
+
+from psylaunch_core import (  # noqa: E402
+    AdapterError,
+    GameAdapterRunner,
+    IniDriver,
+    JsonStoreDriver,
+    ManifestError,
+    RuntimeSession,
+    apply_migrations,
+    load_manifest,
+    redact_text,
+    resolve_safe_path,
+    search_settings,
+)
+
+
+def _load_golden(name: str) -> dict:
+    return json.loads((GOLDEN_DIR / name).read_text(encoding="utf-8"))
+
+
+class LinuxCoreGoldenTests(unittest.TestCase):
+    def test_migrations_and_secret_exclusion(self) -> None:
+        fixture = _load_golden("migrations.json")
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        for case in fixture["cases"]:
+            with self.subTest(case=case["id"]):
+                if case["mode"] == "demo_manifest":
+                    got = apply_migrations(
+                        case["input"],
+                        int(manifest.settings_schema["version"]),
+                        list(manifest.settings_schema.get("migrations") or []),
+                    )
+                    self.assertEqual(got, case["expected"])
+                elif case["mode"] == "inline_migrations":
+                    got = apply_migrations(case["input"], case["targetVersion"], case["migrations"])
+                    self.assertEqual(got, case["expected"])
+                elif case["mode"] == "demo_persistence":
+                    with tempfile.TemporaryDirectory() as td:
+                        data_dir = Path(td) / "data"
+                        game_dir = Path(td) / "game"
+                        data_dir.mkdir()
+                        game_dir.mkdir()
+                        session = RuntimeSession(manifest, data_dir, game_dir)
+                        for cid, val in case["setValues"].items():
+                            session.set_value(cid, val)
+                        session.json_store.set(case["ephemeralKey"], case["ephemeralValue"], ephemeral=True)
+                        session.json_store.save()
+                        raw = (data_dir / "settings.json").read_text(encoding="utf-8")
+                        self.assertEqual(json.loads(raw), case["expectedPersisted"])
+                        for forbidden in case["forbiddenSubstrings"]:
+                            self.assertNotIn(forbidden, raw)
+                        self.assertEqual(session.get_value("access_token"), case["setValues"]["access_token"])
+                        self.assertEqual(session.json_store.get(case["ephemeralKey"]), case["ephemeralValue"])
+
+    def test_ini_driver_formats_comments_endings_and_mtime_reload(self) -> None:
+        fixture = _load_golden("ini_driver.json")
+        with tempfile.TemporaryDirectory() as td:
+            ini_lf = Path(td) / "lf.ini"
+            ini_lf.write_bytes(fixture["initialLf"].encode("utf-8"))
+            drv_lf = IniDriver(ini_lf)
+            drv_lf.set_typed("Display", "VSync", False, fmt="bool_01")
+            drv_lf.save()
+            self.assertEqual(ini_lf.read_bytes().decode("utf-8"), fixture["expectedAfterVsyncFalseLf"])
+
+            ini_crlf = Path(td) / "crlf.ini"
+            ini_crlf.write_bytes(fixture["initialCrlf"].encode("utf-8"))
+            drv_crlf = IniDriver(ini_crlf)
+            drv_crlf.set_typed("Display", "VSync", False, fmt="bool_01")
+            drv_crlf.save()
+            self.assertEqual(ini_crlf.read_bytes().decode("utf-8"), fixture["expectedAfterVsyncFalseCrlf"])
+
+            # Insert into existing section
+            ins_ex = fixture["insertExistingSection"]
+            ini_ex = Path(td) / "ex.ini"
+            ini_ex.write_bytes(fixture["initialLf"].encode("utf-8"))
+            drv_ex = IniDriver(ini_ex)
+            drv_ex.set_typed(ins_ex["section"], ins_ex["key"], ins_ex["value"], fmt=ins_ex["format"])
+            drv_ex.save()
+            self.assertEqual(ini_ex.read_bytes().decode("utf-8"), ins_ex["expectedLf"])
+
+            # Insert into new section
+            ins_new = fixture["insertNewSection"]
+            ini_new = Path(td) / "new.ini"
+            ini_new.write_bytes(fixture["initialLf"].encode("utf-8"))
+            drv_new = IniDriver(ini_new)
+            drv_new.set_typed(ins_new["section"], ins_new["key"], ins_new["value"], fmt=ins_new["format"])
+            drv_new.save()
+            self.assertEqual(ini_new.read_bytes().decode("utf-8"), ins_new["expectedLf"])
+
+            # All 6 value formats and read aliases
+            fmt_path = Path(td) / "fmt.ini"
+            drv_fmt = IniDriver(fmt_path)
+            for idx, fc in enumerate(fixture["formatCases"]):
+                scale = float(fc.get("scale", 1.0))
+                key = f"K{idx}"
+                drv_fmt.set_typed("Types", key, fc["value"], fmt=fc["format"], scale=scale)
+                self.assertEqual(drv_fmt.get_raw("Types", key), fc["raw"])
+                for alias in fc["readAliases"]:
+                    drv_fmt.set_raw("Types", key, alias)
+                    self.assertEqual(drv_fmt.get_typed("Types", key, fmt=fc["format"], scale=scale), fc["value"])
+
+            # External edit reload via mtime change
+            self.assertFalse(drv_lf.reload_if_modified())
+            updated = fixture["expectedAfterVsyncFalseLf"].replace("FovPercent=100", "FovPercent=120")
+            future_ns = ini_lf.stat().st_mtime_ns + 2_000_000_000
+            ini_lf.write_bytes(updated.encode("utf-8"))
+            os.utime(ini_lf, ns=(future_ns, future_ns))
+            self.assertTrue(drv_lf.reload_if_modified())
+            self.assertEqual(drv_lf.get_typed("Camera", "FovPercent", fmt="int"), 120)
+
+    def test_settings_search_golden(self) -> None:
+        fixture = _load_golden("settings_search.json")
+        for case in fixture["cases"]:
+            with self.subTest(query=case["query"], platform=case["platform"]):
+                manifest = load_manifest(DEMO_DIR, platform=case["platform"], environment=case["environment"])
+                hits = search_settings(manifest, case["query"])
+                actual = [
+                    {
+                        "tabId": h.tab_id,
+                        "sectionId": h.section_id,
+                        "controlId": h.control_id,
+                        "title": h.title,
+                    }
+                    for h in hits
+                ]
+                self.assertEqual(actual, case["expected"])
+
+    def test_visibility_predicates_restore_defaults_and_launch_plan(self) -> None:
+        fixture = _load_golden("launch_plan_and_defaults.json")
+        for plat, exp in fixture["platformVisibility"].items():
+            with self.subTest(platform=plat):
+                manifest = load_manifest(DEMO_DIR, platform=plat, environment="native")
+                self.assertEqual([t.id for t in manifest.tabs], exp["tabs"])
+                screen = [c.id for c in manifest.tabs[0].sections[0].controls]
+                self.assertEqual(screen, exp["screenControls"])
+                win_mode = [o.value for o in manifest.controls_by_id["window_mode"].choices]
+                self.assertEqual(win_mode, exp["windowModeChoices"])
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+
+            pred = fixture["enabledPredicate"]
+            session.set_value(pred["setting"], True)
+            self.assertEqual(session.is_control_enabled(manifest.controls_by_id[pred["target"]]), pred["whenTrue"])
+            session.set_value(pred["setting"], False)
+            self.assertEqual(session.is_control_enabled(manifest.controls_by_id[pred["target"]]), pred["whenFalse"])
+
+            rd = fixture["restoreDefaults"]
+            for cid, val in rd["mutations"].items():
+                session.set_value(cid, val)
+            self.assertTrue(session.restore_tab_defaults(rd["tabId"]))
+            for cid, expected in rd["expectedAfterRestore"].items():
+                self.assertEqual(session.get_value(cid), expected)
+
+            for cid, val in rd["disabledTabMutation"].items():
+                session.set_value(cid, val)
+            self.assertFalse(session.restore_tab_defaults(rd["disabledTabId"]))
+            for cid, expected in rd["disabledTabExpected"].items():
+                self.assertEqual(session.get_value(cid), expected)
+
+            lp = fixture["launchPlan"]
+            runner = GameAdapterRunner(manifest.adapter["command"], DEMO_DIR, platform="linux", environment="native")
+            for cid, val in lp["settingsWhenTrue"].items():
+                session.set_value(cid, val)
+            plan_true = session.assemble_launch_plan(runner)
+            self.assertEqual(plan_true.args, lp["expectedArgsWhenTrue"])
+            self.assertEqual(plan_true.env, lp["expectedEnvWhenTrue"])
+
+            for cid, val in lp["settingsWhenFalse"].items():
+                session.set_value(cid, val)
+            plan_false = session.assemble_launch_plan(runner)
+            self.assertEqual(plan_false.args, lp["expectedArgsWhenFalse"])
+            self.assertEqual(plan_false.env, lp["expectedEnvWhenFalse"])
+
+    def test_adapter_hooks_streaming_timeout_and_redaction(self) -> None:
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        runner = GameAdapterRunner(manifest.adapter["command"], DEMO_DIR, platform="linux", environment="native")
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = td
+            det = runner.invoke("detect_game", data_dir=data_dir)
+            self.assertTrue(det.ok)
+            self.assertGreaterEqual(len(det.result["candidates"]), 1)
+
+            ver = runner.invoke("verify_edition", game_dir=td, data_dir=data_dir)
+            self.assertTrue(ver.ok)
+            self.assertEqual(ver.result["status"], "unsupported")
+
+            progress_steps: list[tuple[float, str]] = []
+            done = runner.stream_prepare_install(
+                data_dir=data_dir,
+                on_progress=lambda frac, msg, step: progress_steps.append((frac, step)),
+            )
+            self.assertTrue(done.ok)
+            self.assertEqual(progress_steps, [(0.25, "check"), (0.75, "prepare"), (1.0, "finish")])
+
+            secret = "top-secret-abc123"
+            sec_res = runner.invoke(
+                "on_setting_changed",
+                data_dir=data_dir,
+                payload={"settingKey": "session.accessToken", "value": secret},
+                secrets=[secret],
+            )
+            self.assertTrue(sec_res.ok)
+            self.assertNotIn(secret, json.dumps(sec_res.result))
+            self.assertEqual(redact_text(f"err={secret}", [secret]), "err=[REDACTED]")
+
+            # Slow script timeout check
+            slow = Path(td) / "slow_adapter.py"
+            slow.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+            slow_runner = GameAdapterRunner([sys.executable, str(slow)], Path(td), timeout_ms=250)
+            with self.assertRaises(AdapterError):
+                slow_runner.invoke("detect_game", data_dir=data_dir)
+
+    def test_strict_store_migrations_and_reload_flag(self) -> None:
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Auto-persist v1 migration immediately on load
+            store = root / "settings.json"
+            store.write_text(json.dumps({"schemaVersion": 1, "display.fpsCap": 144}), encoding="utf-8")
+            migs = list(manifest.settings_schema.get("migrations") or [])
+            drv = JsonStoreDriver(store, target_version=2, migrations=migs)
+            persisted = json.loads(store.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["schemaVersion"], 2)
+            self.assertEqual(persisted["display.frameRateCap"], 144)
+            self.assertEqual(drv.get("display.showFps"), False)
+
+            # Reject newer schemaVersion
+            future = root / "future.json"
+            future.write_text(json.dumps({"schemaVersion": 99}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                JsonStoreDriver(future, target_version=2, migrations=migs)
+
+            # Reject malformed JSON without overwriting file
+            bad = root / "bad.json"
+            bad.write_text("{bad", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                JsonStoreDriver(bad, target_version=2, migrations=migs)
+            self.assertEqual(bad.read_text(encoding="utf-8"), "{bad")
+
+            # Honor reloadOnExternalEdit: false
+            m_dir = root / "manifest"
+            m_dir.mkdir()
+            (m_dir / "strings.json").write_text(
+                json.dumps({"strings": {"t": "Tab", "s": "Sec", "c": "Ctrl"}}), encoding="utf-8"
+            )
+            (m_dir / "launcher.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "stringsFile": "strings.json",
+                        "tabs": [
+                            {
+                                "id": "main",
+                                "titleKey": "t",
+                                "kind": "settings",
+                                "sections": [
+                                    {
+                                        "id": "sec",
+                                        "titleKey": "s",
+                                        "controls": [
+                                            {
+                                                "id": "fov",
+                                                "type": "slider",
+                                                "titleKey": "c",
+                                                "default": 90,
+                                                "bind": {
+                                                    "driver": "ini",
+                                                    "file": "game.ini",
+                                                    "section": "Camera",
+                                                    "key": "Fov",
+                                                    "format": "int",
+                                                    "reloadOnExternalEdit": False,
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            no_reload_manifest = load_manifest(m_dir, platform="linux", environment="native")
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            ini_path = game_dir / "game.ini"
+            ini_path.write_text("[Camera]\nFov=95\n", encoding="utf-8")
+            sess = RuntimeSession(no_reload_manifest, data_dir, game_dir)
+            self.assertEqual(sess.get_value("fov"), 95)
+            sess.set_value("fov", 110, save=False)
+            future_ns = ini_path.stat().st_mtime_ns + 3_000_000_000
+            ini_path.write_text("[Camera]\nFov=70\n", encoding="utf-8")
+            os.utime(ini_path, ns=(future_ns, future_ns))
+            self.assertFalse(sess.reload_external_edits())
+            self.assertEqual(sess.get_value("fov"), 110)
+
+            # Boolean vs integer predicate strictness
+            from psylaunch_core.manifest import evaluate_predicate
+
+            self.assertFalse(
+                evaluate_predicate({"setting": "flag", "equals": 1}, lambda _: True, lambda _: False)
+            )
+            self.assertTrue(
+                evaluate_predicate({"setting": "flag", "notEquals": 1}, lambda _: True, lambda _: False)
+            )
+            self.assertFalse(
+                evaluate_predicate({"setting": "flag", "in": [1, 2]}, lambda _: True, lambda _: False)
+            )
+
+    def test_ini_inline_comments(self) -> None:
+        fixture = _load_golden("ini_driver.json")
+        ic = fixture["inlineComment"]
+        with tempfile.TemporaryDirectory() as td:
+            ini_path = Path(td) / "inline.ini"
+            ini_path.write_bytes(ic["initial"].encode("utf-8"))
+            drv = IniDriver(ini_path)
+            self.assertEqual(drv.get_raw("Display", "VSync"), "1")
+            self.assertEqual(drv.get_raw("Display", "SubtitleColor"), "#FFAA00")
+            drv.set_typed("Display", "VSync", False, fmt="bool_01")
+            drv.save()
+            self.assertEqual(ini_path.read_bytes().decode("utf-8"), ic["expectedAfterVsyncFalse"])
+
+    def test_adapter_redaction_and_sigterm_ignore_timeout(self) -> None:
+        secret = "ultra-secret-xyz987"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            leaky = root / "leaky.py"
+            leaky.write_text(
+                "import json, sys\n"
+                "hook = sys.argv[sys.argv.index('--json') + 1]\n"
+                f"s = {secret!r}\n"
+                "if hook == 'prepare_install':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'step': 'tok-' + s, 'message': 'msg-' + s}), flush=True)\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'prepared': True}}), flush=True)\n"
+                "elif hook == 'build_launch_plan':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'preflightWarnings': ['warn-' + s]}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            runner = GameAdapterRunner([sys.executable, str(leaky)], root)
+            seen_steps: list[str] = []
+            seen_msgs: list[str] = []
+            done = runner.stream_prepare_install(
+                data_dir=td,
+                secrets=[secret],
+                on_progress=lambda _f, m, st: (seen_msgs.append(m), seen_steps.append(st)),
+            )
+            self.assertTrue(done.ok)
+            self.assertEqual(seen_steps, ["tok-[REDACTED]"])
+            self.assertEqual(seen_msgs, ["msg-[REDACTED]"])
+
+            lp_res = runner.invoke("build_launch_plan", data_dir=td, secrets=[secret])
+            self.assertTrue(lp_res.ok)
+            self.assertEqual(lp_res.result["preflightWarnings"], ["warn-[REDACTED]"])
+
+            stubborn = root / "stubborn.py"
+            stubborn.write_text(
+                "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(5)\n",
+                encoding="utf-8",
+            )
+            stubborn_runner = GameAdapterRunner([sys.executable, str(stubborn)], root, timeout_ms=250)
+            with self.assertRaises(AdapterError):
+                stubborn_runner.invoke("detect_game", data_dir=td)
+
+            # Reject non-object JSON response and non-boolean ok field
+            bad_arr = root / "bad_arr.py"
+            bad_arr.write_text("print('[]')\n", encoding="utf-8")
+            with self.assertRaises(AdapterError):
+                GameAdapterRunner([sys.executable, str(bad_arr)], root).invoke("detect_game", data_dir=td)
+
+            bad_ok = root / "bad_ok.py"
+            bad_ok.write_text("import json\nprint(json.dumps({'protocolVersion': 1, 'ok': 'false'}))\n", encoding="utf-8")
+            with self.assertRaises(AdapterError):
+                GameAdapterRunner([sys.executable, str(bad_ok)], root).invoke("detect_game", data_dir=td)
+
+            # Verify adapter-bound secret invokes on_setting_changed without persisting secret
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            rec_path = root / "recorded.json"
+            rec_script = root / "recorder.py"
+            rec_script.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                f"open({str(rec_path)!r}, 'w', encoding='utf-8').write(json.dumps(req['payload']))\n"
+                "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'applied': True, 'message': 'ok', 'needsRestart': False}}))\n",
+                encoding="utf-8",
+            )
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            sess = RuntimeSession(manifest, data_dir, game_dir)
+            rec_runner = GameAdapterRunner([sys.executable, str(rec_script)], root)
+            sess.set_value("access_token", secret, adapter_runner=rec_runner)
+            self.assertEqual(json.loads(rec_path.read_text(encoding="utf-8")), {"settingKey": "session.accessToken", "value": secret})
+            self.assertFalse((data_dir / "settings.json").exists())
+
+            # Verify INI int truncation
+            from psylaunch_core.drivers import format_ini_value
+
+            self.assertEqual(format_ini_value(95.9, "int"), "95")
+
+    def test_safe_path_rejects_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for bad in ("../secret.json", "/etc/passwd", "sub\\file.json", "C:/foo.json"):
+                with self.assertRaises(ManifestError):
+                    resolve_safe_path(root, bad, "test")
+            outside = root.parent / f"{root.name}-outside.ini"
+            outside.write_text("secret=1\n", encoding="utf-8")
+            link = root / "escape.ini"
+            try:
+                os.symlink(outside, link)
+                with self.assertRaises(ManifestError):
+                    resolve_safe_path(root, "escape.ini", "test")
+            finally:
+                if link.is_symlink():
+                    link.unlink()
+                if outside.exists():
+                    outside.unlink()
+
+
+if __name__ == "__main__":
+    unittest.main()

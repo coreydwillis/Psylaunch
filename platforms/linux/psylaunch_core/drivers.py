@@ -1,0 +1,583 @@
+"""Config Drivers (launcher_json with migrations, comment-preserving ini, launch_plan) and RuntimeSession."""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .adapter import GameAdapterRunner, LaunchPlan
+from .manifest import ControlSpec, ManifestError, ResolvedManifest, evaluate_predicate, resolve_safe_path
+
+
+def format_number(value: float) -> str:
+    """Format a JSON/INI number identically across Python, Swift, and C#."""
+    num = 0.0 if value == 0.0 else float(value)
+    if math.isfinite(num) and num.is_integer() and abs(num) < 1e15:
+        return str(int(num))
+    return f"{num:.15g}"
+
+
+def _canonical_map_key(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return format_number(float(value))
+    return None
+
+
+def split_ini_value_and_comment(after_eq: str) -> tuple[str, str]:
+    """Split an INI RHS into (trimmed value, trailing inline comment suffix including leading spaces)."""
+    in_quotes = False
+    for idx, ch in enumerate(after_eq):
+        if ch == '"' and (idx == 0 or after_eq[idx - 1] != "\\"):
+            in_quotes = not in_quotes
+        elif not in_quotes and idx > 0 and ch in (";", "#") and after_eq[idx - 1] in (" ", "\t"):
+            ws = idx - 1
+            while ws > 0 and after_eq[ws - 1] in (" ", "\t"):
+                ws -= 1
+            return after_eq[:ws].strip(), after_eq[ws:]
+    return after_eq.strip(), ""
+
+
+def _parse_schema_version(data: dict[str, Any]) -> int:
+    if "schemaVersion" not in data:
+        return 1
+    raw = data["schemaVersion"]
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise ManifestError(f"Settings store schemaVersion must be an integer >= 1, got {raw!r}")
+    return raw
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def apply_migrations(
+    data: dict[str, Any],
+    target_version: int,
+    migrations: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Apply declarative migrations in order until schemaVersion reaches target_version."""
+    out = copy.deepcopy(data)
+    cur = _parse_schema_version(out)
+    if cur > target_version:
+        raise ManifestError(
+            f"Settings store schemaVersion {cur} is newer than supported version {target_version}"
+        )
+    by_src: dict[int, dict[str, Any]] = {}
+    for mig in migrations:
+        if isinstance(mig, dict) and isinstance(mig.get("fromVersion"), int) and not isinstance(mig.get("fromVersion"), bool):
+            by_src[mig["fromVersion"]] = mig
+    seen: set[int] = set()
+    while cur < target_version and cur in by_src and cur not in seen:
+        seen.add(cur)
+        mig = by_src[cur]
+        for op in mig.get("operations") or []:
+            kind = op.get("op")
+            if kind == "renameKey":
+                src_k, dst_k = op["from"], op["to"]
+                if src_k in out:
+                    out[dst_k] = out.pop(src_k)
+            elif kind == "setDefault":
+                out.setdefault(op["key"], copy.deepcopy(op["value"]))
+            elif kind == "deleteKey":
+                out.pop(op["key"], None)
+            elif kind == "mapValues":
+                key = op["key"]
+                mapping = op.get("mapping") or {}
+                if key in out:
+                    lookup = _canonical_map_key(out[key])
+                    if lookup is not None and lookup in mapping:
+                        out[key] = copy.deepcopy(mapping[lookup])
+        cur = int(mig["toVersion"])
+    if cur != target_version:
+        raise ManifestError(
+            f"Incomplete migration from schemaVersion {cur} to {target_version}"
+        )
+    out["schemaVersion"] = target_version
+    return out
+
+
+class JsonStoreDriver:
+    """Schema-versioned JSON settings store with atomic saves and ephemeral exclusion."""
+
+    def __init__(
+        self,
+        path: Path,
+        target_version: int = 1,
+        migrations: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.path = path
+        self.target_version = target_version
+        self.migrations = list(migrations or [])
+        self.data: dict[str, Any] = {"schemaVersion": target_version}
+        self._ephemeral: dict[str, Any] = {}
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.is_file():
+            self.data = {"schemaVersion": self.target_version}
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ManifestError(f"{self.path}: failed to load settings store ({exc})") from exc
+        if not isinstance(raw, dict):
+            raise ManifestError(f"{self.path}: settings store root must be a JSON object")
+        orig_version = _parse_schema_version(raw)
+        migrated = apply_migrations(raw, self.target_version, self.migrations)
+        self.data = migrated
+        if orig_version < self.target_version:
+            self.save()
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key in self._ephemeral:
+            return copy.deepcopy(self._ephemeral[key])
+        if key in self.data:
+            return copy.deepcopy(self.data[key])
+        return copy.deepcopy(default)
+
+    def set(self, key: str, value: Any, *, ephemeral: bool = False) -> None:
+        if ephemeral:
+            self._ephemeral[key] = copy.deepcopy(value)
+            self.data.pop(key, None)
+        else:
+            self._ephemeral.pop(key, None)
+            self.data[key] = copy.deepcopy(value)
+
+    def save(self) -> None:
+        payload = {"schemaVersion": self.target_version}
+        for key, value in self.data.items():
+            if key == "schemaVersion":
+                continue
+            payload[key] = value
+        _atomic_write_text(self.path, json.dumps(payload, indent=2) + "\n")
+
+
+class IniDriver:
+    """Comment-, blank-line-, and line-ending-preserving INI file editor with mtime tracking."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lines: list[str] = []
+        self.newline = "\n"
+        self.trailing_newline = True
+        self._mtime_ns: int | None = None
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.is_file():
+            self.lines = []
+            self.newline = "\n"
+            self.trailing_newline = True
+            self._mtime_ns = None
+            return
+        self._mtime_ns = self.path.stat().st_mtime_ns
+        raw = self.path.read_bytes().decode("utf-8")
+        self.newline = "\r\n" if "\r\n" in raw else "\n"
+        normalized = raw.replace("\r\n", "\n")
+        self.trailing_newline = normalized.endswith("\n")
+        if self.trailing_newline:
+            normalized = normalized[:-1]
+        self.lines = normalized.split("\n") if normalized or raw else []
+
+    def reload_if_modified(self) -> bool:
+        if not self.path.is_file():
+            if self._mtime_ns is not None:
+                self.load()
+                return True
+            return False
+        current = self.path.stat().st_mtime_ns
+        if self._mtime_ns != current:
+            self.load()
+            return True
+        return False
+
+    def _find_line(self, section: str, key: str) -> tuple[int, int, bool]:
+        in_section = not section
+        section_found = not section
+        section_end = len(self.lines)
+        for idx, line in enumerate(self.lines):
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                if in_section and section:
+                    section_end = idx
+                    return -1, section_end, True
+                name = stripped[1:-1].strip()
+                in_section = name.casefold() == section.casefold()
+                if in_section:
+                    section_found = True
+                continue
+            if not in_section or not stripped or stripped[0] in (";", "#"):
+                continue
+            eq = line.find("=")
+            if eq <= 0:
+                continue
+            if line[:eq].strip().casefold() == key.casefold():
+                return idx, section_end, True
+        return -1, section_end, section_found
+
+    def get_raw(self, section: str, key: str, default: str | None = None) -> str | None:
+        idx, _, _ = self._find_line(section, key)
+        if idx < 0:
+            return default
+        eq = self.lines[idx].find("=")
+        if eq < 0:
+            return default
+        value, _ = split_ini_value_and_comment(self.lines[idx][eq + 1 :])
+        return value
+
+    def set_raw(self, section: str, key: str, value: str) -> None:
+        idx, section_end, section_found = self._find_line(section, key)
+        entry = f"{key}={value}"
+        if idx >= 0:
+            eq = self.lines[idx].find("=")
+            comment = split_ini_value_and_comment(self.lines[idx][eq + 1 :])[1] if eq >= 0 else ""
+            self.lines[idx] = f"{entry}{comment}"
+            return
+        if not section_found and section:
+            if self.lines and self.lines[-1].strip():
+                self.lines.append("")
+            self.lines.append(f"[{section}]")
+            self.lines.append(entry)
+            return
+        insert_at = section_end
+        while insert_at > 0 and not self.lines[insert_at - 1].strip():
+            insert_at -= 1
+        self.lines.insert(insert_at, entry)
+
+    def get_typed(self, section: str, key: str, fmt: str = "string", scale: float = 1.0, default: Any = None) -> Any:
+        raw = self.get_raw(section, key)
+        if raw is None:
+            return default
+        if fmt in ("bool_01", "bool_true_false"):
+            low = raw.casefold()
+            if low in ("1", "true", "yes"):
+                return True
+            if low in ("0", "false", "no"):
+                return False
+            return default
+        if fmt == "int":
+            try:
+                return int(float(raw))
+            except ValueError:
+                return default
+        if fmt == "float":
+            try:
+                return float(raw)
+            except ValueError:
+                return default
+        if fmt == "scaled_int":
+            try:
+                return float(raw) / scale
+            except (ValueError, ZeroDivisionError):
+                return default
+        return raw
+
+    def set_typed(self, section: str, key: str, value: Any, fmt: str = "string", scale: float = 1.0) -> None:
+        self.set_raw(section, key, format_ini_value(value, fmt, scale))
+
+    def render(self) -> str:
+        text = self.newline.join(self.lines)
+        if self.trailing_newline and (self.lines or text):
+            text += self.newline
+        return text
+
+    def save(self) -> None:
+        _atomic_write_text(self.path, self.render())
+        if self.path.is_file():
+            self._mtime_ns = self.path.stat().st_mtime_ns
+
+
+def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0) -> str:
+    """Format a typed setting value for INI persistence."""
+    if fmt == "bool_01":
+        return "1" if bool(value) else "0"
+    if fmt == "bool_true_false":
+        return "true" if bool(value) else "false"
+    if fmt == "int":
+        return str(int(value))
+    if fmt == "float":
+        return format_number(float(value))
+    if fmt == "scaled_int":
+        return str(round(float(value) * scale))
+    return "" if value is None else str(value)
+
+
+class RuntimeSession:
+    """Coordinates manifest defaults, Config Drivers, predicates, and launch plan assembly."""
+
+    def __init__(
+        self,
+        manifest: ResolvedManifest,
+        data_dir: Path,
+        game_dir: Path,
+        adapter_runner: GameAdapterRunner | None = None,
+    ) -> None:
+        self.manifest = manifest
+        self.data_dir = data_dir.resolve()
+        self.game_dir = game_dir.resolve()
+        self.adapter_runner = adapter_runner
+        schema = manifest.settings_schema
+        store_rel = str(schema.get("storeFile") or "settings.json")
+        store_path = resolve_safe_path(self.data_dir, store_rel, "settingsSchema.storeFile")
+        self.json_store = JsonStoreDriver(
+            store_path,
+            target_version=int(schema.get("version") or 1),
+            migrations=list(schema.get("migrations") or []),
+        )
+        self._ini_drivers: dict[Path, IniDriver] = {}
+        self._memory: dict[str, Any] = {}
+
+    def _ini_for(self, rel_file: str) -> IniDriver:
+        path = resolve_safe_path(self.game_dir, rel_file, "bind.file")
+        if path not in self._ini_drivers:
+            self._ini_drivers[path] = IniDriver(path)
+        return self._ini_drivers[path]
+
+    def _external_reload_disabled_paths(self) -> set[Path]:
+        disabled: set[Path] = set()
+        for ctrl in self.manifest.controls_by_id.values():
+            bind = ctrl.bind
+            if not bind or bind.get("driver") != "ini":
+                continue
+            flag = bind.get("reloadOnExternalEdit")
+            if isinstance(flag, bool) and not flag:
+                try:
+                    disabled.add(resolve_safe_path(self.game_dir, str(bind["file"]), "bind.file"))
+                except (KeyError, ManifestError):
+                    continue
+        return disabled
+
+    def reload_external_edits(self) -> bool:
+        disabled = self._external_reload_disabled_paths()
+        changed = False
+        for path, driver in self._ini_drivers.items():
+            if path in disabled:
+                continue
+            if driver.reload_if_modified():
+                changed = True
+        return changed
+
+    def get_value(self, control_id: str) -> Any:
+        ctrl = self.manifest.controls_by_id.get(control_id)
+        if ctrl is None:
+            return None
+        bind = ctrl.bind
+        if bind is None:
+            return copy.deepcopy(self._memory.get(control_id, ctrl.default))
+        driver = bind.get("driver")
+        if driver == "adapter":
+            storage = str(bind.get("storage") or "memory")
+            setting_key = str(bind.get("settingKey") or control_id)
+            if ctrl.type != "secret" and storage == "launcher_json":
+                return self.json_store.get(setting_key, ctrl.default)
+            return copy.deepcopy(self._memory.get(control_id, ctrl.default))
+        if ctrl.type == "secret":
+            return copy.deepcopy(self._memory.get(control_id, ctrl.default))
+        if driver == "launcher_json":
+            return self.json_store.get(str(bind["key"]), ctrl.default)
+        if driver == "ini":
+            ini = self._ini_for(str(bind["file"]))
+            return ini.get_typed(
+                str(bind["section"]),
+                str(bind["key"]),
+                fmt=str(bind.get("format") or "string"),
+                scale=float(bind.get("scale") or 1.0),
+                default=ctrl.default,
+            )
+        return copy.deepcopy(self._memory.get(control_id, ctrl.default))
+
+    def set_value(
+        self,
+        control_id: str,
+        value: Any,
+        *,
+        save: bool = True,
+        adapter_runner: GameAdapterRunner | None = None,
+    ) -> None:
+        ctrl = self.manifest.controls_by_id.get(control_id)
+        if ctrl is None:
+            raise KeyError(f"Unknown control id: {control_id}")
+        bind = ctrl.bind
+        if bind is None:
+            self._memory[control_id] = copy.deepcopy(value)
+            return
+        driver = bind.get("driver")
+        if driver == "adapter":
+            storage = str(bind.get("storage") or "memory")
+            setting_key = str(bind.get("settingKey") or control_id)
+            if ctrl.type != "secret" and storage == "launcher_json":
+                self.json_store.set(setting_key, value, ephemeral=False)
+                if save:
+                    self.json_store.save()
+            else:
+                self._memory[control_id] = copy.deepcopy(value)
+            runner = adapter_runner if adapter_runner is not None else self.adapter_runner
+            if runner is not None:
+                res = runner.invoke(
+                    "on_setting_changed",
+                    game_dir=str(self.game_dir),
+                    data_dir=str(self.data_dir),
+                    settings=self.all_settings_snapshot(include_secrets=False),
+                    payload={"settingKey": setting_key, "value": value},
+                    secrets=self.collect_secret_values(),
+                )
+                if not res.ok:
+                    raise RuntimeError(res.error_message or "on_setting_changed failed")
+            return
+        if ctrl.type == "secret":
+            self._memory[control_id] = copy.deepcopy(value)
+            return
+        if driver == "launcher_json":
+            self.json_store.set(str(bind["key"]), value, ephemeral=bool(bind.get("ephemeral")))
+            if save and not bind.get("ephemeral"):
+                self.json_store.save()
+        elif driver == "ini":
+            ini = self._ini_for(str(bind["file"]))
+            ini.set_typed(
+                str(bind["section"]),
+                str(bind["key"]),
+                value,
+                fmt=str(bind.get("format") or "string"),
+                scale=float(bind.get("scale") or 1.0),
+            )
+            if save:
+                ini.save()
+        else:
+            self._memory[control_id] = copy.deepcopy(value)
+
+    def is_visible(self, pred: dict[str, Any] | None) -> bool:
+        return evaluate_predicate(pred, self.get_value, self.manifest.capability_enabled)
+
+    def is_control_enabled(self, ctrl: ControlSpec) -> bool:
+        return evaluate_predicate(ctrl.enabled_when, self.get_value, self.manifest.capability_enabled)
+
+    def restore_tab_defaults(self, tab_id: str, *, save: bool = True) -> bool:
+        tab = self.manifest.tab_by_id(tab_id)
+        if tab is None or not tab.restore_defaults:
+            return False
+        touched_json = False
+        touched_ini: set[Path] = set()
+        for sec in tab.sections:
+            for ctrl in sec.controls:
+                if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list"):
+                    continue
+                if ctrl.type in ("action_row", "rebind_table"):
+                    continue
+                bind = ctrl.bind
+                if bind is None or ctrl.type == "secret":
+                    self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                elif bind.get("driver") == "launcher_json":
+                    self.json_store.set(str(bind["key"]), ctrl.default, ephemeral=bool(bind.get("ephemeral")))
+                    if not bind.get("ephemeral"):
+                        touched_json = True
+                elif bind.get("driver") == "ini":
+                    ini = self._ini_for(str(bind["file"]))
+                    ini.set_typed(
+                        str(bind["section"]),
+                        str(bind["key"]),
+                        ctrl.default,
+                        fmt=str(bind.get("format") or "string"),
+                        scale=float(bind.get("scale") or 1.0),
+                    )
+                    touched_ini.add(ini.path)
+                else:
+                    self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+        if save:
+            if touched_json:
+                self.json_store.save()
+            for path in touched_ini:
+                self._ini_drivers[path].save()
+        return True
+
+    def all_settings_snapshot(self, *, include_secrets: bool = False) -> dict[str, Any]:
+        snap: dict[str, Any] = {}
+        for cid, ctrl in self.manifest.controls_by_id.items():
+            if ctrl.type == "secret" and not include_secrets:
+                continue
+            if ctrl.type in ("action_row",):
+                continue
+            snap[cid] = self.get_value(cid)
+        return snap
+
+    def collect_secret_values(self) -> list[str]:
+        secrets: list[str] = []
+        for cid, ctrl in self.manifest.controls_by_id.items():
+            if ctrl.type == "secret":
+                val = self.get_value(cid)
+                if isinstance(val, str) and val:
+                    secrets.append(val)
+        return secrets
+
+    def assemble_launch_plan(self, adapter_runner: GameAdapterRunner | None = None) -> LaunchPlan:
+        args: list[str] = []
+        env: dict[str, str] = {}
+        executable = ""
+        cwd = str(self.game_dir)
+        warnings: list[str] = []
+
+        if adapter_runner is not None:
+            result = adapter_runner.invoke(
+                "build_launch_plan",
+                game_dir=str(self.game_dir),
+                data_dir=str(self.data_dir),
+                settings=self.all_settings_snapshot(include_secrets=False),
+                secrets=self.collect_secret_values(),
+            )
+            if not result.ok or result.result is None:
+                raise RuntimeError(result.error_message or "build_launch_plan failed")
+            executable = str(result.result.get("executable") or "")
+            args.extend(str(a) for a in result.result.get("args") or [])
+            cwd = str(result.result.get("cwd") or cwd)
+            for k, v in (result.result.get("env") or {}).items():
+                env[str(k)] = str(v)
+            warnings.extend(str(w) for w in result.result.get("preflightWarnings") or [])
+
+        for tab in self.manifest.tabs:
+            for sec in tab.sections:
+                for ctrl in sec.controls:
+                    bind = ctrl.bind
+                    if not bind or bind.get("driver") != "launch_plan" or ctrl.type == "secret":
+                        continue
+                    value = self.get_value(ctrl.id)
+                    if "envVar" in bind:
+                        env_name = str(bind["envVar"])
+                        if isinstance(value, bool):
+                            env[env_name] = "1" if value else "0"
+                        elif value is not None:
+                            env[env_name] = str(value)
+                    if "arg" in bind:
+                        flag = str(bind["arg"])
+                        if isinstance(value, bool):
+                            if value and flag not in args:
+                                args.append(flag)
+                        elif value not in (None, "") and flag not in args:
+                            args.append(flag)
+                    if "argTemplate" in bind and value not in (None, ""):
+                        rendered = str(bind["argTemplate"]).replace("{value}", str(value))
+                        if rendered not in args:
+                            args.append(rendered)
+
+        return LaunchPlan(executable=executable, args=args, cwd=cwd, env=env, preflight_warnings=warnings)

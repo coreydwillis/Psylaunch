@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "platformVisibility": {
+    "linux": {
+      "tabs": ["display", "controls", "hosting", "launcher"],
+      "screenControls": ["resolution", "window_mode", "vsync", "frame_rate_cap", "show_fps", "gamescope_mode"],
+      "windowModeChoices": ["fullscreen", "windowed"]
+    },
+    "macos": {
+      "tabs": ["display", "controls", "hosting", "launcher"],
+      "screenControls": ["resolution", "window_mode", "vsync", "frame_rate_cap", "show_fps"],
+      "windowModeChoices": ["fullscreen", "windowed"]
+    },
+    "windows": {
+      "tabs": ["display", "controls", "hosting", "launcher"],
+      "screenControls": ["resolution", "window_mode", "vsync", "frame_rate_cap", "show_fps"],
+      "windowModeChoices": ["fullscreen", "windowed", "borderless"]
+    }
+  },
+  "enabledPredicate": {
+    "setting": "subtitles",
+    "target": "subtitle_color",
+    "whenTrue": true,
+    "whenFalse": false
+  },
+  "restoreDefaults": {
+    "tabId": "display",
+    "mutations": {
+      "frame_rate_cap": 144,
+      "vsync": false,
+      "fov": 110,
+      "profile_name": "Ace"
+    },
+    "expectedAfterRestore": {
+      "frame_rate_cap": 60,
+      "vsync": true,
+      "fov": 95,
+      "profile_name": "Ace"
+    },
+    "disabledTabId": "launcher",
+    "disabledTabMutation": { "appearance": "dark" },
+    "disabledTabExpected": { "appearance": "dark" }
+  },
+  "launchPlan": {
+    "platform": "linux",
+    "settingsWhenTrue": { "show_fps": true, "gamescope_mode": true },
+    "expectedArgsWhenTrue": ["--demo", "--gamescope"],
+    "expectedEnvWhenTrue": {
+      "SKYLINE_DEMO": "1",
+      "SKYLINE_SHOW_FPS": "1"
+    },
+    "settingsWhenFalse": { "show_fps": false, "gamescope_mode": false },
+    "expectedArgsWhenFalse": ["--demo"],
+    "expectedEnvWhenFalse": {
+      "SKYLINE_DEMO": "1",
+      "SKYLINE_SHOW_FPS": "0"
+    }
+  }
+}

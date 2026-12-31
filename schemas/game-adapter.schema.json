@@ -3,6 +3,17 @@
   "$id": "https://github.com/coreydwillis/Psylaunch/schemas/game-adapter.schema.json",
   "title": "Psylaunch Game Adapter Protocol",
   "description": "JSON-over-stdio request, response, and streaming event contracts for cross-platform game adapters.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    },
+    {
+      "$ref": "#/$defs/prepareInstallEvent"
+    }
+  ],
   "$defs": {
     "hookName": {
       "enum": [
@@ -127,7 +138,23 @@
           "const": true
         },
         "result": {
-          "type": "object"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/detectGameResult"
+            },
+            {
+              "$ref": "#/$defs/verifyEditionResult"
+            },
+            {
+              "$ref": "#/$defs/onSettingChangedResult"
+            },
+            {
+              "$ref": "#/$defs/runActionResult"
+            },
+            {
+              "$ref": "#/$defs/buildLaunchPlanResult"
+            }
+          ]
         }
       }
     },
@@ -246,7 +273,8 @@
           "required": [
             "protocolVersion",
             "event",
-            "ok"
+            "ok",
+            "result"
           ],
           "properties": {
             "protocolVersion": {
@@ -256,10 +284,31 @@
               "const": "done"
             },
             "ok": {
-              "type": "boolean"
+              "const": true
             },
             "result": {
               "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "event",
+            "ok",
+            "error"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "event": {
+              "const": "done"
+            },
+            "ok": {
+              "const": false
             },
             "error": {
               "$ref": "#/$defs/errorObject"

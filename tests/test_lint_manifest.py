@@ -141,6 +141,99 @@ class LintManifestTests(unittest.TestCase):
             errors, _, _ = lint_manifest.lint_game_dir(game)
             self.assertTrue(any("sha256" in e for e in errors), errors)
 
+    def test_secret_bound_to_launch_plan_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for ctrl in m["tabs"][1]["sections"][0]["controls"]:
+                if ctrl["id"] == "access_token":
+                    ctrl["bind"] = {"driver": "launch_plan", "envVar": "SECRET_TOKEN"}
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("launch_plan" in e for e in errors), errors)
+
+    def test_path_traversal_file_refs_fail(self) -> None:
+        for field, bad_path in (
+            ("stringsFile", "../outside.json"),
+            ("stringsFile", "/etc/passwd"),
+            ("hostingOptionsFile", "../hosting.json"),
+        ):
+            with self.subTest(field=field, bad_path=bad_path), tempfile.TemporaryDirectory() as td:
+                game = _copy_demo(Path(td))
+                m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+                m[field] = bad_path
+                (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+                errors, _, _ = lint_manifest.lint_game_dir(game)
+                self.assertTrue(any("safe relative path" in e for e in errors), errors)
+
+    def test_invalid_json_reports_lint_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            (game / "launcher.json").write_text("{broken json", encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("failed to load JSON" in e for e in errors), errors)
+
+    def test_choice_without_choices_or_dynamic_source_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["tabs"][0]["sections"][0]["controls"].append(
+                {
+                    "id": "empty_choice",
+                    "type": "choice",
+                    "titleKey": "control.profile_name.title",
+                    "bind": {"driver": "launcher_json", "key": "display.emptyChoice"},
+                }
+            )
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("requires non-empty choices or a dynamicSource" in e for e in errors), errors)
+
+    def test_invalid_default_types_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for ctrl in m["tabs"][0]["sections"][0]["controls"]:
+                if ctrl["id"] == "vsync":
+                    ctrl["default"] = {"bad": True}
+            for ctrl in m["tabs"][1]["sections"][0]["controls"]:
+                if ctrl["id"] == "subtitle_color":
+                    ctrl["default"] = "not-a-color"
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("toggle default must be a boolean" in e for e in errors), errors)
+            self.assertTrue(any("color default must be a #RRGGBB" in e for e in errors), errors)
+
+    def test_missing_v1_migration_path_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["settingsSchema"] = {
+                "version": 3,
+                "storeFile": "settings.json",
+                "migrations": [
+                    {
+                        "fromVersion": 2,
+                        "toVersion": 3,
+                        "operations": [{"op": "setDefault", "key": "a.b", "value": 1}],
+                    }
+                ],
+            }
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("starting at version 1" in e for e in errors), errors)
+
+    def test_hosting_rule_default_not_in_choices_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            h = json.loads((game / "hosting-options.json").read_text(encoding="utf-8"))
+            for rule in h["rules"]:
+                if rule["key"] == "round_seconds":
+                    rule["default"] = 120
+            (game / "hosting-options.json").write_text(json.dumps(h), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("not in choices" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

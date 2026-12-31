@@ -34,12 +34,33 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+RELATIVE_PATH_RE = re.compile(r"^(?!/)(?![A-Za-z]:)(?!.*\\)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+$")
 DEFAULT_STD_PATH = Path(__file__).resolve().parent.parent / "core" / "std_controls.json"
 DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "schemas"
 
 
 def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _load_json_safe(path: Path, label: str, errors: list[str]) -> tuple[bool, Any]:
+    try:
+        return True, _load_json(path)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        errors.append(f"{label}: failed to load JSON ({exc})")
+        return False, None
+
+
+def _safe_relative_path(game_dir: Path, rel: Any, field: str, errors: list[str]) -> Path | None:
+    if not isinstance(rel, str) or not rel or not RELATIVE_PATH_RE.match(rel):
+        errors.append(f"{field}: path {rel!r} must be a safe relative path without traversal")
+        return None
+    candidate = (game_dir / rel).resolve()
+    if not candidate.is_relative_to(game_dir.resolve()):
+        errors.append(f"{field}: path {rel!r} escapes the manifest directory")
+        return None
+    return candidate
 
 
 def _string_text(entry: Any) -> str | None:
@@ -223,7 +244,11 @@ def _check_migrations(settings_schema: dict[str, Any], errors: list[str]) -> Non
         if len(targets) > 1:
             errors.append(f"settingsSchema.migrations: ambiguous multiple migrations starting at version {src}")
 
-    # Verify reachability from every declared migration source to the current schema version
+    # Verify reachability from every declared migration source and from version 1 when version > 1
+    if version > 1 and 1 not in edges:
+        errors.append(
+            f"settingsSchema.migrations: missing upgrade path starting at version 1 (schema version {version})"
+        )
     for src in edges:
         seen: set[int] = set()
         cur = src
@@ -260,6 +285,21 @@ def _check_bounds_and_choices(
             if not isinstance(default, (int, float)) or isinstance(default, bool) or not (lo <= default <= hi):
                 errors.append(f"{loc}: slider default ({default!r}) outside [{lo}, {hi}]")
 
+    if "default" in ctrl:
+        default = ctrl["default"]
+        if ctype == "toggle" and not isinstance(default, bool):
+            errors.append(f"{loc}: toggle default must be a boolean (got {default!r})")
+        elif ctype == "slider" and (not isinstance(default, (int, float)) or isinstance(default, bool)):
+            errors.append(f"{loc}: slider default must be a number (got {default!r})")
+        elif ctype in ("text", "secret", "path_picker") and not isinstance(default, str):
+            errors.append(f"{loc}: {ctype} default must be a string (got {default!r})")
+        elif ctype == "color" and (not isinstance(default, str) or not COLOR_RE.match(default)):
+            errors.append(f"{loc}: color default must be a #RRGGBB hex string (got {default!r})")
+        elif ctype == "ordered_list" and not isinstance(default, list):
+            errors.append(f"{loc}: ordered_list default must be a list (got {default!r})")
+        elif ctype in ("choice", "segmented") and not isinstance(default, (bool, int, float, str)):
+            errors.append(f"{loc}: {ctype} default must be a scalar value (got {default!r})")
+
     choices = ctrl.get("choices")
     if choices is not None:
         if not isinstance(choices, list) or not choices:
@@ -282,10 +322,14 @@ def _check_bounds_and_choices(
                 errors.append(f"{loc}: default ({ctrl['default']!r}) is not in choices {values!r}")
     elif ctype == "segmented":
         errors.append(f"{loc}: segmented control requires 2 to 4 choices")
+    elif ctype == "choice" and not ctrl.get("dynamicSource"):
+        errors.append(f"{loc}: choice control requires non-empty choices or a dynamicSource")
 
 
 def _check_lockfile(lock_path: Path, schemas_dir: Path, errors: list[str]) -> None:
-    lock = _load_json(lock_path)
+    ok, lock = _load_json_safe(lock_path, lock_path.name, errors)
+    if not ok:
+        return
     _run_jsonschema_if_available(lock, schemas_dir / "psylaunch-lock.schema.json", lock_path.name, errors)
     if not isinstance(lock, dict):
         errors.append(f"{lock_path.name}: root must be an object")
@@ -310,7 +354,9 @@ def _check_hosting(
     errors: list[str],
     diffs: list[dict[str, str]],
 ) -> None:
-    hosting = _load_json(hosting_path)
+    ok, hosting = _load_json_safe(hosting_path, hosting_path.name, errors)
+    if not ok:
+        return
     _run_jsonschema_if_available(hosting, schemas_dir / "hosting-options.schema.json", hosting_path.name, errors)
     _check_inline_copy(hosting, hosting_path.name, errors)
     if not isinstance(hosting, dict):
@@ -372,12 +418,16 @@ def _check_hosting(
                     errors.append(f"{rloc}: min ({lo}) exceeds max ({hi})")
                 if isinstance(default, (int, float)) and not (lo <= default <= hi):
                     errors.append(f"{rloc}: default ({default!r}) outside [{lo}, {hi}]")
+        choice_values = []
         for cidx, opt in enumerate(rule.get("choices") or []):
             oloc = f"{rloc}.choices[{cidx}]"
             if isinstance(opt, dict):
+                choice_values.append(opt.get("value"))
                 olabel = _resolve_string(opt.get("labelKey", ""), f"{oloc}.labelKey", strings, std_strings, False, errors)
                 _check_platform_filter(opt, oloc, f"Hosting: {label}: {olabel}", "Hosting Choice", errors, diffs)
                 _check_envs(opt, oloc, errors)
+        if choice_values and "default" in rule and rule["default"] not in choice_values:
+            errors.append(f"{rloc}: default ({rule['default']!r}) is not in choices {choice_values!r}")
 
 
 def render_platform_docs(product_name: str, diffs: list[dict[str, str]]) -> str:
@@ -425,7 +475,9 @@ def lint_game_dir(
     std_strings: dict[str, Any] = std_catalog.get("defaultStrings", {})
     overridable = set(std_catalog.get("overridableFields", []))
 
-    launcher = _load_json(launcher_path)
+    ok, launcher = _load_json_safe(launcher_path, "launcher.json", errors)
+    if not ok:
+        return errors, diffs, game_dir.name
     _run_jsonschema_if_available(launcher, schemas_dir / "launcher.schema.json", "launcher.json", errors)
     _check_inline_copy(launcher, "launcher.json", errors)
 
@@ -433,11 +485,15 @@ def lint_game_dir(
         return errors + ["launcher.json: root must be an object"], diffs, game_dir.name
 
     strings_file = launcher.get("stringsFile") or "strings.json"
-    strings_path = game_dir / strings_file
+    strings_path = _safe_relative_path(game_dir, strings_file, "stringsFile", errors)
+    if strings_path is None:
+        return errors, diffs, game_dir.name
     if not strings_path.is_file():
         return errors + [f"Missing strings file {strings_path}"], diffs, game_dir.name
 
-    strings_doc = _load_json(strings_path)
+    ok, strings_doc = _load_json_safe(strings_path, strings_file, errors)
+    if not ok:
+        return errors, diffs, game_dir.name
     _run_jsonschema_if_available(strings_doc, schemas_dir / "strings.schema.json", strings_file, errors)
     strings: dict[str, Any] = strings_doc.get("strings", {}) if isinstance(strings_doc, dict) else {}
 
@@ -449,6 +505,8 @@ def lint_game_dir(
         for opt_key in ("eyebrowKey", "subtitleKey"):
             if opt_key in product:
                 _resolve_string(product[opt_key], f"product.{opt_key}", strings, std_strings, False, errors)
+        if "icon" in product:
+            _safe_relative_path(game_dir, product["icon"], "product.icon", errors)
 
     capabilities = launcher.get("capabilities") or {}
     if isinstance(capabilities, dict):
@@ -596,6 +654,10 @@ def lint_game_dir(
                     driver = bind.get("driver")
                     if driver == "ini":
                         errors.append(f"{cloc}: secret control cannot bind to plaintext ini driver")
+                    elif driver == "launch_plan":
+                        errors.append(
+                            f"{cloc}: secret control cannot bind to launch_plan CLI args or env vars; use adapter"
+                        )
                     elif driver == "launcher_json" and not bind.get("ephemeral"):
                         errors.append(
                             f"{cloc}: secret control cannot bind to persistent launcher_json; use adapter or ephemeral=true"
@@ -646,11 +708,12 @@ def lint_game_dir(
 
     hosting_file = launcher.get("hostingOptionsFile")
     if hosting_file:
-        hosting_path = game_dir / hosting_file
-        if not hosting_path.is_file():
-            errors.append(f"Missing hostingOptionsFile {hosting_path}")
-        else:
-            _check_hosting(hosting_path, schemas_dir, strings, std_strings, errors, diffs)
+        hosting_path = _safe_relative_path(game_dir, hosting_file, "hostingOptionsFile", errors)
+        if hosting_path is not None:
+            if not hosting_path.is_file():
+                errors.append(f"Missing hostingOptionsFile {hosting_path}")
+            else:
+                _check_hosting(hosting_path, schemas_dir, strings, std_strings, errors, diffs)
 
     lock_path = game_dir / "psylaunch.lock.json"
     if lock_path.is_file():

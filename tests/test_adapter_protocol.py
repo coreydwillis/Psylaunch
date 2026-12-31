@@ -93,6 +93,40 @@ class AdapterProtocolTests(unittest.TestCase):
         self.assertIn("--gamescope", plan["args"])
         self.assertEqual(plan["env"]["SKYLINE_SHOW_FPS"], "1")
 
+    def test_adapter_outputs_match_json_schema(self) -> None:
+        try:
+            from jsonschema import Draft202012Validator  # type: ignore[import-not-found]
+        except ImportError:
+            self.skipTest("jsonschema package not installed in this environment")
+
+        schema = json.loads((ROOT / "schemas" / "game-adapter.schema.json").read_text(encoding="utf-8"))
+        defs = schema["$defs"]
+        root_v = Draft202012Validator(schema)
+
+        def check_def(def_name: str, instance: dict) -> None:
+            Draft202012Validator({"$defs": defs, "$ref": f"#/$defs/{def_name}"}).validate(instance)
+
+        hooks = (
+            ("detect_game", {}, "detectGameResult"),
+            ("verify_edition", {"gameDir": None}, "verifyEditionResult"),
+            ("on_setting_changed", {"payload": {"settingKey": "display.fov", "value": 95}}, "onSettingChangedResult"),
+            ("run_action", {"payload": {"actionId": "verify_files"}}, "runActionResult"),
+            ("build_launch_plan", {"settings": {"show_fps": True}}, "buildLaunchPlanResult"),
+        )
+        for hook, extra, result_def in hooks:
+            req = _base_req(hook, **extra)
+            root_v.validate(req)
+            out = _invoke(hook, req)
+            self.assertEqual(len(out), 1)
+            root_v.validate(out[0])
+            check_def(result_def, out[0]["result"])
+
+        prep_req = _base_req("prepare_install")
+        root_v.validate(prep_req)
+        for ev in _invoke("prepare_install", prep_req):
+            root_v.validate(ev)
+            check_def("prepareInstallEvent", ev)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -136,7 +136,7 @@ Each game ships one cross-platform adapter executable or script invoked as `<gam
 - `prepare_install`: run post-unpack patching, mod deployment or static recompilation, streaming structured progress events on stdout.
 - `on_setting_changed`: handle side effects such as rewriting Lua profiles or installing controller prompt packs.
 - `run_action`: execute button actions defined in `action_row` controls.
-- `build_launch_plan`: return `{ executable, args, cwd, env, preflight_warnings }`.
+- `build_launch_plan`: return `{ executable, args, cwd, env, preflightWarnings }`.
 
 All adapter invocations run without shell interpolation, enforce configurable timeouts, keep secrets out of logs and surface structured user-facing errors.
 

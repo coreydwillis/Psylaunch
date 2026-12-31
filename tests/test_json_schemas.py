@@ -69,6 +69,33 @@ class JsonSchemaTests(unittest.TestCase):
             fixture = json.loads((DEMO_DIR / fixture_name).read_text(encoding="utf-8"))
             Draft202012Validator(schema).validate(fixture)
 
+        adapter_schema = json.loads((SCHEMAS_DIR / "game-adapter.schema.json").read_text(encoding="utf-8"))
+        root_validator = Draft202012Validator(adapter_schema)
+        self.assertFalse(root_validator.is_valid({"unrelated": True}))
+        self.assertFalse(root_validator.is_valid({"protocolVersion": 1, "ok": True, "result": {}}))
+        self.assertFalse(root_validator.is_valid({"protocolVersion": 1, "event": "done", "ok": True}))
+        self.assertFalse(root_validator.is_valid({"protocolVersion": 1, "event": "done", "ok": False}))
+        self.assertTrue(
+            root_validator.is_valid(
+                {"protocolVersion": 1, "event": "done", "ok": True, "result": {"prepared": True}}
+            )
+        )
+        self.assertTrue(
+            root_validator.is_valid(
+                {
+                    "protocolVersion": 1,
+                    "ok": True,
+                    "result": {
+                        "executable": "demo-bin",
+                        "args": [],
+                        "cwd": "/tmp",
+                        "env": {},
+                        "preflightWarnings": [],
+                    },
+                }
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

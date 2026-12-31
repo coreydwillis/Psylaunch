@@ -17,13 +17,11 @@
       "const": 1
     },
     "stringsFile": {
-      "type": "string",
-      "minLength": 1,
+      "$ref": "#/$defs/relativePath",
       "default": "strings.json"
     },
     "hostingOptionsFile": {
-      "type": "string",
-      "minLength": 1
+      "$ref": "#/$defs/relativePath"
     },
     "product": {
       "$ref": "#/$defs/product"
@@ -49,6 +47,12 @@
     }
   },
   "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]+$",
+      "description": "Relative POSIX-style path inside the game manifest directory without traversal segments."
+    },
     "stringKey": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_.]*$"
@@ -226,8 +230,7 @@
           "minLength": 1
         },
         "icon": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/relativePath"
         },
         "uriScheme": {
           "type": "string",
@@ -1038,6 +1041,142 @@
             "required": [
               "platformReason"
             ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "not": {
+              "required": [
+                "use"
+              ]
+            },
+            "properties": {
+              "type": {
+                "const": "choice"
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "choices"
+                ]
+              },
+              {
+                "required": [
+                  "dynamicSource"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type",
+              "default"
+            ],
+            "properties": {
+              "type": {
+                "const": "toggle"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type",
+              "default"
+            ],
+            "properties": {
+              "type": {
+                "const": "slider"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type",
+              "default"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "text",
+                  "secret",
+                  "path_picker"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type",
+              "default"
+            ],
+            "properties": {
+              "type": {
+                "const": "color"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type",
+              "default"
+            ],
+            "properties": {
+              "type": {
+                "const": "ordered_list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "array"
+              }
+            }
           }
         }
       ]

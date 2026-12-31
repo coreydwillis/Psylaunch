@@ -1,0 +1,360 @@
+"""Phase 3 lifecycle unit and golden contract tests for Linux/Python core."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+LINUX_DIR = ROOT / "platforms" / "linux"
+if str(LINUX_DIR) not in sys.path:
+    sys.path.insert(0, str(LINUX_DIR))
+
+from psylaunch_core import (  # noqa: E402
+    GameAdapterRunner,
+    PreparationCoordinator,
+    SearchEnvironment,
+    UpdateTransactionManager,
+    check_for_updates,
+    compare_semver,
+    detect_install_mode,
+    discover_game_installs,
+    extract_gog_installer,
+    generate_problem_report,
+    inspect_gog_installer,
+    is_portal_path,
+    is_single_os_test_tag,
+    is_trusted_github_url,
+    load_manifest,
+    normalize_game_path,
+    parse_sha256_sums,
+    redact_report_text,
+    resolve_chosen_game_dir,
+    safe_extract_tar_archive,
+    select_latest_release,
+    select_platform_asset,
+    validate_archive_entry_path,
+    verify_and_download_asset,
+    verify_game_edition,
+)
+
+SHOWCASE_DIR = ROOT / "examples" / "starlight-odyssey"
+DEMO_DIR = ROOT / "demo-game"
+STD_PATH = ROOT / "core" / "std_controls.json"
+
+
+class Phase3LifecycleTests(unittest.TestCase):
+    def test_portal_path_preserved_without_resolving(self) -> None:
+        portal = "/run/user/1000/doc/abcdef01/Starlight Odyssey"
+        self.assertTrue(is_portal_path(portal))
+        self.assertEqual(str(normalize_game_path(portal)), portal)
+
+    def test_multi_store_discovery_steam_heroic_lutris_wine_bottles(self) -> None:
+        manifest = load_manifest(SHOWCASE_DIR, platform="linux", environment="native", std_catalog_path=STD_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            steam_root = home / ".local" / "share" / "Steam"
+            alt_steam = Path(td) / "AltSteam"
+            steam_game = alt_steam / "steamapps" / "common" / "StarlightOdysseyCustom"
+            steam_game.mkdir(parents=True)
+            (steam_game / "starlight_core.pak").write_bytes(b"ok")
+            (steam_root / "steamapps").mkdir(parents=True)
+            (steam_root / "steamapps" / "libraryfolders.vdf").write_text(
+                f'"libraryfolders" {{ "1" {{ "path" "{alt_steam}" }} }}\n',
+                encoding="utf-8",
+            )
+            (alt_steam / "steamapps" / "appmanifest_999042.acf").write_text(
+                '"AppState" { "installdir" "StarlightOdysseyCustom" }\n',
+                encoding="utf-8",
+            )
+
+            heroic_game = Path(td) / "HeroicStore" / "SO"
+            heroic_game.mkdir(parents=True)
+            (heroic_game / "starlight_core.pak").write_bytes(b"ok")
+            hcfg = home / ".config" / "heroic" / "gog_store" / "installed.json"
+            hcfg.parent.mkdir(parents=True)
+            hcfg.write_text(
+                json.dumps({"installed": [{"appName": "1999042001", "install_path": str(heroic_game)}]}),
+                encoding="utf-8",
+            )
+
+            lutris_game = Path(td) / "LutrisStore" / "SO"
+            lutris_game.mkdir(parents=True)
+            (lutris_game / "starlight_core.pak").write_bytes(b"ok")
+            lcfg = home / ".local" / "share" / "lutris" / "games" / "starlight.yml"
+            lcfg.parent.mkdir(parents=True)
+            lcfg.write_text(f"game:\n  exe: {lutris_game / 'game.exe'}\n", encoding="utf-8")
+
+            bottle_game = home / ".local" / "share" / "bottles" / "bottles" / "Gaming" / "drive_c" / "GOG Games" / "Starlight Odyssey"
+            bottle_game.mkdir(parents=True)
+            (bottle_game / "starlight_core.pak").write_bytes(b"ok")
+
+            env = SearchEnvironment(home_dir=home, platform="linux", steam_roots=[steam_root])
+            found = discover_game_installs(manifest, env)
+            sources = {c.source for c in found}
+            self.assertIn("steam", sources)
+            self.assertIn("heroic", sources)
+            self.assertIn("lutris", sources)
+            self.assertIn("bottles", sources)
+
+            self.assertEqual(resolve_chosen_game_dir(alt_steam, manifest), steam_game.resolve())
+
+    def test_edition_sha256_classification_and_adapter_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game_dir = Path(td) / "game"
+            game_dir.mkdir()
+            pak = game_dir / "starlight_core.pak"
+            supported_bytes = b"supported-edition"
+            compat_bytes = b"compatible-edition"
+            bad_bytes = b"encrypted-edition"
+            h_sup = hashlib.sha256(supported_bytes).hexdigest()
+            h_com = hashlib.sha256(compat_bytes).hexdigest()
+            h_bad = hashlib.sha256(bad_bytes).hexdigest()
+
+            custom_manifest_dir = Path(td) / "manifest"
+            custom_manifest_dir.mkdir()
+            launcher = json.loads((SHOWCASE_DIR / "launcher.json").read_text(encoding="utf-8"))
+            launcher["capabilities"]["installer"]["editions"] = [
+                {"id": "retail_gold_104", "labelKey": "edition.retail_gold_104", "status": "supported", "sha256": {"starlight_core.pak": h_sup}},
+                {"id": "classic_102", "labelKey": "edition.classic_102", "status": "compatible", "sha256": {"starlight_core.pak": h_com}},
+                {"id": "encrypted_archive", "labelKey": "edition.encrypted_archive", "status": "unsupported", "sha256": {"starlight_core.pak": h_bad}},
+            ]
+            (custom_manifest_dir / "launcher.json").write_text(json.dumps(launcher), encoding="utf-8")
+            for f in ("strings.json", "hosting-options.json", "psylaunch.lock.json"):
+                (custom_manifest_dir / f).write_text((SHOWCASE_DIR / f).read_text(encoding="utf-8"), encoding="utf-8")
+            manifest = load_manifest(custom_manifest_dir, platform="linux", std_catalog_path=STD_PATH)
+
+            pak.write_bytes(supported_bytes)
+            r = verify_game_edition(game_dir, manifest)
+            self.assertEqual((r.ready, r.status, r.edition_id), (True, "supported", "retail_gold_104"))
+
+            pak.write_bytes(compat_bytes)
+            r = verify_game_edition(game_dir, manifest)
+            self.assertEqual((r.ready, r.status, r.edition_id), (True, "compatible", "classic_102"))
+
+            pak.write_bytes(bad_bytes)
+            r = verify_game_edition(game_dir, manifest)
+            self.assertEqual((r.ready, r.status, r.edition_id), (False, "unsupported", "encrypted_archive"))
+
+            pak.write_bytes(b"unknown-build")
+            r = verify_game_edition(game_dir, manifest)
+            self.assertEqual((r.ready, r.status), (True, "unknown"))
+
+            runner = GameAdapterRunner(["python3", "adapter.py"], SHOWCASE_DIR, platform="linux")
+            r_adapter = verify_game_edition(game_dir, manifest, adapter_runner=runner, data_dir=Path(td), invoke_adapter=True)
+            self.assertEqual((r_adapter.ready, r_adapter.status), (True, "supported"))
+
+    def test_gog_installer_parts_traversal_and_extract(self) -> None:
+        manifest = load_manifest(SHOWCASE_DIR, platform="linux", std_catalog_path=STD_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            dl = Path(td) / "dl"
+            dl.mkdir()
+            exe = dl / "setup_starlight_odyssey_1.0.exe"
+            exe.write_bytes(b"stub")
+            (dl / "setup_starlight_odyssey_1.0-1.bin").write_bytes(b"part1")
+
+            info = inspect_gog_installer(dl, manifest)
+            self.assertTrue(info.found)
+            self.assertFalse(info.complete)
+            self.assertEqual(info.missing_parts, ("setup_starlight_odyssey_1.0-2.bin",))
+
+            with self.assertRaises(ValueError):
+                validate_archive_entry_path(Path(td) / "out", "../evil.dll")
+            with self.assertRaises(ValueError):
+                validate_archive_entry_path(Path(td) / "out", "/etc/passwd")
+
+            (dl / "setup_starlight_odyssey_1.0-2.bin").write_bytes(b"part2")
+            dest = Path(td) / "Games" / "starlight_odyssey"
+
+            def _fake_run_bad(cmd):
+                if "--list" in cmd:
+                    return 0, '- "../escape.pak"\n', ""
+                return 0, "", ""
+
+            with self.assertRaises(ValueError):
+                extract_gog_installer(exe, manifest, dest_dir=dest, which_fn=lambda n: "/usr/bin/innoextract" if n == "innoextract" else None, run_cmd=_fake_run_bad)
+
+            def _fake_run_ok(cmd):
+                if "--list" in cmd:
+                    return 0, '- "app/starlight_core.pak"\n', ""
+                out_idx = cmd.index("--output-dir") + 1
+                app_dir = Path(cmd[out_idx]) / "app"
+                app_dir.mkdir(parents=True, exist_ok=True)
+                (app_dir / "starlight_core.pak").write_bytes(b"game-data")
+                return 0, "", ""
+
+            final_dir = extract_gog_installer(exe, manifest, dest_dir=dest, which_fn=lambda n: "/usr/bin/innoextract" if n == "innoextract" else None, run_cmd=_fake_run_ok)
+            self.assertTrue((final_dir / "starlight_core.pak").is_file())
+
+    def test_preparation_success_cancel_cleanup_and_log_export(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            (game_dir / "starlight_core.pak").write_bytes(b"ok")
+
+            runner = GameAdapterRunner(["python3", "adapter.py"], SHOWCASE_DIR, platform="linux")
+            coord = PreparationCoordinator(data_dir, game_dir)
+            events: list[tuple[float, str, str]] = []
+            res = coord.run(runner, on_progress=lambda f, m, s: events.append((f, m, s)))
+            self.assertTrue(res.ok)
+            self.assertGreaterEqual(len(events), 3)
+
+            # Cancel mid-stream and confirm partial staging output is cleaned up
+            (data_dir / "partial.new").write_bytes(b"partial")
+            coord_cancel = PreparationCoordinator(data_dir, game_dir)
+            timer = threading.Timer(0.15, coord_cancel.cancel)
+            timer.start()
+            res_cancel = coord_cancel.run(runner, payload={"stepDelaySec": 0.4})
+            timer.join(timeout=2.0)
+            self.assertFalse(res_cancel.ok)
+            self.assertTrue(res_cancel.canceled)
+            self.assertFalse((data_dir / "prepare-staging").exists())
+            self.assertFalse((data_dir / "partial.new").exists())
+
+            log_file = Path(td) / "exported.log"
+            coord_cancel.export_failure_log(log_file, extra_secrets=["super_secret_xyz"])
+            self.assertTrue(log_file.is_file())
+            self.assertNotIn(str(data_dir), log_file.read_text(encoding="utf-8"))
+
+    def test_problem_report_golden_redaction(self) -> None:
+        fixture = json.loads((ROOT / "tests" / "golden" / "problem_report.json").read_text(encoding="utf-8"))
+        for case in fixture["redactionCases"]:
+            out = redact_report_text(
+                case["input"],
+                home=case["home"],
+                game_dir=case["gameDir"],
+                data_dir=case["dataDir"],
+                extra_secrets=case["extraSecrets"],
+                custom_patterns=case["customPatterns"],
+            )
+            for req in case["mustContain"]:
+                self.assertIn(req, out, f"{case['id']}: missing {req} in:\n{out}")
+            for bad in case["mustNotContain"]:
+                self.assertNotIn(bad, out, f"{case['id']}: leaked {bad} in:\n{out}")
+
+        manifest = load_manifest(SHOWCASE_DIR, platform="linux", std_catalog_path=STD_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            data_dir.mkdir()
+            (data_dir / "starlight.log").write_text("Connecting to 10.20.30.40:27779 password=hiddenpw STARLIGHT_TOKEN=tok999\n", encoding="utf-8")
+            report = generate_problem_report(
+                manifest,
+                data_dir=data_dir,
+                game_dir=Path(td) / "game",
+                edition_status="supported",
+                settings={"subtitles": True, "access_token": "never_show_me"},
+                extra_secrets=["never_show_me"],
+            )
+            self.assertNotIn("10.20.30.40", report)
+            self.assertNotIn("hiddenpw", report)
+            self.assertNotIn("tok999", report)
+            self.assertNotIn("never_show_me", report)
+
+    def test_updater_golden_contracts_redirect_block_sha256_and_rollback(self) -> None:
+        fixture = json.loads((ROOT / "tests" / "golden" / "updater.json").read_text(encoding="utf-8"))
+        for c in fixture["semverComparisons"]:
+            self.assertEqual(compare_semver(c["a"], c["b"]), c["expected"], c)
+        for c in fixture["singleOsTestTags"]:
+            self.assertEqual(is_single_os_test_tag(c["tag"]), c["isSingleOs"], c)
+        for c in fixture["trustedUrls"]:
+            self.assertEqual(is_trusted_github_url(c["url"]), c["trusted"], c)
+
+        sums = parse_sha256_sums(fixture["sha256Sums"])
+        self.assertEqual(sums["starlight_odyssey_linux.tar.xz"], "a" * 64)
+
+        sel = fixture["releaseSelection"]
+        stable = select_latest_release(sel["releases"], sel["currentTag"], asset_prefix=sel["assetPrefix"], include_prereleases=False)
+        self.assertIsNotNone(stable)
+        self.assertEqual(stable.tag, sel["expectedStableTag"])
+        pre = select_latest_release(sel["releases"], sel["currentTag"], asset_prefix=sel["assetPrefix"], include_prereleases=True)
+        self.assertIsNotNone(pre)
+        self.assertEqual(pre.tag, sel["expectedPrereleaseTag"])
+
+        # Untrusted redirect blocked before trusting body
+        with self.assertRaises(ValueError):
+            check_for_updates(
+                "coreydwillis/Psylaunch",
+                "v1.2.0",
+                fetcher=lambda _u, _h: (b"[]", "https://evil.example.com/releases"),
+            )
+
+        # SHA-256 mismatch rejected and .part cleaned
+        asset = select_platform_asset(stable, "linux", asset_prefix=sel["assetPrefix"])
+        self.assertIsNotNone(asset)
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "dl.tar.xz"
+            with self.assertRaises(ValueError):
+                verify_and_download_asset(
+                    stable,
+                    asset,
+                    dest,
+                    expected_sha256="f" * 64,
+                    fetcher=lambda url, _h: (b"corrupted", url),
+                )
+            self.assertFalse(dest.exists())
+            self.assertFalse(dest.with_name(dest.name + ".part").exists())
+
+        # Flatpak / /usr fallback vs ~/.local swap
+        self.assertFalse(detect_install_mode(Path("/home/u/.local/share/app"), platform_name="linux", flatpak_marker_exists=True).can_self_install)
+        self.assertFalse(detect_install_mode(Path("/usr/lib/app"), platform_name="linux", flatpak_marker_exists=False).can_self_install)
+        self.assertTrue(detect_install_mode(Path("/home/u/.local/share/app"), platform_name="linux", flatpak_marker_exists=False, home_dir=Path("/home/u")).can_self_install)
+        self.assertFalse(detect_install_mode(Path("/Volumes/App/Starlight.app"), platform_name="macos").can_self_install)
+
+        # Unsafe tar traversal rejected
+        with tempfile.TemporaryDirectory() as td:
+            bad_tar = Path(td) / "bad.tar.gz"
+            with tarfile.open(bad_tar, "w:gz") as tf:
+                info = tarfile.TarInfo(name="../escape.txt")
+                info.size = 2
+                tf.addfile(info, io.BytesIO(b"hi"))
+            with self.assertRaises(ValueError):
+                safe_extract_tar_archive(bad_tar, Path(td) / "extract")
+
+        # Startup crash rollback simulation
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            install_dir = Path(td) / "app"
+            backup_dir = Path(td) / "app.bak"
+            install_dir.mkdir()
+            backup_dir.mkdir()
+            (install_dir / "version.txt").write_text("bad-v2", encoding="utf-8")
+            (backup_dir / "version.txt").write_text("good-v1", encoding="utf-8")
+            mgr = UpdateTransactionManager(data_dir)
+            mgr.record_pending_boot_verify(version="v2.0.0", install_path=install_dir, backup_path=backup_dir, max_boot_attempts=2)
+            self.assertEqual(mgr.on_startup_check(), "verifying")
+            self.assertEqual(mgr.on_startup_check(), "rolled_back")
+            self.assertEqual((install_dir / "version.txt").read_text(encoding="utf-8"), "good-v1")
+
+        # End-to-end .tar.xz swap + mark_startup_healthy
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            install_dir = Path(td) / "app"
+            install_dir.mkdir()
+            (install_dir / "version.txt").write_text("v1.0.0", encoding="utf-8")
+            archive = Path(td) / "update.tar.xz"
+            with tarfile.open(archive, "w:xz") as tf:
+                payload = b"v2.0.0"
+                info = tarfile.TarInfo(name="starlight-launcher/version.txt")
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            mgr = UpdateTransactionManager(data_dir)
+            mgr.apply_tar_swap(archive, install_dir, "v2.0.0")
+            self.assertEqual((install_dir / "version.txt").read_text(encoding="utf-8"), "v2.0.0")
+            bak_dir = install_dir.parent / f".{install_dir.name}.bak"
+            self.assertTrue(bak_dir.is_dir())
+            self.assertEqual(mgr.on_startup_check(), "verifying")
+            mgr.mark_startup_healthy()
+            self.assertFalse(bak_dir.exists())
+            self.assertEqual(mgr.on_startup_check(), "none")
+
+
+if __name__ == "__main__":
+    unittest.main()

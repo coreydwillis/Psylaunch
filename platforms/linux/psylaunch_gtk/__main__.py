@@ -173,13 +173,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir, adapter_runner=runner)
 
+        if not is_demo:
+            from psylaunch_core import UpdateTransactionManager
+
+            tx_mgr = UpdateTransactionManager(data_dir)
+            tx_status = tx_mgr.on_startup_check()
+            if tx_status == "rolled_back":
+                sys.stderr.write("Psylaunch rolled back a previous update after repeated startup failures.\n")
+
         if args.play:
-            return run_headless_play(
+            rc = run_headless_play(
                 session,
                 runner,
                 dry_run=bool(args.dry_run),
                 launch_plan_out=args.launch_plan_out,
             )
+            if not is_demo and rc == 0:
+                tx_mgr.mark_startup_healthy()
+            return rc
 
         # Defer GTK import so headless --play works without X11/Wayland or PyGObject
         from .window import run_gtk_app
@@ -190,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             theme=theme,
             dump_ui_tree=args.dump_ui_tree,
             snapshot_dir=args.snapshot,
+            is_demo=is_demo,
         )
     finally:
         for td in temp_holder:

@@ -1,6 +1,7 @@
 import AppKit
 import PsylaunchCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 private func sfSymbol(for key: String) -> String {
     switch key {
@@ -28,6 +29,82 @@ struct MainLauncherView: View {
                 .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 820, minHeight: 560)
+        .sheet(isPresented: $vm.showingWhatsNew) {
+            whatsNewSheet
+        }
+        .sheet(isPresented: $vm.showingPrep) {
+            prepSheet
+        }
+    }
+
+    private var whatsNewSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(vm.ui("ui.update.whats_new", fallback: "What's New")) (\(vm.availableUpdate?.tag ?? ""))")
+                .font(.headline)
+            if let title = vm.availableUpdate?.title, !title.isEmpty {
+                Text(title).font(.title3.weight(.semibold))
+            }
+            ScrollView {
+                Text(vm.availableUpdate?.notes ?? "")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(minHeight: 180, maxHeight: 280)
+            HStack {
+                Spacer()
+                let canSelfInstall = SelfUpdater.detectInstallMode(installURL: Bundle.main.bundleURL).canSelfInstall
+                Button(
+                    canSelfInstall
+                        ? vm.ui("ui.update.install_restart", fallback: "Install & Restart")
+                        : vm.ui("ui.update.open_release", fallback: "Open Release Page")
+                ) {
+                    vm.openUpdateAction()
+                }
+                .buttonStyle(.bordered)
+                Button(vm.ui("ui.prep.close", fallback: "Close")) {
+                    vm.showingWhatsNew = false
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+    }
+
+    private var prepSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(vm.ui("ui.prep.title", fallback: "First-Run Preparation"))
+                .font(.headline)
+            Text(vm.prepStep)
+                .font(.subheadline.weight(.semibold))
+            ProgressView(value: vm.prepProgress)
+                .progressViewStyle(.linear)
+            if !vm.prepMessage.isEmpty {
+                Text(vm.prepMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                if vm.prepFailed {
+                    Button(vm.ui("ui.prep.export_log", fallback: "Export Failure Log")) {
+                        vm.exportPrepFailureLog()
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Button(vm.ui("ui.prep.hide", fallback: "Hide")) {
+                    vm.showingPrep = false
+                }
+                .buttonStyle(.bordered)
+                Button(vm.prepFinished ? vm.ui("ui.prep.close", fallback: "Close") : vm.ui("ui.prep.cancel", fallback: "Cancel")) {
+                    vm.cancelOrClosePrep()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
     }
 
     private var sidebar: some View {
@@ -164,12 +241,25 @@ struct MainLauncherView: View {
             VStack(spacing: 16) {
                 heroBanner
                 if vm.updateVisible && !vm.updateMessage.isEmpty {
-                    HStack {
+                    HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
                             .foregroundStyle(Color.accentColor)
                         Text(vm.updateMessage)
                             .font(.subheadline)
                         Spacer()
+                        Button(vm.ui("ui.update.whats_new", fallback: "What's New")) {
+                            vm.showingWhatsNew = true
+                        }
+                        .buttonStyle(.bordered)
+                        let canSelfInstall = SelfUpdater.detectInstallMode(installURL: Bundle.main.bundleURL).canSelfInstall
+                        Button(
+                            canSelfInstall
+                                ? vm.ui("ui.update.install_restart", fallback: "Install & Restart")
+                                : vm.ui("ui.update.open_release", fallback: "Open Release Page")
+                        ) {
+                            vm.openUpdateAction()
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                     .padding(12)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -242,6 +332,17 @@ struct MainLauncherView: View {
             .frame(maxWidth: 660)
             .padding(20)
             .frame(maxWidth: .infinity)
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            guard let provider = providers.first else { return false }
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let data = item as? Data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                Task { @MainActor in
+                    vm.selectGameFolder(url)
+                }
+            }
+            return true
         }
     }
 

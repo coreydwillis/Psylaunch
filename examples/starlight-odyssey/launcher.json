@@ -1,0 +1,504 @@
+{
+  "schemaVersion": 1,
+  "stringsFile": "strings.json",
+  "hostingOptionsFile": "hosting-options.json",
+  "product": {
+    "id": "starlight_odyssey",
+    "nameKey": "product.name",
+    "eyebrowKey": "product.eyebrow",
+    "subtitleKey": "product.subtitle",
+    "appId": "io.github.coreydwillis.StarlightOdyssey",
+    "version": "1.2.0",
+    "repository": "coreydwillis/Psylaunch",
+    "license": "MIT",
+    "icon": "assets/icon.svg",
+    "uriScheme": "starlightodyssey",
+    "links": {
+      "guide": "https://github.com/coreydwillis/Psylaunch/blob/main/examples/starlight-odyssey/README.md",
+      "issues": "https://github.com/coreydwillis/Psylaunch/issues"
+    }
+  },
+  "capabilities": {
+    "multiplayer": {
+      "enabled": true,
+      "uiMode": "in_game_lobby",
+      "psynetGameId": "starlight_demo",
+      "defaultServer": "127.0.0.1:27779",
+      "serverEnvVar": "STARLIGHT_PSYNET_SERVER"
+    },
+    "mods": {
+      "enabled": true,
+      "supportsLoadOrder": true
+    },
+    "updater": {
+      "enabled": true,
+      "assetPrefix": "starlight_odyssey_",
+      "supportsPrerelease": true
+    },
+    "installer": {
+      "enabled": true,
+      "steamAppId": "999042",
+      "gogGameIds": ["1999042001"],
+      "gogInstallerPrefix": "setup_starlight_odyssey",
+      "gogBinParts": 2,
+      "installDirNames": ["Starlight Odyssey", "StarlightOdyssey"],
+      "fileMarkers": ["starlight_core.pak"],
+      "locators": [
+        {
+          "source": "native",
+          "platforms": ["windows"],
+          "paths": ["$LOCALAPPDATA/StarlightOdyssey/Game", "$PROGRAMFILES_X86/Starlight Odyssey"]
+        },
+        {
+          "source": "gog",
+          "platforms": ["windows"],
+          "paths": ["$DRIVE_C/GOG Games/Starlight Odyssey"]
+        },
+        {
+          "source": "heroic",
+          "platforms": ["linux", "macos"],
+          "paths": ["$GAMES/Heroic/Starlight Odyssey"]
+        },
+        {
+          "source": "native",
+          "platforms": ["macos"],
+          "paths": ["~/Games/Starlight Odyssey", "/Applications/Starlight Odyssey.app"]
+        }
+      ],
+      "editions": [
+        {
+          "id": "retail_gold_104",
+          "labelKey": "edition.retail_gold_104",
+          "status": "supported",
+          "sha256": {
+            "starlight_core.pak": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        {
+          "id": "classic_102",
+          "labelKey": "edition.classic_102",
+          "status": "compatible",
+          "sha256": {
+            "starlight_core.pak": "2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        },
+        {
+          "id": "encrypted_archive",
+          "labelKey": "edition.encrypted_archive",
+          "status": "unsupported",
+          "sha256": {
+            "starlight_core.pak": "3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        },
+        {
+          "id": "clean_room_sample",
+          "labelKey": "edition.clean_room_sample",
+          "status": "supported"
+        }
+      ]
+    },
+    "recomp": {
+      "enabled": true,
+      "supportsCancel": true,
+      "supportsHide": true
+    },
+    "problemReport": {
+      "enabled": true,
+      "logFiles": ["starlight.log"],
+      "maxLogLines": 400,
+      "redactPatterns": ["STARLIGHT_TOKEN=[^\\s]+"]
+    }
+  },
+  "settingsSchema": {
+    "version": 2,
+    "storeFile": "settings.json",
+    "migrations": [
+      {
+        "fromVersion": 1,
+        "toVersion": 2,
+        "operations": [
+          { "op": "renameKey", "from": "display.fpsCap", "to": "display.frameRateCap" },
+          { "op": "setDefault", "key": "display.widescreenHud", "value": true }
+        ]
+      }
+    ]
+  },
+  "adapter": {
+    "command": ["python3", "adapter.py"],
+    "protocolVersion": 1,
+    "timeoutMs": 15000
+  },
+  "home": {
+    "launchButton": {
+      "titleKey": "home.launch.title",
+      "subtitleKey": "home.launch.subtitle"
+    },
+    "rows": [
+      {
+        "id": "join_expedition",
+        "titleKey": "home.join.title",
+        "subtitleKey": "home.join.subtitle",
+        "badgeKey": "home.join.badge",
+        "icon": "globe",
+        "dynamicBadge": "psynet_online_players",
+        "action": { "kind": "launch_mode", "target": "multiplayer_join" },
+        "visibleWhen": { "capability": "multiplayer", "equals": true }
+      },
+      {
+        "id": "host_expedition",
+        "titleKey": "home.host.title",
+        "subtitleKey": "home.host.subtitle",
+        "icon": "people",
+        "action": { "kind": "open_tab", "target": "hosting" },
+        "visibleWhen": { "capability": "multiplayer", "equals": true }
+      },
+      {
+        "id": "open_mods",
+        "titleKey": "home.mods.title",
+        "subtitleKey": "home.mods.subtitle",
+        "icon": "controller",
+        "action": { "kind": "open_tab", "target": "mods" },
+        "visibleWhen": { "capability": "mods", "equals": true }
+      },
+      {
+        "id": "open_display",
+        "titleKey": "home.display.title",
+        "subtitleKey": "home.display.subtitle",
+        "icon": "display",
+        "action": { "kind": "open_tab", "target": "display" }
+      }
+    ]
+  },
+  "tabs": [
+    {
+      "id": "display",
+      "titleKey": "tab.display",
+      "icon": "display",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "screen",
+          "titleKey": "section.screen",
+          "controls": [
+            {
+              "id": "resolution",
+              "use": "std.display.resolution",
+              "bind": { "driver": "launcher_json", "key": "display.resolution" }
+            },
+            {
+              "id": "window_mode",
+              "use": "std.display.window_mode",
+              "bind": { "driver": "ini", "file": "starlight.ini", "section": "Display", "key": "WindowMode", "format": "string" }
+            },
+            {
+              "id": "vsync",
+              "use": "std.display.vsync",
+              "bind": { "driver": "ini", "file": "starlight.ini", "section": "Display", "key": "VSync", "format": "bool_01" }
+            },
+            {
+              "id": "frame_rate_cap",
+              "use": "std.display.frame_rate_cap",
+              "min": 30,
+              "max": 240,
+              "default": 60,
+              "bind": { "driver": "launcher_json", "key": "display.frameRateCap" }
+            },
+            {
+              "id": "fov",
+              "use": "std.display.fov",
+              "default": 95,
+              "bind": { "driver": "ini", "file": "starlight.ini", "section": "Camera", "key": "FovPercent", "format": "int" }
+            },
+            {
+              "id": "show_fps",
+              "use": "std.display.show_fps",
+              "bind": { "driver": "launch_plan", "envVar": "STARLIGHT_SHOW_FPS" }
+            },
+            {
+              "id": "gamescope_compositor",
+              "type": "toggle",
+              "titleKey": "control.gamescope.title",
+              "subtitleKey": "control.gamescope.subtitle",
+              "default": false,
+              "platforms": ["linux"],
+              "environments": ["native", "flatpak", "steam_deck"],
+              "platformReason": "Uses the Linux Gamescope micro-compositor for nested scaling.",
+              "bind": { "driver": "launcher_json", "key": "display.gamescope" }
+            }
+          ]
+        },
+        {
+          "id": "graphics",
+          "titleKey": "section.graphics",
+          "controls": [
+            {
+              "id": "anti_aliasing",
+              "use": "std.graphics.anti_aliasing",
+              "choices": [
+                { "value": 0, "labelKey": "opt.aa.off" },
+                {
+                  "value": 4,
+                  "labelKey": "opt.aa.msaa_4x",
+                  "platforms": ["windows", "linux"],
+                  "platformReason": "Uses hardware MSAA on Direct3D and Vulkan backends."
+                },
+                {
+                  "value": 8,
+                  "labelKey": "opt.aa.metalfx",
+                  "platforms": ["macos"],
+                  "platformReason": "Uses Apple Silicon MetalFX upscaling on macOS."
+                }
+              ],
+              "default": 0,
+              "bind": { "driver": "launcher_json", "key": "graphics.aa" }
+            },
+            {
+              "id": "anisotropic_filtering",
+              "use": "std.graphics.anisotropic_filtering",
+              "bind": { "driver": "launcher_json", "key": "graphics.af" }
+            },
+            {
+              "id": "widescreen_hud",
+              "type": "toggle",
+              "titleKey": "control.widescreen_hud.title",
+              "subtitleKey": "control.widescreen_hud.subtitle",
+              "default": true,
+              "bind": { "driver": "launcher_json", "key": "display.widescreenHud" }
+            },
+            {
+              "id": "draw_distance",
+              "type": "segmented",
+              "titleKey": "control.draw_distance.title",
+              "default": "high",
+              "choices": [
+                { "value": "original", "labelKey": "opt.draw.original" },
+                { "value": "high", "labelKey": "opt.draw.high" },
+                { "value": "ultra", "labelKey": "opt.draw.ultra" }
+              ],
+              "bind": { "driver": "launcher_json", "key": "graphics.drawDistance" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "audio",
+      "titleKey": "tab.audio",
+      "icon": "settings",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "sound",
+          "titleKey": "section.sound",
+          "controls": [
+            {
+              "id": "master_volume",
+              "use": "std.audio.master_volume",
+              "bind": { "driver": "launcher_json", "key": "audio.masterVolume" }
+            },
+            {
+              "id": "music_volume",
+              "use": "std.audio.music_volume",
+              "default": 85,
+              "bind": { "driver": "launcher_json", "key": "audio.musicVolume" }
+            },
+            {
+              "id": "sfx_volume",
+              "use": "std.audio.sfx_volume",
+              "bind": { "driver": "launcher_json", "key": "audio.sfxVolume" }
+            },
+            {
+              "id": "speaker_mode",
+              "use": "std.audio.speaker_mode",
+              "bind": { "driver": "launcher_json", "key": "audio.speakerMode" }
+            }
+          ]
+        },
+        {
+          "id": "accessibility",
+          "titleKey": "section.accessibility",
+          "controls": [
+            {
+              "id": "subtitles",
+              "use": "std.accessibility.subtitles",
+              "bind": { "driver": "launcher_json", "key": "accessibility.subtitles" }
+            },
+            {
+              "id": "subtitle_size",
+              "use": "std.accessibility.subtitle_size",
+              "enabledWhen": { "setting": "subtitles", "equals": true },
+              "bind": { "driver": "launcher_json", "key": "accessibility.subtitleSize" }
+            },
+            {
+              "id": "subtitle_color",
+              "use": "std.accessibility.subtitle_color",
+              "default": "#FFE58F",
+              "enabledWhen": { "setting": "subtitles", "equals": true },
+              "bind": { "driver": "launcher_json", "key": "accessibility.subtitleColor" }
+            },
+            {
+              "id": "camera_shake",
+              "use": "std.accessibility.camera_shake",
+              "bind": { "driver": "launcher_json", "key": "accessibility.cameraShake" }
+            },
+            {
+              "id": "flashes",
+              "use": "std.accessibility.flashes",
+              "bind": { "driver": "launcher_json", "key": "accessibility.flashes" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "controls",
+      "titleKey": "tab.controls",
+      "icon": "controller",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "input",
+          "titleKey": "section.input",
+          "controls": [
+            {
+              "id": "mouse_sensitivity",
+              "use": "std.controls.mouse_sensitivity",
+              "bind": { "driver": "launcher_json", "key": "controls.mouseSensitivity" }
+            },
+            {
+              "id": "invert_y",
+              "use": "std.controls.invert_y",
+              "bind": { "driver": "launcher_json", "key": "controls.invertY" }
+            },
+            {
+              "id": "controller_enabled",
+              "use": "std.controls.controller_enabled",
+              "bind": { "driver": "launcher_json", "key": "controls.controllerEnabled" }
+            },
+            {
+              "id": "prompt_icons",
+              "use": "std.controls.prompt_icons",
+              "choices": [
+                { "value": "auto", "labelKey": "std.controls.prompt_icons.auto" },
+                { "value": "xbox", "labelKey": "opt.prompts.xbox" },
+                { "value": "playstation", "labelKey": "opt.prompts.playstation" },
+                { "value": "steam_deck", "labelKey": "opt.prompts.steam_deck" }
+              ],
+              "bind": { "driver": "launcher_json", "key": "controls.promptIcons" }
+            },
+            {
+              "id": "modern_camera",
+              "type": "toggle",
+              "titleKey": "control.modern_camera.title",
+              "subtitleKey": "control.modern_camera.subtitle",
+              "default": true,
+              "bind": { "driver": "launcher_json", "key": "controls.modernCamera" }
+            },
+            {
+              "id": "rebind_table",
+              "use": "std.controls.rebind_table",
+              "default": { "jump": "Space", "scan": "F", "interact": "E", "sprint": "Shift", "map": "M" },
+              "bind": { "driver": "adapter", "settingKey": "controls.bindings", "storage": "adapter_managed" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mods",
+      "titleKey": "tab.mods",
+      "icon": "controller",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "fixes_and_prep",
+          "titleKey": "section.fixes_and_prep",
+          "controls": [
+            {
+              "id": "fix_physics_tick",
+              "type": "toggle",
+              "titleKey": "control.fix_physics.title",
+              "subtitleKey": "control.fix_physics.subtitle",
+              "default": true,
+              "bind": { "driver": "launcher_json", "key": "fixes.physicsTick" }
+            },
+            {
+              "id": "restore_cut_observatory",
+              "type": "toggle",
+              "titleKey": "control.cut_observatory.title",
+              "subtitleKey": "control.cut_observatory.subtitle",
+              "default": false,
+              "bind": { "driver": "launcher_json", "key": "mods.restoreCutObservatory" }
+            },
+            {
+              "id": "prepare_recomp",
+              "type": "action_row",
+              "titleKey": "control.prepare_recomp.title",
+              "subtitleKey": "control.prepare_recomp.subtitle",
+              "buttonLabelKey": "control.prepare_recomp.button",
+              "actionId": "prepare_recomp"
+            }
+          ]
+        },
+        {
+          "id": "load_order",
+          "titleKey": "section.load_order",
+          "controls": [
+            {
+              "id": "mod_packs",
+              "type": "ordered_list",
+              "titleKey": "control.mod_packs.title",
+              "subtitleKey": "control.mod_packs.subtitle",
+              "default": [
+                { "id": "hd_star_charts.pak", "enabled": true },
+                { "id": "remastered_soundtrack.pak", "enabled": true },
+                { "id": "anniversary_commentary.pak", "enabled": false }
+              ],
+              "bind": { "driver": "launcher_json", "key": "mods.packs" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hosting",
+      "titleKey": "tab.hosting",
+      "icon": "people",
+      "kind": "hosting",
+      "restoreDefaults": true,
+      "visibleWhen": { "capability": "multiplayer", "equals": true }
+    },
+    {
+      "id": "launcher",
+      "titleKey": "tab.launcher",
+      "icon": "settings",
+      "kind": "settings",
+      "restoreDefaults": false,
+      "sections": [
+        {
+          "id": "preferences",
+          "titleKey": "section.preferences",
+          "controls": [
+            { "id": "appearance", "use": "std.launcher.appearance" },
+            { "id": "update_channel", "use": "std.launcher.update_channel" },
+            { "id": "game_folder", "use": "std.game.install_location" },
+            { "id": "saves_folder", "use": "std.game.saves_folder" },
+            { "id": "problem_report", "use": "std.launcher.problem_report" },
+            {
+              "id": "check_updates",
+              "type": "action_row",
+              "titleKey": "control.check_updates.title",
+              "subtitleKey": "control.check_updates.subtitle",
+              "buttonLabelKey": "control.check_updates.button",
+              "builtinAction": "check_for_updates"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

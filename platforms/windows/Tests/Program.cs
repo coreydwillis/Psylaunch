@@ -577,6 +577,191 @@ namespace PsylaunchTests
             Console.WriteLine("PASS ui_tree_and_hosting");
         }
 
+        static void TestPhase3Lifecycle(string root, string stdPath)
+        {
+            string showcaseDir = Path.Combine(root, "examples", "starlight-odyssey");
+            var manifest = ManifestLoader.Load(showcaseDir, "windows", "native", stdPath);
+
+            WithTempDir(td =>
+            {
+                // Multi-store discovery (Steam VDF/ACF + injected GOG registry path)
+                string home = Path.Combine(td, "home");
+                string steamRoot = Path.Combine(td, "Steam");
+                string altSteam = Path.Combine(td, "AltSteam");
+                string steamGame = Path.Combine(altSteam, "steamapps", "common", "StarlightWin");
+                Directory.CreateDirectory(steamGame);
+                File.WriteAllBytes(Path.Combine(steamGame, "starlight_core.pak"), new byte[] { 1 });
+                Directory.CreateDirectory(Path.Combine(steamRoot, "steamapps"));
+                File.WriteAllText(Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf"), "\"libraryfolders\" { \"1\" { \"path\" \"" + altSteam.Replace("\\", "\\\\") + "\" } }\n", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(altSteam, "steamapps", "appmanifest_999042.acf"), "\"AppState\" { \"installdir\" \"StarlightWin\" }\n", Encoding.UTF8);
+
+                string gogGame = Path.Combine(td, "GOG", "Starlight Odyssey");
+                Directory.CreateDirectory(gogGame);
+                File.WriteAllBytes(Path.Combine(gogGame, "starlight_core.pak"), new byte[] { 1 });
+
+                var env = new SearchEnvironment { HomeDir = home, Platform = "windows" };
+                env.SteamRoots.Add(steamRoot);
+                env.GogRegistryPaths.Add(gogGame);
+                var found = GameInstaller.DiscoverGameInstalls(manifest, env);
+                bool hasSteam = false, hasGog = false;
+                foreach (var c in found)
+                {
+                    if (c.Source == "steam") hasSteam = true;
+                    if (c.Source == "gog") hasGog = true;
+                }
+                Assert(hasSteam && hasGog, "Expected steam and gog candidates");
+
+                // GOG .bin completeness & traversal guard
+                string dl = Path.Combine(td, "dl");
+                Directory.CreateDirectory(dl);
+                File.WriteAllBytes(Path.Combine(dl, "setup_starlight_odyssey_1.0.exe"), new byte[] { 1 });
+                File.WriteAllBytes(Path.Combine(dl, "setup_starlight_odyssey_1.0-1.bin"), new byte[] { 1 });
+                var gog = GameInstaller.InspectGogInstaller(dl, manifest);
+                Assert(gog.Found && !gog.Complete && gog.MissingParts.Count == 1 && gog.MissingParts[0] == "setup_starlight_odyssey_1.0-2.bin", "GOG missing part check failed");
+
+                bool blockedTraversal = false;
+                try { GameInstaller.ValidateArchiveEntryPath(Path.Combine(td, "out"), "../escape.dll"); }
+                catch { blockedTraversal = true; }
+                Assert(blockedTraversal, "Traversal entry was not blocked");
+            });
+
+            // Problem Report golden redaction
+            var prFixture = LoadGolden(root, "problem_report.json");
+            foreach (var cObj in (IList<object>)prFixture["redactionCases"])
+            {
+                var c = (IDictionary<string, object>)cObj;
+                var extra = new List<string>();
+                foreach (var x in (IList<object>)c["extraSecrets"]) extra.Add((string)x);
+                var pats = new List<string>();
+                foreach (var p in (IList<object>)c["customPatterns"]) pats.Add((string)p);
+                string output = ProblemReportGenerator.Redact((string)c["input"], (string)c["home"], (string)c["gameDir"], (string)c["dataDir"], extra, pats);
+                foreach (var req in (IList<object>)c["mustContain"])
+                    Assert(output.Contains((string)req), "ProblemReport missing " + req + " in:\n" + output);
+                foreach (var bad in (IList<object>)c["mustNotContain"])
+                    Assert(!output.Contains((string)bad), "ProblemReport leaked " + bad + " in:\n" + output);
+            }
+
+            // Updater golden contracts
+            var upFixture = LoadGolden(root, "updater.json");
+            foreach (var cObj in (IList<object>)upFixture["semverComparisons"])
+            {
+                var c = (IDictionary<string, object>)cObj;
+                Assert(SelfUpdater.CompareSemver((string)c["a"], (string)c["b"]) == Convert.ToInt32(c["expected"]), "semver mismatch");
+            }
+            foreach (var cObj in (IList<object>)upFixture["singleOsTestTags"])
+            {
+                var c = (IDictionary<string, object>)cObj;
+                Assert(SelfUpdater.IsSingleOsTestTag((string)c["tag"]) == (bool)c["isSingleOs"], "singleOs tag mismatch");
+            }
+            foreach (var cObj in (IList<object>)upFixture["trustedUrls"])
+            {
+                var c = (IDictionary<string, object>)cObj;
+                Assert(SelfUpdater.IsTrustedGitHubUrl((string)c["url"]) == (bool)c["trusted"], "trustedUrl mismatch");
+            }
+            var sums = SelfUpdater.ParseSha256Sums((string)upFixture["sha256Sums"]);
+            Assert(sums["starlight_odyssey_windows_setup.exe"] == new string('c', 64), "SHA256SUMS parse mismatch");
+
+            var sel = (IDictionary<string, object>)upFixture["releaseSelection"];
+            var releases = (IList<object>)sel["releases"];
+            var stable = SelfUpdater.SelectLatestRelease(releases, (string)sel["currentTag"], (string)sel["assetPrefix"], false);
+            Assert(stable != null && stable.Tag == (string)sel["expectedStableTag"], "stable selection mismatch");
+            var pre = SelfUpdater.SelectLatestRelease(releases, (string)sel["currentTag"], (string)sel["assetPrefix"], true);
+            Assert(pre != null && pre.Tag == (string)sel["expectedPrereleaseTag"], "prerelease selection mismatch");
+
+            bool blockedRedirect = false;
+            try
+            {
+                SelfUpdater.CheckForUpdates("coreydwillis/Psylaunch", "v1.2.0", "", false,
+                    (u, h) => new FetchResponse { Body = Encoding.UTF8.GetBytes("[]"), FinalUrl = "https://evil.example.com/releases" });
+            }
+            catch { blockedRedirect = true; }
+            Assert(blockedRedirect, "Untrusted redirect was not blocked");
+
+            WithTempDir(td =>
+            {
+                var asset = SelfUpdater.SelectPlatformAsset(stable, "windows", (string)sel["assetPrefix"]);
+                Assert(asset != null, "Missing windows asset");
+                string dest = Path.Combine(td, "setup.exe");
+                bool badHashRejected = false;
+                try
+                {
+                    SelfUpdater.VerifyAndDownloadAsset(stable, asset, dest, new string('f', 64),
+                        (u, h) => new FetchResponse { Body = Encoding.UTF8.GetBytes("bad"), FinalUrl = u });
+                }
+                catch { badHashRejected = true; }
+                Assert(badHashRejected && !File.Exists(dest) && !File.Exists(dest + ".part"), "Bad hash was not rejected cleanly");
+
+                // Startup crash rollback simulation
+                string dataDir = Path.Combine(td, "data");
+                string instDir = Path.Combine(td, "app");
+                string bakDir = Path.Combine(td, "app.bak");
+                Directory.CreateDirectory(instDir);
+                Directory.CreateDirectory(bakDir);
+                File.WriteAllText(Path.Combine(instDir, "v.txt"), "bad", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(bakDir, "v.txt"), "good", Encoding.UTF8);
+                var mgr = new UpdateTransactionManager(dataDir);
+                mgr.RecordPendingBootVerify("v2.0.0", instDir, bakDir, 2);
+                Assert(mgr.OnStartupCheck() == "verifying", "Expected verifying on attempt 1");
+                Assert(mgr.OnStartupCheck() == "rolled_back", "Expected rolled_back on attempt 2");
+                Assert(File.ReadAllText(Path.Combine(instDir, "v.txt"), Encoding.UTF8) == "good", "Rollback did not restore backup");
+
+                // ApplyVerifiedInstallerUpdate exit 0 + MarkStartupHealthy
+                string instDir2 = Path.Combine(td, "app2");
+                Directory.CreateDirectory(instDir2);
+                File.WriteAllText(Path.Combine(instDir2, "v.txt"), "v1", Encoding.UTF8);
+                var mgr2 = new UpdateTransactionManager(Path.Combine(td, "data2"));
+                Assert(SelfUpdater.DetectInstallMode(instDir2).CanSelfInstall, "Temp dir should allow self install");
+                mgr2.ApplyVerifiedInstallerUpdate(Path.Combine(td, "setup.exe"), instDir2, "v2.0.0", (exe, args) =>
+                {
+                    File.WriteAllText(Path.Combine(instDir2, "v.txt"), "v2", Encoding.UTF8);
+                    return 0;
+                });
+                Assert(File.ReadAllText(Path.Combine(instDir2, "v.txt"), Encoding.UTF8) == "v2", "Installer update did not apply");
+                Assert(Directory.Exists(instDir2 + ".bak"), "Expected .bak directory before healthy mark");
+                Assert(mgr2.OnStartupCheck() == "verifying", "Expected verifying after installer update");
+                mgr2.MarkStartupHealthy();
+                Assert(!Directory.Exists(instDir2 + ".bak"), "Expected .bak cleanup after healthy mark");
+
+                // ApplyVerifiedInstallerUpdate non-zero exit immediate .bak restore
+                string instDir3 = Path.Combine(td, "app3");
+                Directory.CreateDirectory(instDir3);
+                File.WriteAllText(Path.Combine(instDir3, "v.txt"), "v1-good", Encoding.UTF8);
+                var mgr3 = new UpdateTransactionManager(Path.Combine(td, "data3"));
+                bool failedThrown = false;
+                try
+                {
+                    mgr3.ApplyVerifiedInstallerUpdate(Path.Combine(td, "setup.exe"), instDir3, "v2.0.0", (exe, args) =>
+                    {
+                        File.WriteAllText(Path.Combine(instDir3, "v.txt"), "v2-corrupt", Encoding.UTF8);
+                        return 1;
+                    });
+                }
+                catch { failedThrown = true; }
+                Assert(failedThrown, "Non-zero installer exit should throw");
+                Assert(File.ReadAllText(Path.Combine(instDir3, "v.txt"), Encoding.UTF8) == "v1-good", "Failed installer did not restore .bak");
+                Assert(!Directory.Exists(instDir3 + ".bak"), "Expected .bak moved back after rollback");
+                Assert(mgr3.OnStartupCheck() == "none", "Rolled back state should not verify again");
+
+                // Preparation cancel & cleanup
+                string prepData = Path.Combine(td, "pdata");
+                string prepGame = Path.Combine(td, "pgame");
+                Directory.CreateDirectory(prepData);
+                Directory.CreateDirectory(prepGame);
+                File.WriteAllBytes(Path.Combine(prepGame, "starlight_core.pak"), new byte[] { 1 });
+                File.WriteAllBytes(Path.Combine(prepData, "partial.new"), new byte[] { 2 });
+                var runner = new GameAdapterRunner(new[] { "python3", "adapter.py" }, showcaseDir, "windows", "native");
+                var coord = new PreparationCoordinator(prepData, prepGame);
+                var cancelTimer = new System.Threading.Timer(_ => coord.Cancel(), null, 150, System.Threading.Timeout.Infinite);
+                var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "stepDelaySec", 0.4 } };
+                var prepRes = coord.Run(runner, null, payload, null, null, null);
+                cancelTimer.Dispose();
+                Assert(!prepRes.Ok && prepRes.Canceled, "Expected preparation cancellation");
+                Assert(!File.Exists(Path.Combine(prepData, "partial.new")), "Partial output not cleaned");
+            });
+
+            Console.WriteLine("PASS phase3_lifecycle");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -609,6 +794,7 @@ namespace PsylaunchTests
                 TestStrictStoreInlineAndReload(root, demoDir, stdPath);
                 TestAdapterAndSafePaths(demoDir, stdPath);
                 TestUITreeAndHosting(demoDir, stdPath);
+                TestPhase3Lifecycle(root, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

@@ -58,4 +58,22 @@ foreach ($theme in "light", "dark") {
 & $py (Join-Path $root "tools\check_snapshots.py") --manifest $stress --platform windows --expected-scale 1.0 --dir $stressDir
 if ($LASTEXITCODE -ne 0) { throw "Stress snapshot validation failed" }
 
+# 5. Starlight Odyssey showcase UI-tree dump and Light/Dark snapshots (100% DPI)
+$showcase = Join-Path $root "examples\starlight-odyssey"
+$showcaseTree = Join-Path $OutputDirectory "ui-tree-showcase-windows.json"
+$p = Start-Process $exe -ArgumentList "--demo", "`"$showcase`"", "--theme", "light", "--dump-ui-tree", "`"$showcaseTree`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Showcase --dump-ui-tree failed (exit $($p.ExitCode))" }
+$showcaseDir = Join-Path $OutputDirectory "showcase"
+New-Item -ItemType Directory -Force -Path $showcaseDir | Out-Null
+foreach ($theme in "light", "dark") {
+    $p = Start-Process $exe -ArgumentList "--demo", "`"$showcase`"", "/theme=$theme", "/scale=1.0", "--snapshot", "`"$showcaseDir`"" -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        $layoutFile = Join-Path $showcaseDir "windows-layout-$theme.json"
+        if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+        throw "Showcase snapshot failed ($theme, exit $($p.ExitCode))"
+    }
+}
+& $py (Join-Path $root "tools\check_snapshots.py") --manifest $showcase --platform windows --expected-scale 1.0 --dir $showcaseDir
+if ($LASTEXITCODE -ne 0) { throw "Showcase snapshot validation failed" }
+
 Write-Host "ALL WINDOWS SHELL CHECKS PASSED"

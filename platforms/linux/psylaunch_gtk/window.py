@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +17,23 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango  # noqa: E40
 
 from psylaunch_core import (  # noqa: E402
     GameAdapterRunner,
+    PreparationCoordinator,
+    ReleaseUpdate,
     RuntimeSession,
+    UpdateTransactionManager,
     build_ui_tree,
+    check_for_updates,
     detect_game_edition_status,
+    detect_install_mode,
+    extract_gog_installer,
+    generate_problem_report,
+    inspect_gog_installer,
+    resolve_chosen_game_dir,
     resolve_launch_executable,
     search_settings,
     synthesize_hosting_sections,
+    verify_game_edition,
+    write_problem_report,
 )
 from .controls import ControlBinding, RenderedControl, build_control_widget  # noqa: E402
 
@@ -97,15 +109,21 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         session: RuntimeSession,
         runner: GameAdapterRunner | None,
         theme: str,
+        *,
+        is_demo: bool = False,
     ) -> None:
         self.session = session
         self.manifest = session.manifest
         self.runner = runner
         self.theme_name = theme
+        self._is_demo = is_demo
         self.ui = self.manifest.ui_strings
         self._game_proc: subprocess.Popen[bytes] | None = None
         self._launch_state = "idle"
         self._watch_source: int | None = None
+        self._available_update: ReleaseUpdate | None = None
+        self._active_prep: PreparationCoordinator | None = None
+        self._prep_dialog: Gtk.Window | None = None
 
         super().__init__(application=app, title=self.manifest.product_name)
         self.set_default_size(980, 720)
@@ -275,8 +293,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
         # Non-blocking Update InfoBar slot (hidden when up to date)
         self.update_bar = Gtk.InfoBar(visible=False)
-        self.update_label = Gtk.Label(label="", xalign=0.0, wrap=True)
+        self.update_label = Gtk.Label(label="", xalign=0.0, wrap=True, hexpand=True)
         self.update_bar.add_child(self.update_label)
+        self.btn_update_notes = Gtk.Button(label=self.ui.get("ui.update.whats_new", "What's New"))
+        self.btn_update_notes.connect("clicked", lambda _b: self._on_whats_new())
+        self.update_bar.add_action_widget(self.btn_update_notes, 1)
+        self.btn_update_action = Gtk.Button(label=self.ui.get("ui.update.open_release", "Open Release Page"))
+        self.btn_update_action.connect("clicked", lambda _b: self._on_update_action())
+        self.update_bar.add_action_widget(self.btn_update_action, 2)
         col.append(self.update_bar)
 
         # Primary Launch Button
@@ -338,12 +362,16 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         footer_group.add(self.footer_row)
         col.append(footer_group)
 
+        drop_target = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop_target.connect("drop", self._on_file_dropped)
+        scroll.add_controller(drop_target)
+
         return scroll
 
     def _register_window_actions(self) -> None:
         for name, cb in (
             ("whats-new", self._on_whats_new),
-            ("problem-report", lambda: self._set_status(self.ui.get("ui.home.menu.problem_report", "Report a Problem"))),
+            ("problem-report", self._on_generate_problem_report),
             ("open-game-folder", self._on_open_game_folder),
             ("about", self._on_about),
         ):
@@ -594,6 +622,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         elif binding.builtin_action == "open_saves_folder":
             if self.session.data_dir.exists():
                 Gio.AppInfo.launch_default_for_uri(self.session.data_dir.as_uri(), None)
+        elif binding.builtin_action == "generate_problem_report":
+            self._on_generate_problem_report()
+        elif binding.builtin_action == "check_for_updates":
+            self._on_check_for_updates()
+        elif binding.action_id in ("prepare_install", "prepare_recomp") and self.runner is not None:
+            self.start_preparation()
         elif binding.action_id and self.runner is not None:
             res = self.runner.invoke(
                 "run_action",
@@ -608,6 +642,43 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             elif not res.ok:
                 self._set_status(res.error_message or "")
 
+    def _handle_selected_source(self, picked: Path) -> None:
+        gog = inspect_gog_installer(picked, self.manifest)
+        if gog.found:
+            if not gog.complete:
+                missing = ", ".join(gog.missing_parts)
+                self._set_status(f"{self.ui.get('ui.installer.missing_parts', 'Missing GOG installer .bin parts')}: {missing}")
+                return
+            self._set_status(self.ui.get("ui.installer.extracting", "Unpacking GOG offline installer..."))
+
+            def _extract() -> None:
+                try:
+                    dest = extract_gog_installer(picked, self.manifest, platform_name="linux")
+                except Exception as exc:
+                    GLib.idle_add(self._set_status, str(exc))
+                    return
+
+                def _done() -> bool:
+                    self.session.set_game_dir(dest)
+                    self._set_status(self.ui.get("ui.installer.complete", "Game unpacked to user folder"))
+                    self._refresh_all()
+                    return False
+
+                GLib.idle_add(_done)
+
+            threading.Thread(target=_extract, daemon=True).start()
+            return
+
+        resolved = resolve_chosen_game_dir(picked, self.manifest)
+        self.session.set_game_dir(resolved if resolved is not None else picked)
+        self._refresh_all()
+
+    def _on_file_dropped(self, _target, value, _x, _y) -> bool:
+        if isinstance(value, Gio.File) and value.get_path():
+            self._handle_selected_source(Path(value.get_path()))
+            return True
+        return False
+
     def _on_choose_game(self, _btn) -> None:
         fd = Gtk.FileDialog(title=self.ui.get("ui.home.choose_game", "Choose Game"))
 
@@ -617,20 +688,197 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             except GLib.Error:
                 return
             if gf is not None and gf.get_path():
-                self.session.set_game_dir(Path(gf.get_path()))
-                self._refresh_all()
+                self._handle_selected_source(Path(gf.get_path()))
 
         fd.select_folder(self, None, _done)
+
+    def _on_generate_problem_report(self) -> None:
+        ed = verify_game_edition(self.session.game_dir, self.manifest, invoke_adapter=False)
+        report = generate_problem_report(
+            self.manifest,
+            data_dir=self.session.data_dir,
+            game_dir=self.session.game_dir,
+            edition_status=ed.status,
+            edition_label=ed.subtitle,
+            settings=self.session.all_settings_snapshot(include_secrets=False),
+            extra_secrets=self.session.collect_secret_values(),
+        )
+        out_path = self.session.data_dir / "problem-report.txt"
+        write_problem_report(out_path, report)
+        self._set_status(f"{self.ui.get('ui.report.saved', 'Saved redacted problem report')}: {out_path.name}")
+
+    def set_available_update(self, update: ReleaseUpdate | None) -> None:
+        self._available_update = update
+        if update is None:
+            self.update_bar.set_visible(False)
+            self.update_label.set_label("")
+            return
+        prefix = self.ui.get("ui.update.available", "Update available")
+        self.update_label.set_label(f"{prefix}: {update.tag}")
+        mode = detect_install_mode(Path(__file__).resolve(), platform_name="linux")
+        action_key = "ui.update.install_restart" if mode.can_self_install else "ui.update.open_release"
+        fallback = "Install & Restart" if mode.can_self_install else "Open Release Page"
+        self.btn_update_action.set_label(self.ui.get(action_key, fallback))
+        self.update_bar.set_visible(True)
+
+    def _on_check_for_updates(self) -> None:
+        repo = str(self.manifest.product.get("repository") or "")
+        up_cap = self.manifest.capabilities.get("updater") or {}
+        if not repo or not up_cap.get("enabled"):
+            self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
+            return
+        prefix = str(up_cap.get("assetPrefix") or "")
+        include_pre = self.session.get_value("update_channel") == "prerelease"
+        cur_tag = f"v{self.manifest.product_version}"
+
+        def _worker() -> None:
+            try:
+                found = check_for_updates(repo, cur_tag, asset_prefix=prefix, include_prereleases=include_pre)
+            except Exception as exc:
+                GLib.idle_add(self._set_status, str(exc))
+                return
+
+            def _apply() -> bool:
+                if found is None:
+                    self.set_available_update(None)
+                    self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
+                else:
+                    self.set_available_update(found)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_action(self) -> None:
+        upd = self._available_update
+        if upd is not None and upd.html_url.startswith("https://"):
+            Gio.AppInfo.launch_default_for_uri(upd.html_url, None)
 
     def _on_open_game_folder(self) -> None:
         if self.session.game_dir.exists():
             Gio.AppInfo.launch_default_for_uri(self.session.game_dir.as_uri(), None)
 
     def _on_whats_new(self) -> None:
+        if self._available_update is not None:
+            whats_new = self.ui.get("ui.update.whats_new", "What's New")
+            dlg = Gtk.Window(
+                title=f"{whats_new} ({self._available_update.tag})",
+                transient_for=self,
+                modal=True,
+                default_width=520,
+                default_height=380,
+            )
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            header = Gtk.Label(label=self._available_update.title, xalign=0.0, wrap=True)
+            header.add_css_class("title-3")
+            scroll = Gtk.ScrolledWindow(vexpand=True)
+            notes = Gtk.Label(label=self._available_update.notes or "", xalign=0.0, yalign=0.0, wrap=True, selectable=True)
+            scroll.set_child(notes)
+            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+            btn_open = Gtk.Button(label=self.ui.get("ui.update.open_release", "Open Release Page"))
+            btn_open.connect("clicked", lambda _b: self._on_update_action())
+            btn_close = Gtk.Button(label=self.ui.get("ui.prep.close", "Close"))
+            btn_close.connect("clicked", lambda _b: dlg.close())
+            btns.append(btn_open)
+            btns.append(btn_close)
+            box.append(header)
+            box.append(scroll)
+            box.append(btns)
+            dlg.set_child(box)
+            dlg.present()
+            return
         links = self.manifest.product.get("links") or {}
         url = links.get("guide")
         if isinstance(url, str) and url.startswith("https://"):
             Gio.AppInfo.launch_default_for_uri(url, None)
+
+    def start_preparation(self, payload: dict[str, Any] | None = None) -> Gtk.Window | None:
+        if self.runner is None:
+            return None
+        pr_cap = self.manifest.capabilities.get("problemReport") or {}
+        patterns = [str(p) for p in (pr_cap.get("redactPatterns") or []) if isinstance(p, str)]
+        coord = PreparationCoordinator(self.session.data_dir, self.session.game_dir, custom_patterns=patterns)
+        self._active_prep = coord
+
+        dlg = Gtk.Window(
+            title=self.ui.get("ui.prep.title", "First-Run Preparation"),
+            transient_for=self,
+            modal=True,
+            default_width=460,
+            default_height=200,
+        )
+        self._prep_dialog = dlg
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        step_lbl = Gtk.Label(label=self.ui.get("ui.prep.starting", "Preparing game files..."), xalign=0.0, wrap=True)
+        step_lbl.add_css_class("heading")
+        msg_lbl = Gtk.Label(label="", xalign=0.0, wrap=True)
+        msg_lbl.add_css_class("dim-label")
+        bar = Gtk.ProgressBar(show_text=True, fraction=0.0)
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        btn_export = Gtk.Button(label=self.ui.get("ui.prep.export_log", "Export Failure Log"), visible=False)
+        btn_hide = Gtk.Button(label=self.ui.get("ui.prep.hide", "Hide"))
+        btn_cancel = Gtk.Button(label=self.ui.get("ui.prep.cancel", "Cancel"))
+        finished = [False]
+        btn_hide.connect("clicked", lambda _b: dlg.set_visible(False))
+        btn_cancel.connect("clicked", lambda _b: dlg.close() if finished[0] else coord.cancel())
+
+        def _export(_b) -> None:
+            out = self.session.data_dir / "prepare-failure.log"
+            coord.export_failure_log(out, extra_secrets=self.session.collect_secret_values())
+            self._set_status(f"{self.ui.get('ui.prep.export_log', 'Export Failure Log')}: {out.name}")
+
+        btn_export.connect("clicked", _export)
+        btns.append(btn_export)
+        btns.append(btn_hide)
+        btns.append(btn_cancel)
+        box.append(step_lbl)
+        box.append(bar)
+        box.append(msg_lbl)
+        box.append(btns)
+        dlg.set_child(box)
+        dlg.present()
+
+        def _on_progress(frac: float, msg: str, step: str) -> None:
+            def _ui() -> bool:
+                bar.set_fraction(max(0.0, min(1.0, frac)))
+                if step:
+                    step_lbl.set_label(step)
+                msg_lbl.set_label(msg)
+                return False
+
+            GLib.idle_add(_ui)
+
+        def _worker() -> None:
+            res = coord.run(
+                self.runner,
+                settings=self.session.all_settings_snapshot(include_secrets=False),
+                payload=payload or {},
+                secrets=self.session.collect_secret_values(),
+                on_progress=_on_progress,
+            )
+
+            def _finish() -> bool:
+                finished[0] = True
+                self._active_prep = None
+                if res.ok:
+                    bar.set_fraction(1.0)
+                    dlg.close()
+                    self._set_status(self.ui.get("ui.home.status.ready", "Ready to launch"))
+                elif res.canceled:
+                    dlg.close()
+                    self._set_status(self.ui.get("ui.prep.canceled", "Preparation canceled"))
+                else:
+                    step_lbl.set_label(self.ui.get("ui.prep.failed", "Preparation failed"))
+                    msg_lbl.set_label(res.error_message)
+                    btn_export.set_visible(True)
+                    btn_cancel.set_label(self.ui.get("ui.prep.close", "Close"))
+                return False
+
+            GLib.idle_add(_finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return dlg
 
     def _on_about(self) -> None:
         dlg = Adw.AboutDialog(
@@ -890,6 +1138,7 @@ class PsylaunchApp(Adw.Application):
         theme: str,
         dump_ui_tree: str | None,
         snapshot_dir: str | None,
+        is_demo: bool = False,
     ) -> None:
         app_id = str(session.manifest.product.get("appId") or "io.github.coreydwillis.Psylaunch")
         super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -898,6 +1147,7 @@ class PsylaunchApp(Adw.Application):
         self.theme = theme
         self.dump_ui_tree = dump_ui_tree
         self.snapshot_dir = snapshot_dir
+        self.is_demo = is_demo
         self.exit_code = 0
 
     def do_activate(self) -> None:
@@ -910,7 +1160,7 @@ class PsylaunchApp(Adw.Application):
         else:
             sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
 
-        win = PsylaunchWindow(self, self.session, self.runner, self.theme)
+        win = PsylaunchWindow(self, self.session, self.runner, self.theme, is_demo=self.is_demo)
         win.present()
 
         if self.dump_ui_tree:
@@ -931,6 +1181,12 @@ class PsylaunchApp(Adw.Application):
                 self.quit()
 
             win.run_snapshots(Path(self.snapshot_dir), _finish)
+        elif not self.is_demo:
+            def _mark_healthy() -> bool:
+                UpdateTransactionManager(self.session.data_dir).mark_startup_healthy()
+                return False
+
+            GLib.timeout_add(1000, _mark_healthy)
 
 
 def run_gtk_app(
@@ -940,7 +1196,8 @@ def run_gtk_app(
     theme: str,
     dump_ui_tree: str | None,
     snapshot_dir: str | None,
+    is_demo: bool = False,
 ) -> int:
-    app = PsylaunchApp(session, runner, theme, dump_ui_tree, snapshot_dir)
+    app = PsylaunchApp(session, runner, theme, dump_ui_tree, snapshot_dir, is_demo=is_demo)
     rc = app.run([])
     return app.exit_code if app.exit_code != 0 else int(rc)

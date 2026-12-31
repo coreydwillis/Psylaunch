@@ -267,28 +267,8 @@ public enum UITreeBuilder {
     }
 
     public static func detectGameEditionStatus(session: RuntimeSession) -> (ready: Bool, title: String, subtitle: String) {
-        let manifest = session.manifest
-        let ui = manifest.uiStrings
-        let installerCap = manifest.capabilities["installer"] as? [String: Any]
-        let markers = (installerCap?["fileMarkers"] as? [String]) ?? []
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: session.gameDir.path, isDirectory: &isDir) && isDir.boolValue
-        let ready = exists && markers.allSatisfy { FileManager.default.fileExists(atPath: session.gameDir.appendingPathComponent($0).path) }
-        guard ready else {
-            return (false, ui["ui.home.status.missing_game"] ?? "No game folder selected", "")
-        }
-        var editionLabel = ""
-        if let eds = installerCap?["editions"] as? [[String: Any]] {
-            for rawEd in eds {
-                if (rawEd["status"] as? String) == "supported",
-                   let edId = rawEd["id"] as? String,
-                   let lbl = manifest.editions[edId] {
-                    editionLabel = lbl
-                    break
-                }
-            }
-        }
-        return (true, ui["ui.home.status.ready"] ?? "Ready to launch", editionLabel.isEmpty ? "<GAME_DIR>" : editionLabel)
+        let res = GameInstaller.verifyGameEdition(gameDir: session.gameDir, manifest: session.manifest, invokeAdapter: false)
+        return (res.ready, res.title, res.subtitle)
     }
 
     public static func buildUITree(

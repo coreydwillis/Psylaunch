@@ -164,6 +164,9 @@ namespace Psylaunch.Shell
         public event Action<HomeRowSpec> RowClicked;
         public event Action ChooseGameClicked;
         public event Action<Control> MenuClicked;
+        public event Action UpdateNotesClicked;
+        public event Action UpdateActionClicked;
+        public event Action<string> FileDropped;
 
         public HomePanel(ResolvedManifest manifest)
         {
@@ -172,6 +175,13 @@ namespace Psylaunch.Shell
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Theme.Window;
             AutoScroll = true;
+            AllowDrop = true;
+            DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+            DragDrop += (s, e) =>
+            {
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files != null && files.Length > 0 && FileDropped != null) FileDropped(files[0]);
+            };
 
             string menuLabel;
             if (!manifest.UiStrings.TryGetValue("ui.home.menu", out menuLabel)) menuLabel = "Menu";
@@ -180,6 +190,8 @@ namespace Psylaunch.Shell
             _btnMenu.Click += (s, e) => { if (MenuClicked != null) MenuClicked(_btnMenu); };
 
             _updateBar = new InfoBar { Visible = false };
+            _updateBar.NotesClicked += () => { if (UpdateNotesClicked != null) UpdateNotesClicked(); };
+            _updateBar.ActionClicked += () => { if (UpdateActionClicked != null) UpdateActionClicked(); };
 
             LaunchBtn = new LaunchButton(manifest.Home.LaunchTitle, manifest.Home.LaunchSubtitle)
             {
@@ -208,6 +220,12 @@ namespace Psylaunch.Shell
             BtnChooseGame.Width = BtnChooseGame.IdealWidth(118);
             BtnChooseGame.Click += (s, e) => { if (ChooseGameClicked != null) ChooseGameClicked(); };
             Controls.Add(BtnChooseGame);
+        }
+
+        public void ConfigureUpdateActions(bool showButtons, string notesText, string actionText)
+        {
+            _updateBar.ConfigureButtons(showButtons, notesText, actionText);
+            LayoutChildren();
         }
 
         public void UpdateStatus(string statusTitle, string statusSubtitle, string launchState, bool updateVisible, string updateMessage, Func<IDictionary<string, object>, bool> isVisible)
@@ -266,7 +284,7 @@ namespace Psylaunch.Shell
 
             if (_updateBar.Visible)
             {
-                _updateBar.SetBounds(x, y, colW, Theme.S(48));
+                _updateBar.SetBounds(x, y, colW, _updateBar.MeasureNeededHeight(colW));
                 y = _updateBar.Bottom + Theme.S(12);
             }
 

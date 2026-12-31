@@ -733,18 +733,69 @@ namespace Psylaunch.Shell
     class InfoBar : Panel
     {
         public string Message { get; set; }
+        public readonly FluentButton BtnNotes;
+        public readonly FluentButton BtnAction;
+        public event Action NotesClicked;
+        public event Action ActionClicked;
+
         public InfoBar()
         {
             DoubleBuffered = true;
             Height = Theme.S(48);
             BackColor = Theme.InfoBack;
+            BtnNotes = new FluentButton { Text = "What's New", Visible = false };
+            BtnAction = new FluentButton { Text = "Open Release Page", Visible = false, Accent = true };
+            BtnNotes.Click += (s, e) => { if (NotesClicked != null) NotesClicked(); };
+            BtnAction.Click += (s, e) => { if (ActionClicked != null) ActionClicked(); };
+            Controls.Add(BtnNotes);
+            Controls.Add(BtnAction);
+            Resize += (s, e) => LayoutButtons();
         }
+
+        public void ConfigureButtons(bool showButtons, string notesText, string actionText)
+        {
+            BtnNotes.Visible = showButtons;
+            BtnAction.Visible = showButtons;
+            if (!string.IsNullOrEmpty(notesText)) BtnNotes.Text = notesText;
+            if (!string.IsNullOrEmpty(actionText)) BtnAction.Text = actionText;
+            LayoutButtons();
+            Invalidate();
+        }
+
+        public int MeasureNeededHeight(int width)
+        {
+            if (!BtnNotes.Visible && !BtnAction.Visible) return Theme.S(48);
+            return width < Theme.S(520) ? Theme.S(84) : Theme.S(48);
+        }
+
+        void LayoutButtons()
+        {
+            if (!BtnNotes.Visible && !BtnAction.Visible) return;
+            int bh = Theme.S(28);
+            int nw = Math.Min(BtnNotes.IdealWidth(90), Math.Max(Theme.S(70), Width / 3));
+            int aw = Math.Min(BtnAction.IdealWidth(120), Math.Max(Theme.S(90), Width / 2));
+            if (Width < Theme.S(520))
+            {
+                int by = Height - Theme.S(8) - bh;
+                BtnAction.SetBounds(Width - Theme.S(10) - aw, by, aw, bh);
+                BtnNotes.SetBounds(BtnAction.Left - Theme.S(6) - nw, by, nw, bh);
+            }
+            else
+            {
+                int by = (Height - bh) / 2;
+                BtnAction.SetBounds(Width - Theme.S(10) - aw, by, aw, bh);
+                BtnNotes.SetBounds(BtnAction.Left - Theme.S(6) - nw, by, nw, bh);
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.OverlayRadius, Theme.InfoBack, Theme.CardStroke);
-            Theme.DrawGlyph(e.Graphics, Theme.GlyphInfo, Theme.Icon16, new Rectangle(Theme.S(12), 0, Theme.S(22), Height), Theme.AccentText);
+            int textH = (BtnNotes.Visible && Width < Theme.S(520)) ? Height - Theme.S(40) : Height;
+            int textRight = (BtnNotes.Visible && Width >= Theme.S(520)) ? BtnNotes.Left - Theme.S(8) : Width - Theme.S(12);
+            Theme.DrawGlyph(e.Graphics, Theme.GlyphInfo, Theme.Icon16, new Rectangle(Theme.S(12), 0, Theme.S(22), textH), Theme.AccentText);
             TextRenderer.DrawText(e.Graphics, Message ?? "", Theme.Body,
-                new Rectangle(Theme.S(40), 0, Math.Max(10, Width - Theme.S(52)), Height),
+                new Rectangle(Theme.S(40), 0, Math.Max(10, textRight - Theme.S(40)), textH),
                 Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
     }

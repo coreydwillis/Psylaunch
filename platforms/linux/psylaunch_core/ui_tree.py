@@ -248,24 +248,11 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
 
 
 def detect_game_edition_status(session: RuntimeSession) -> tuple[bool, str, str]:
-    """Return (game_ready, status_title, status_subtitle) from file markers and edition labels."""
-    manifest = session.manifest
-    ui = manifest.ui_strings
-    installer_cap = manifest.capabilities.get("installer") or {}
-    markers = installer_cap.get("fileMarkers") or []
-    ready = session.game_dir.is_dir() and all((session.game_dir / str(m)).exists() for m in markers)
-    if not ready:
-        return False, ui.get("ui.home.status.missing_game", "No game folder selected"), ""
-    edition_label = ""
-    if manifest.editions:
-        # Use first supported edition label for clean-room deterministic display when marker check passes
-        for raw_ed in installer_cap.get("editions") or []:
-            if isinstance(raw_ed, dict) and raw_ed.get("status") == "supported":
-                ed_id = str(raw_ed.get("id") or "")
-                if ed_id in manifest.editions:
-                    edition_label = manifest.editions[ed_id]
-                    break
-    return True, ui.get("ui.home.status.ready", "Ready to launch"), edition_label or "<GAME_DIR>"
+    """Return (game_ready, status_title, status_subtitle) from file markers and SHA-256 edition fingerprints."""
+    from .installer import verify_game_edition
+
+    result = verify_game_edition(session.game_dir, session.manifest, invoke_adapter=False)
+    return result.ready, result.title, result.subtitle
 
 
 def build_ui_tree(

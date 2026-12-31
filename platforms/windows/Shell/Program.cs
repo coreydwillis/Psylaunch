@@ -187,9 +187,20 @@ namespace Psylaunch.Shell
                 Directory.CreateDirectory(gameDir);
 
                 var session = new RuntimeSession(manifest, dataDir, gameDir, runner);
+                var txManager = new UpdateTransactionManager(dataDir);
+                if (!isDemo)
+                {
+                    string txStatus = txManager.OnStartupCheck();
+                    if (txStatus == "rolled_back")
+                        Console.Error.WriteLine("Psylaunch rolled back a previous update after repeated startup failures.");
+                }
 
                 if (play)
-                    return RunHeadlessPlay(session, runner, dryRun, planOut);
+                {
+                    int rc = RunHeadlessPlay(session, runner, dryRun, planOut);
+                    if (!isDemo && rc == 0) txManager.MarkStartupHealthy();
+                    return rc;
+                }
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -208,6 +219,10 @@ namespace Psylaunch.Shell
                         form.Show();
                         Application.DoEvents();
                         return form.SaveSnapshots(snapDir);
+                    }
+                    if (!isDemo)
+                    {
+                        form.Shown += (s, e) => txManager.MarkStartupHealthy();
                     }
                     Application.Run(form);
                     return 0;

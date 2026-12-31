@@ -369,8 +369,12 @@ namespace Psylaunch
             IDictionary<string, object> payload,
             IList<string> secrets,
             int? timeoutMs,
-            Action<double, string, string> onProgress)
+            Action<double, string, string> onProgress,
+            PrepareCancelHandle cancelHandle = null)
         {
+            if (cancelHandle != null && cancelHandle.IsCanceled)
+                return new AdapterResult { Ok = false, ErrorCode = "canceled", ErrorMessage = "Preparation canceled", Recoverable = true, Stderr = "" };
+
             int limit = timeoutMs.HasValue ? timeoutMs.Value : _timeoutMs;
             string body = BuildRequestJson("prepare_install", gameDir, dataDir, settings, payload);
             EnsureBomFreeConsoleInputEncoding();
@@ -378,6 +382,7 @@ namespace Psylaunch
             {
                 try { proc.Start(); }
                 catch (Exception ex) { throw new AdapterException("Failed to start game adapter for 'prepare_install': " + RedactText(ex.Message, secrets)); }
+                if (cancelHandle != null) cancelHandle.Attach(proc);
 
                 IDictionary<string, object> doneEvent = null;
                 string stderrRaw = "";
@@ -393,6 +398,7 @@ namespace Psylaunch
                         string line;
                         while ((line = proc.StandardOutput.ReadLine()) != null)
                         {
+                            if (cancelHandle != null && cancelHandle.IsCanceled) break;
                             line = line.Trim();
                             if (line.Length == 0) continue;
                             var ev = MiniJson.Parse(line) as IDictionary<string, object>;
@@ -416,7 +422,7 @@ namespace Psylaunch
                     }
                     catch (Exception ex)
                     {
-                        parseError = ex;
+                        if (cancelHandle == null || !cancelHandle.IsCanceled) parseError = ex;
                     }
                 }) { IsBackground = true };
                 stderrThread.Start();
@@ -430,14 +436,20 @@ namespace Psylaunch
                     proc.WaitForExit();
                     stdoutThread.Join(500);
                     stderrThread.Join(500);
+                    if (cancelHandle != null) cancelHandle.Attach(null);
+                    if (cancelHandle != null && cancelHandle.IsCanceled)
+                        return new AdapterResult { Ok = false, ErrorCode = "canceled", ErrorMessage = "Preparation canceled", Recoverable = true, Stderr = RedactText(stderrRaw, secrets) };
                     throw new AdapterException("Game adapter hook 'prepare_install' timed out after " + limit + "ms");
                 }
                 proc.WaitForExit();
                 stdoutThread.Join(2000);
                 stderrThread.Join(2000);
+                if (cancelHandle != null) cancelHandle.Attach(null);
+                string stderr = RedactText(stderrRaw, secrets);
+                if (cancelHandle != null && cancelHandle.IsCanceled)
+                    return new AdapterResult { Ok = false, ErrorCode = "canceled", ErrorMessage = "Preparation canceled", Recoverable = true, Stderr = stderr };
                 if (parseError != null)
                     throw new AdapterException("prepare_install emitted invalid NDJSON: " + RedactText(parseError.Message, secrets));
-                string stderr = RedactText(stderrRaw, secrets);
 
                 if (proc.ExitCode != 0)
                     throw new AdapterException("prepare_install exited with code " + proc.ExitCode + ": " + stderr.Trim());

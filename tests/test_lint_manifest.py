@@ -234,6 +234,37 @@ class LintManifestTests(unittest.TestCase):
             errors, _, _ = lint_manifest.lint_game_dir(game)
             self.assertTrue(any("not in choices" in e for e in errors), errors)
 
+    def test_valid_locators_and_problem_report_log_files_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["installer"]["gogGameIds"] = ["1207658930"]
+            m["capabilities"]["installer"]["installDirNames"] = ["SkylineSample"]
+            m["capabilities"]["installer"]["locators"] = [
+                {"source": "gog", "platforms": ["windows"], "paths": ["$DRIVE_C/GOG Games/SkylineSample"]},
+                {"source": "heroic", "platforms": ["linux", "macos"], "paths": ["$GAMES/Heroic/SkylineSample"]},
+            ]
+            m["capabilities"]["problemReport"]["logFiles"] = ["launcher.log", "logs/graphics.log"]
+            m["capabilities"]["problemReport"]["maxLogLines"] = 500
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertEqual(errors, [])
+
+    def test_traversal_in_locators_and_log_files_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["installer"]["installDirNames"] = ["../escape"]
+            m["capabilities"]["installer"]["locators"] = [
+                {"source": "native", "paths": ["~/Games/../secret"]}
+            ]
+            m["capabilities"]["problemReport"]["logFiles"] = ["../etc/passwd"]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("installDirNames" in e for e in errors), errors)
+            self.assertTrue(any("locators[0].paths[0]" in e for e in errors), errors)
+            self.assertTrue(any("problemReport.logFiles[0]" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

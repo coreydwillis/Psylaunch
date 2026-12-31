@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "locale": "en",
+  "strings": {
+    "product.name": "Starlight Odyssey",
+    "product.eyebrow": "SHOWCASE EXAMPLE (2026)",
+    "product.subtitle": "Clean-room sample launcher demonstrating Psylaunch features across Windows, macOS, and Linux",
+    "edition.retail_gold_104": "Retail Gold v1.04 (Verified)",
+    "edition.classic_102": "Classic Build v1.02 (Compatible)",
+    "edition.encrypted_archive": "Encrypted Archive (Unsupported)",
+    "edition.clean_room_sample": "Clean-Room Showcase Fixture",
+    "home.launch.title": "Launch Game",
+    "home.launch.subtitle": "Start Starlight Odyssey with your saved profile",
+    "home.join.title": "Join Co-op Expedition",
+    "home.join.subtitle": "Jump into a shared PsyNet lobby with friends or LAN players",
+    "home.join.badge": "Online & LAN",
+    "home.host.title": "Host Expedition",
+    "home.host.subtitle": "Pick a mode, star sector, and co-op rules before launching",
+    "home.mods.title": "Mod Packs & Fixes",
+    "home.mods.subtitle": "Reorder optional packs and toggle community engine fixes",
+    "home.display.title": "Display & Audio",
+    "home.display.subtitle": "Resolution, frame rate limit, subtitles, and accessibility",
+    "tab.display": "Display",
+    "tab.audio": "Audio & Access",
+    "tab.controls": "Controls",
+    "tab.mods": "Mods & Fixes",
+    "tab.hosting": "Hosting",
+    "tab.launcher": "Launcher",
+    "section.screen": "Screen & Timing",
+    "section.graphics": "Graphics Enhancements",
+    "section.sound": "Audio Mixing",
+    "section.accessibility": "Accessibility",
+    "section.input": "Mouse, Controller & Bindings",
+    "section.fixes_and_prep": "Engine Fixes & Preparation",
+    "section.load_order": "Optional Pack Load Order",
+    "section.preferences": "Launcher Preferences",
+    "control.gamescope.title": {
+      "text": "Gamescope Compositor",
+      "keywords": ["steam deck", "wayland", "nested", "upscale"]
+    },
+    "control.gamescope.subtitle": "Wrap launches in Gamescope on Linux desktops and Steam Deck.",
+    "opt.aa.off": "Off",
+    "opt.aa.msaa_4x": "4x MSAA",
+    "opt.aa.metalfx": "MetalFX Upscaling",
+    "control.widescreen_hud.title": {
+      "text": "Widescreen HUD Scaling",
+      "keywords": ["aspect ratio", "ultrawide", "ui scale"]
+    },
+    "control.widescreen_hud.subtitle": "Keep compass and dialogue panels proportional on 16:9 and 21:9 screens.",
+    "control.draw_distance.title": {
+      "text": "Draw Distance",
+      "keywords": ["lod", "horizon", "terrain"]
+    },
+    "opt.draw.original": "Original",
+    "opt.draw.high": "High",
+    "opt.draw.ultra": "Ultra",
+    "opt.prompts.xbox": "Xbox",
+    "opt.prompts.playstation": "PlayStation",
+    "opt.prompts.steam_deck": "Steam Deck",
+    "control.modern_camera.title": {
+      "text": "Modern Free Camera",
+      "keywords": ["camera", "right stick", "look"]
+    },
+    "control.modern_camera.subtitle": "Disable aggressive auto-centering while exploring.",
+    "control.fix_physics.title": {
+      "text": "High-FPS Physics Fix",
+      "keywords": ["60fps", "120fps", "physics", "tick"]
+    },
+    "control.fix_physics.subtitle": "Decouple platforming physics from frame rate above 60 FPS.",
+    "control.cut_observatory.title": {
+      "text": "Restore Cut Observatory",
+      "keywords": ["bonus", "cut content", "sector"]
+    },
+    "control.cut_observatory.subtitle": "Enable the optional archival observatory prologue.",
+    "control.prepare_recomp.title": {
+      "text": "First-Run Preparation",
+      "keywords": ["recomp", "shaders", "cache", "prepare"]
+    },
+    "control.prepare_recomp.subtitle": "Run the streaming preparation task with Hide, Cancel, and log export.",
+    "control.prepare_recomp.button": "Prepare",
+    "control.mod_packs.title": {
+      "text": "Installed Mod Packs",
+      "keywords": ["mods", "addons", "load order", "pak"]
+    },
+    "control.mod_packs.subtitle": "Toggle and reorder optional showcase resource packs.",
+    "control.check_updates.title": {
+      "text": "Check for Updates",
+      "keywords": ["release", "version", "github", "updater"]
+    },
+    "control.check_updates.subtitle": "Verify GitHub Releases over HTTPS with SHA-256 checksum checks.",
+    "control.check_updates.button": "Check",
+    "hosting.group.mission": "Expedition Rules",
+    "hosting.group.safety": "Comfort & Pacing",
+    "hosting.mode.coop.name": "Co-op Expedition",
+    "hosting.mode.coop.help": "Explore star sectors together with shared discoveries.",
+    "hosting.mode.relay_race.name": "Beacon Relay Race",
+    "hosting.mode.relay_race.help": "Race between orbital beacons against a shared timer.",
+    "hosting.world.atlas_station": "Atlas Station",
+    "hosting.world.amber_crater": "Amber Crater",
+    "hosting.world.ice_ring": "Outer Ice Ring",
+    "hosting.rule.shared_loot": "Shared Discoveries",
+    "hosting.rule.shared_loot.help": "Credit scanned artifacts to the whole crew.",
+    "hosting.rule.friendly_collision": "Ship Bumper Physics",
+    "hosting.rule.beacon_minutes": "Relay Time Limit",
+    "hosting.rule.beacon_5": "5 Minutes",
+    "hosting.rule.beacon_10": "10 Minutes",
+    "hosting.rule.beacon_15": "15 Minutes",
+    "hosting.rule.atmosphere": "Atmosphere Rendering",
+    "hosting.rule.atmosphere.standard": "Standard",
+    "hosting.rule.atmosphere.volumetric": "Volumetric Nebula"
+  }
+}

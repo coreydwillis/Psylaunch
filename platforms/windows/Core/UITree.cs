@@ -312,53 +312,10 @@ namespace Psylaunch
 
         public static void DetectGameEditionStatus(RuntimeSession session, out bool ready, out string title, out string subtitle)
         {
-            var manifest = session.Manifest;
-            object rawInst;
-            IDictionary<string, object> instCap = manifest.Capabilities != null && manifest.Capabilities.TryGetValue("installer", out rawInst)
-                ? rawInst as IDictionary<string, object> : null;
-            object rawMarkers;
-            var markers = instCap != null && instCap.TryGetValue("fileMarkers", out rawMarkers) ? rawMarkers as IList<object> : null;
-            ready = Directory.Exists(session.GameDir);
-            if (ready && markers != null)
-            {
-                foreach (var m in markers)
-                {
-                    var name = m as string;
-                    if (!string.IsNullOrEmpty(name) && !File.Exists(Path.Combine(session.GameDir, name)) && !Directory.Exists(Path.Combine(session.GameDir, name)))
-                    {
-                        ready = false;
-                        break;
-                    }
-                }
-            }
-            if (!ready)
-            {
-                title = UiStr(manifest, "ui.home.status.missing_game", "No game folder selected");
-                subtitle = "";
-                return;
-            }
-            string edLabel = "";
-            object rawEds;
-            if (instCap != null && instCap.TryGetValue("editions", out rawEds) && rawEds is IList<object>)
-            {
-                foreach (var item in (IList<object>)rawEds)
-                {
-                    var d = item as IDictionary<string, object>;
-                    object st, idObj;
-                    if (d != null && d.TryGetValue("status", out st) && string.Equals(st as string, "supported", StringComparison.Ordinal)
-                        && d.TryGetValue("id", out idObj) && idObj is string)
-                    {
-                        string lbl;
-                        if (manifest.Editions != null && manifest.Editions.TryGetValue((string)idObj, out lbl))
-                        {
-                            edLabel = lbl;
-                            break;
-                        }
-                    }
-                }
-            }
-            title = UiStr(manifest, "ui.home.status.ready", "Ready to launch");
-            subtitle = string.IsNullOrEmpty(edLabel) ? "<GAME_DIR>" : edLabel;
+            var res = GameInstaller.VerifyGameEdition(session.GameDir, session.Manifest, null, null, false);
+            ready = res.Ready;
+            title = res.Title;
+            subtitle = res.Subtitle;
         }
 
         static List<object> SerializeChoices(IList<ChoiceOption> choices)

@@ -511,16 +511,51 @@ def lint_game_dir(
     capabilities = launcher.get("capabilities") or {}
     if isinstance(capabilities, dict):
         installer = capabilities.get("installer") or {}
-        for idx, edition in enumerate(installer.get("editions") or []):
-            if isinstance(edition, dict):
-                _resolve_string(
-                    edition.get("labelKey", ""),
-                    f"capabilities.installer.editions[{idx}].labelKey",
-                    strings,
-                    std_strings,
-                    False,
-                    errors,
-                )
+        if isinstance(installer, dict):
+            for idx, edition in enumerate(installer.get("editions") or []):
+                if isinstance(edition, dict):
+                    _resolve_string(
+                        edition.get("labelKey", ""),
+                        f"capabilities.installer.editions[{idx}].labelKey",
+                        strings,
+                        std_strings,
+                        False,
+                        errors,
+                    )
+            for idx, dirname in enumerate(installer.get("installDirNames") or []):
+                if not isinstance(dirname, str) or not dirname or dirname.startswith(("/", "\\")) or "\x00" in dirname or re.match(r"^[A-Za-z]:", dirname) or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", dirname):
+                    errors.append(f"capabilities.installer.installDirNames[{idx}]: unsafe directory name {dirname!r}")
+            valid_sources = ("native", "steam", "gog", "crossover", "whisky", "heroic", "lutris", "bottles", "wine")
+            for idx, loc_rule in enumerate(installer.get("locators") or []):
+                rloc = f"capabilities.installer.locators[{idx}]"
+                if not isinstance(loc_rule, dict):
+                    errors.append(f"{rloc}: locator rule must be an object")
+                    continue
+                if loc_rule.get("source") not in valid_sources:
+                    errors.append(f"{rloc}.source: unknown locator source {loc_rule.get('source')!r}")
+                platforms = loc_rule.get("platforms")
+                if platforms is not None:
+                    if not isinstance(platforms, list) or not platforms:
+                        errors.append(f"{rloc}.platforms: must be a non-empty list")
+                    else:
+                        for p in platforms:
+                            if p not in ALL_PLATFORMS:
+                                errors.append(f"{rloc}.platforms: unknown platform {p!r}")
+                paths = loc_rule.get("paths")
+                if not isinstance(paths, list) or not paths:
+                    errors.append(f"{rloc}.paths: must be a non-empty list")
+                else:
+                    for pidx, lpath in enumerate(paths):
+                        if not isinstance(lpath, str) or not lpath.strip() or "\x00" in lpath or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", lpath):
+                            errors.append(f"{rloc}.paths[{pidx}]: unsafe or empty locator path {lpath!r}")
+        problem_report = capabilities.get("problemReport") or {}
+        if isinstance(problem_report, dict):
+            for idx, log_rel in enumerate(problem_report.get("logFiles") or []):
+                if not isinstance(log_rel, str) or not log_rel or not RELATIVE_PATH_RE.match(log_rel):
+                    errors.append(f"capabilities.problemReport.logFiles[{idx}]: path {log_rel!r} must be a safe relative path without traversal")
+            max_lines = problem_report.get("maxLogLines")
+            if max_lines is not None and (isinstance(max_lines, bool) or not isinstance(max_lines, int) or not (20 <= max_lines <= 10000)):
+                errors.append(f"capabilities.problemReport.maxLogLines: must be an integer between 20 and 10000 (got {max_lines!r})")
 
     if "settingsSchema" in launcher and isinstance(launcher["settingsSchema"], dict):
         _check_migrations(launcher["settingsSchema"], errors)

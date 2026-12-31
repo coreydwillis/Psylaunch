@@ -28,6 +28,48 @@ public struct LaunchPlan: Equatable {
     public let preflightWarnings: [String]
 }
 
+public final class PrepareCancelHandle {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var activeProcess: Process? = nil
+
+    public init() {}
+
+    public var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    public func attach(process: Process?) {
+        let shouldKill: Bool
+        lock.lock()
+        activeProcess = process
+        shouldKill = cancelled
+        lock.unlock()
+        if shouldKill, let proc = process, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    public func cancel() {
+        let proc: Process?
+        lock.lock()
+        cancelled = true
+        proc = activeProcess
+        lock.unlock()
+        if let proc, proc.isRunning {
+            let pid = proc.processIdentifier
+            proc.terminate()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(250)) {
+                if proc.isRunning && pid > 0 {
+                    _ = kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+}
+
 public final class GameAdapterRunner {
     public static let protocolVersion = 1
     public let command: [String]
@@ -194,8 +236,12 @@ public final class GameAdapterRunner {
         payload: [String: Any] = [:],
         secrets: [String] = [],
         timeoutMs overrideTimeoutMs: Int? = nil,
+        cancelHandle: PrepareCancelHandle? = nil,
         onProgress: ((Double, String, String) -> Void)? = nil
     ) throws -> AdapterResult {
+        if cancelHandle?.isCancelled == true {
+            return AdapterResult(ok: false, result: nil, errorCode: "canceled", errorMessage: "Preparation canceled", recoverable: true, stderr: "")
+        }
         let limitMs = overrideTimeoutMs ?? timeoutMs
         let reqData = try buildRequestData(hook: "prepare_install", gameDir: gameDir, dataDir: dataDir, settings: settings, payload: payload)
         let (proc, stdinPipe, stdoutPipe, stderrPipe) = buildProcess(hook: "prepare_install")
@@ -205,6 +251,8 @@ public final class GameAdapterRunner {
         } catch {
             throw AdapterError("Failed to start game adapter for 'prepare_install': \(Self.redactText(error.localizedDescription, secrets: secrets))")
         }
+        cancelHandle?.attach(process: proc)
+        defer { cancelHandle?.attach(process: nil) }
 
         let lock = NSLock()
         let group = DispatchGroup()
@@ -226,6 +274,10 @@ public final class GameAdapterRunner {
             var buffer = Data()
             let reader = stdoutPipe.fileHandleForReading
             while true {
+                if cancelHandle?.isCancelled == true {
+                    if proc.isRunning { proc.terminate() }
+                    return
+                }
                 let chunk = reader.availableData
                 if chunk.isEmpty { break }
                 buffer.append(chunk)
@@ -250,6 +302,9 @@ public final class GameAdapterRunner {
                             lock.unlock()
                         }
                     } catch {
+                        if cancelHandle?.isCancelled == true {
+                            return
+                        }
                         lock.lock()
                         parseError = error
                         lock.unlock()
@@ -305,10 +360,13 @@ public final class GameAdapterRunner {
         let finalStderr = stderrData
         lock.unlock()
 
+        let stderr = Self.redactText(String(decoding: finalStderr, as: UTF8.self), secrets: secrets)
+        if cancelHandle?.isCancelled == true {
+            return AdapterResult(ok: false, result: nil, errorCode: "canceled", errorMessage: "Preparation canceled", recoverable: true, stderr: stderr)
+        }
         if let finalParseError {
             throw AdapterError("prepare_install emitted invalid NDJSON: \(Self.redactText(finalParseError.localizedDescription, secrets: secrets))")
         }
-        let stderr = Self.redactText(String(decoding: finalStderr, as: UTF8.self), secrets: secrets)
         guard proc.terminationStatus == 0 else {
             throw AdapterError("prepare_install exited with code \(proc.terminationStatus): \(stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
         }

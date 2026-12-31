@@ -466,8 +466,8 @@ namespace Psylaunch.Shell
             Color fg = Selected ? Theme.Text : Theme.TextSecondary;
             Theme.DrawGlyph(e.Graphics, Glyph ?? Theme.GlyphSettings, Theme.Icon16, new Rectangle(Theme.S(10), 0, Theme.S(24), Height), fg);
             TextRenderer.DrawText(e.Graphics, Text, Selected ? Theme.BodyStrong : Theme.Body,
-                new Rectangle(Theme.S(38), 0, Width - Theme.S(46), Height), fg,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                new Rectangle(Theme.S(38), 0, Math.Max(10, Width - Theme.S(46)), Height), fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -536,19 +536,89 @@ namespace Psylaunch.Shell
         {
             _labels.Clear();
             _labels.AddRange(labels);
-            Width = IdealWidth();
+            int w = IdealWidth();
+            Size = new Size(w, Theme.S(32));
             Invalidate();
+        }
+
+        int[] MeasureSegmentWidths()
+        {
+            var widths = new int[_labels.Count];
+            for (int i = 0; i < _labels.Count; i++)
+            {
+                var sz = TextRenderer.MeasureText(_labels[i], Theme.BodyStrong, new Size(int.MaxValue, Theme.S(32)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                widths[i] = Math.Max(Theme.S(56), sz.Width + Theme.S(20));
+            }
+            return widths;
         }
 
         public int IdealWidth()
         {
             int total = 0;
-            foreach (var l in _labels)
-            {
-                var sz = TextRenderer.MeasureText(l, Font, new Size(int.MaxValue, Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                total += Math.Max(Theme.S(64), sz.Width + Theme.S(18));
-            }
+            foreach (int w in MeasureSegmentWidths()) total += w;
             return Math.Max(Theme.S(120), total + Theme.S(4));
+        }
+
+        Rectangle[] ComputeSegmentRects(int width, out int totalHeight)
+        {
+            int n = _labels.Count;
+            var rects = new Rectangle[n];
+            int rowH = Theme.S(28);
+            int pad = Theme.S(2);
+            if (n == 0)
+            {
+                totalHeight = Theme.S(32);
+                return rects;
+            }
+            int innerW = Math.Max(Theme.S(56), width - pad * 2);
+            var desired = MeasureSegmentWidths();
+            int singleRowTotal = 0;
+            foreach (int w in desired) singleRowTotal += w;
+
+            if (singleRowTotal <= innerW)
+            {
+                int extra = innerW - singleRowTotal;
+                int x = pad;
+                for (int i = 0; i < n; i++)
+                {
+                    int add = (i == n - 1) ? extra : (extra / (n - i));
+                    extra -= add;
+                    int segW = desired[i] + add;
+                    rects[i] = new Rectangle(x, pad, segW, rowH);
+                    x += segW;
+                }
+                totalHeight = rowH + pad * 2;
+                return rects;
+            }
+
+            // Wrap into multiple rows when the available width cannot hold all segments on one line.
+            int rx = pad;
+            int ry = pad;
+            for (int i = 0; i < n; i++)
+            {
+                int segW = Math.Min(desired[i], innerW);
+                if (rx > pad && rx + segW > pad + innerW)
+                {
+                    rx = pad;
+                    ry += rowH;
+                }
+                rects[i] = new Rectangle(rx, ry, segW, rowH);
+                rx += segW;
+            }
+            totalHeight = ry + rowH + pad;
+            return rects;
+        }
+
+        public void LayoutForWidth(int maxWidth)
+        {
+            int targetW = Math.Min(IdealWidth(), Math.Max(Theme.S(80), maxWidth));
+            int h;
+            ComputeSegmentRects(targetW, out h);
+            if (Width != targetW || Height != h)
+            {
+                Size = new Size(targetW, h);
+                Invalidate();
+            }
         }
 
         public int SelectedIndex
@@ -578,9 +648,16 @@ namespace Psylaunch.Shell
         {
             if (_labels.Count > 0)
             {
-                int segW = Math.Max(1, Width / _labels.Count);
-                int idx = Math.Min(_labels.Count - 1, Math.Max(0, e.X / segW));
-                SelectedIndex = idx;
+                int h;
+                var rects = ComputeSegmentRects(Width, out h);
+                for (int i = 0; i < rects.Length; i++)
+                {
+                    if (rects[i].Contains(e.Location))
+                    {
+                        SelectedIndex = i;
+                        break;
+                    }
+                }
             }
             base.OnMouseDown(e);
         }
@@ -589,15 +666,16 @@ namespace Psylaunch.Shell
         {
             Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.ControlRadius, Theme.ControlDisabled, Theme.ControlStroke);
             if (_labels.Count == 0) return;
-            int segW = Width / _labels.Count;
+            int h;
+            var rects = ComputeSegmentRects(Width, out h);
             for (int i = 0; i < _labels.Count; i++)
             {
-                var r = new Rectangle(i * segW + Theme.S(2), Theme.S(2), (i == _labels.Count - 1 ? Width - i * segW : segW) - Theme.S(4), Height - Theme.S(4));
+                var r = rects[i];
                 if (i == _selectedIndex)
                     Theme.DrawSurface(e.Graphics, r, Theme.ControlRadius, Enabled ? Theme.Accent : Theme.AccentDisabled, null);
                 Color fg = i == _selectedIndex ? Theme.OnAccent : (Enabled ? Theme.Text : Theme.TextDisabled);
                 TextRenderer.DrawText(e.Graphics, _labels[i], i == _selectedIndex ? Theme.BodyStrong : Theme.Body, r, fg,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }
         }
     }

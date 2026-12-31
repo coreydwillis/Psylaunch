@@ -45,6 +45,7 @@ namespace Psylaunch.Shell
         readonly string _dataDir;
         readonly Func<string> _gameDirFn;
         readonly Func<bool> _gameReadyFn;
+        readonly Dictionary<Control, int> _preferredWidths = new Dictionary<Control, int>();
         public string VerifiedAccessibleLabel { get; private set; }
         public string VerifiedAccessibleDescription { get; private set; }
         public bool DesiredVisible { get; private set; }
@@ -77,7 +78,11 @@ namespace Psylaunch.Shell
             SubtitleLabel = new InkLabel { Text = binding.Subtitle ?? "", Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false };
             Controls.Add(TitleLabel);
             Controls.Add(SubtitleLabel);
-            foreach (var c in RightControls) Controls.Add(c);
+            foreach (var c in RightControls)
+            {
+                _preferredWidths[c] = c.Width;
+                Controls.Add(c);
+            }
             if (SubPanel != null) Controls.Add(SubPanel);
 
             VerifiedAccessibleLabel = binding.Title;
@@ -117,15 +122,33 @@ namespace Psylaunch.Shell
 
         public int LayoutAtWidth(int width)
         {
-            Width = Math.Max(Theme.S(260), width);
+            Width = Math.Max(Theme.S(120), width);
             int padX = Theme.S(16), padY = Theme.S(12), gap = Theme.S(12);
+            int innerW = Math.Max(Theme.S(80), Width - padX * 2);
+
             int rightW = 0;
             foreach (var c in RightControls)
-                if (c.Visible) rightW += c.Width + Theme.S(6);
+            {
+                if (!c.Visible) continue;
+                var seg = c as SegmentedControl;
+                if (seg != null)
+                {
+                    seg.LayoutForWidth(innerW);
+                }
+                else
+                {
+                    int prefW;
+                    if (_preferredWidths.TryGetValue(c, out prefW))
+                        c.Width = Math.Min(prefW, innerW);
+                    else if (c.Width > innerW)
+                        c.Width = innerW;
+                }
+                rightW += c.Width + Theme.S(6);
+            }
             if (rightW > 0) rightW -= Theme.S(6);
 
-            bool stackVertically = rightW > (Width - padX * 2) * 55 / 100 && RightControls.Count > 0;
-            int labelW = stackVertically ? Math.Max(Theme.S(120), Width - padX * 2) : Math.Max(Theme.S(120), Width - padX * 2 - rightW - (rightW > 0 ? gap : 0));
+            bool stackVertically = rightW > innerW * 55 / 100 && RightControls.Count > 0;
+            int labelW = stackVertically ? innerW : Math.Max(Theme.S(80), innerW - rightW - (rightW > 0 ? gap : 0));
 
             int titleH = MeasureTextHeight(TitleLabel.Text, TitleLabel.Font, labelW);
             int subH = string.IsNullOrEmpty(SubtitleLabel.Text) ? 0 : MeasureTextHeight(SubtitleLabel.Text, SubtitleLabel.Font, labelW);
@@ -154,7 +177,7 @@ namespace Psylaunch.Shell
                     foreach (var c in RightControls)
                     {
                         if (!c.Visible) continue;
-                        if (rx > padX && rx + c.Width > Width - padX)
+                        if (rx > padX && rx + c.Width > padX + innerW)
                         {
                             rx = padX;
                             ry += maxH + Theme.S(6);
@@ -189,8 +212,8 @@ namespace Psylaunch.Shell
             if (SubPanel != null)
             {
                 int subTop = topBlockBottom + Theme.S(8);
-                int subPanelH = ControlsFactory.LayoutOrderedSubPanel(SubPanel, Width - padX * 2);
-                SubPanel.SetBounds(padX, subTop, Math.Max(Theme.S(100), Width - padX * 2), subPanelH);
+                int subPanelH = ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW);
+                SubPanel.SetBounds(padX, subTop, innerW, subPanelH);
                 totalH = SubPanel.Bottom + padY;
             }
             Height = Math.Max(Theme.S(52), totalH);
@@ -581,26 +604,67 @@ namespace Psylaunch.Shell
                 var row = item as Panel;
                 if (row == null) continue;
                 int pad = Theme.S(8);
+                int innerRowW = Math.Max(Theme.S(80), width - pad * 2);
                 int controlsW = 0;
+                int maxCtrlH = 0;
                 foreach (Control c in row.Controls)
-                    if (!(c is InkLabel)) controlsW += c.Width + Theme.S(6);
-                int labelW = Math.Max(Theme.S(100), width - pad * 2 - controlsW);
+                {
+                    if (c is InkLabel) continue;
+                    controlsW += c.Width + Theme.S(6);
+                    if (c.Height > maxCtrlH) maxCtrlH = c.Height;
+                }
+                if (controlsW > 0) controlsW -= Theme.S(6);
                 InkLabel title = null;
                 foreach (Control c in row.Controls) if (c is InkLabel) { title = (InkLabel)c; break; }
-                int th = title != null ? Math.Max(Theme.S(24), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : Theme.S(24);
-                int rowH = Math.Max(Theme.S(38), th + pad * 2);
-                row.SetBounds(0, y, width, rowH);
-                if (title != null) title.SetBounds(pad, (rowH - th) / 2, labelW, th);
-                int rx = width - pad;
-                for (int k = row.Controls.Count - 1; k >= 0; k--)
+
+                bool stackRow = controlsW > innerRowW * 60 / 100 || controlsW + Theme.S(100) > innerRowW;
+                if (stackRow)
                 {
-                    var c = row.Controls[k];
-                    if (c is InkLabel) continue;
-                    rx -= c.Width;
-                    c.Location = new Point(rx, (rowH - c.Height) / 2);
-                    rx -= Theme.S(6);
+                    int labelW = innerRowW;
+                    int th = title != null ? Math.Max(Theme.S(22), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : 0;
+                    int cy = pad;
+                    if (title != null)
+                    {
+                        title.SetBounds(pad, cy, labelW, th);
+                        cy += th + Theme.S(6);
+                    }
+                    int rx = pad;
+                    int lineH = 0;
+                    foreach (Control c in row.Controls)
+                    {
+                        if (c is InkLabel) continue;
+                        if (rx > pad && rx + c.Width > pad + innerRowW)
+                        {
+                            rx = pad;
+                            cy += lineH + Theme.S(6);
+                            lineH = 0;
+                        }
+                        c.Location = new Point(rx, cy);
+                        rx += c.Width + Theme.S(6);
+                        if (c.Height > lineH) lineH = c.Height;
+                    }
+                    int rowH = Math.Max(Theme.S(38), cy + lineH + pad);
+                    row.SetBounds(0, y, width, rowH);
+                    y += rowH + Theme.S(4);
                 }
-                y += rowH + Theme.S(4);
+                else
+                {
+                    int labelW = Math.Max(Theme.S(80), innerRowW - controlsW - (controlsW > 0 ? Theme.S(8) : 0));
+                    int th = title != null ? Math.Max(Theme.S(24), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : Theme.S(24);
+                    int rowH = Math.Max(Theme.S(38), Math.Max(th, maxCtrlH) + pad * 2);
+                    row.SetBounds(0, y, width, rowH);
+                    if (title != null) title.SetBounds(pad, (rowH - th) / 2, labelW, th);
+                    int rx = width - pad;
+                    for (int k = row.Controls.Count - 1; k >= 0; k--)
+                    {
+                        var c = row.Controls[k];
+                        if (c is InkLabel) continue;
+                        rx -= c.Width;
+                        c.Location = new Point(rx, (rowH - c.Height) / 2);
+                        rx -= Theme.S(6);
+                    }
+                    y += rowH + Theme.S(4);
+                }
             }
             return Math.Max(Theme.S(22), y);
         }

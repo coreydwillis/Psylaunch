@@ -355,6 +355,11 @@ namespace Psylaunch.Shell
 
         void LayoutChrome()
         {
+            if (ClientSize.Width > 0)
+            {
+                int targetSidebar = Math.Min(Theme.S(228), Math.Max(Theme.S(140), ClientSize.Width * 34 / 100));
+                if (_sidebar.Width != targetSidebar) _sidebar.Width = targetSidebar;
+            }
             int sp = Theme.S(12);
             int sw = _sidebar.ClientSize.Width;
             _brandLbl.SetBounds(sp, sp, Math.Max(Theme.S(60), sw - sp * 2), Theme.S(26));
@@ -401,8 +406,8 @@ namespace Psylaunch.Shell
         {
             List<KeyValuePair<InkLabel, List<RowCard>>> sections;
             if (!_tabSections.TryGetValue(tabId, out sections)) return;
-            int pad = Theme.S(20);
-            int contentW = Math.Max(Theme.S(300), page.ClientSize.Width - pad * 2 - SystemInformation.VerticalScrollBarWidth);
+            int pad = Math.Min(Theme.S(20), Math.Max(Theme.S(10), page.ClientSize.Width / 24));
+            int contentW = Math.Max(Theme.S(120), page.ClientSize.Width - pad * 2 - SystemInformation.VerticalScrollBarWidth);
             int y = Theme.S(16);
             int tabIdx = 0;
             foreach (var sec in sections)

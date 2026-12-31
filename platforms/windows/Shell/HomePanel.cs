@@ -223,13 +223,15 @@ namespace Psylaunch.Shell
 
         public void LayoutChildren()
         {
-            if (Width <= 0) return;
-            int pad = Theme.S(20);
-            int colW = Math.Min(Theme.S(660), Math.Max(Theme.S(340), Width - pad * 2));
-            int x = (Width - colW) / 2;
+            if (ClientSize.Width <= 0) return;
+            int pad = Math.Min(Theme.S(20), Math.Max(Theme.S(10), ClientSize.Width / 24));
+            int avail = Math.Max(Theme.S(120), ClientSize.Width - pad * 2 - SystemInformation.VerticalScrollBarWidth);
+            int colW = Math.Min(Theme.S(660), avail);
+            int x = Math.Max(pad, (ClientSize.Width - SystemInformation.VerticalScrollBarWidth - colW) / 2);
             int y = Theme.S(16);
 
             _rectHero = new Rectangle(x, y, colW, Theme.S(96));
+            _btnMenu.Width = Math.Min(_btnMenu.IdealWidth(76), Math.Max(Theme.S(48), colW / 3));
             _btnMenu.SetBounds(_rectHero.Right - _btnMenu.Width - Theme.S(16), _rectHero.Y + (_rectHero.Height - _btnMenu.Height) / 2, _btnMenu.Width, _btnMenu.Height);
             y = _rectHero.Bottom + Theme.S(14);
 
@@ -251,6 +253,7 @@ namespace Psylaunch.Shell
 
             y += Theme.S(8);
             _rectFooter = new Rectangle(x, y, colW, Theme.S(64));
+            BtnChooseGame.Width = Math.Min(BtnChooseGame.IdealWidth(118), Math.Max(Theme.S(64), colW / 2));
             BtnChooseGame.SetBounds(_rectFooter.Right - BtnChooseGame.Width - Theme.S(14), _rectFooter.Y + (_rectFooter.Height - BtnChooseGame.Height) / 2, BtnChooseGame.Width, BtnChooseGame.Height);
             AutoScrollMinSize = new Size(0, _rectFooter.Bottom + Theme.S(20));
         }
@@ -268,15 +271,15 @@ namespace Psylaunch.Shell
             }
 
             int hx = _rectHero.X + Theme.S(20);
-            int hw = Math.Max(Theme.S(120), _btnMenu.Left - hx - Theme.S(12));
+            int hw = Math.Max(Theme.S(80), _btnMenu.Left - hx - Theme.S(12));
             int hy = _rectHero.Y + Theme.S(14);
             if (!string.IsNullOrEmpty(_manifest.ProductEyebrow))
             {
-                TextRenderer.DrawText(g, _manifest.ProductEyebrow, Theme.Caption, new Rectangle(hx, hy, hw, Theme.S(18)), Color.FromArgb(205, 248, 250, 252), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, _manifest.ProductEyebrow, Theme.Caption, new Rectangle(hx, hy, hw, Theme.S(18)), Color.FromArgb(205, 248, 250, 252), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
                 hy += Theme.S(18);
             }
             var titleSz = TextRenderer.MeasureText(_manifest.ProductName, Theme.Subtitle, new Size(hw, Theme.S(30)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, _manifest.ProductName, Theme.Subtitle, new Rectangle(hx, hy, Math.Min(hw, titleSz.Width + Theme.S(4)), Theme.S(28)), Color.White, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, _manifest.ProductName, Theme.Subtitle, new Rectangle(hx, hy, Math.Min(hw, titleSz.Width + Theme.S(4)), Theme.S(28)), Color.White, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             if (!string.IsNullOrEmpty(_manifest.ProductVersion))
             {
                 string ver = "v" + _manifest.ProductVersion;
@@ -291,7 +294,7 @@ namespace Psylaunch.Shell
             }
             hy += Theme.S(28);
             if (!string.IsNullOrEmpty(_manifest.ProductSubtitle))
-                TextRenderer.DrawText(g, _manifest.ProductSubtitle, Theme.Body, new Rectangle(hx, hy, hw, Theme.S(22)), Color.FromArgb(220, 248, 250, 252), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, _manifest.ProductSubtitle, Theme.Body, new Rectangle(hx, hy, hw, Theme.S(22)), Color.FromArgb(220, 248, 250, 252), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
 
             Theme.DrawSurface(g, _rectFooter, Theme.OverlayRadius, Theme.Card, Theme.CardStroke);
             int fx = _rectFooter.X + Theme.S(16);

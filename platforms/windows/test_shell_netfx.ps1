@@ -34,7 +34,11 @@ foreach ($scaleSpec in @(@("dpi-100", "1.0"), @("dpi-150", "1.5"), @("dpi-200", 
     New-Item -ItemType Directory -Force -Path $sub | Out-Null
     foreach ($theme in "light", "dark") {
         $p = Start-Process $exe -ArgumentList "--demo", "`"$demo`"", "/theme=$theme", "/scale=$($scaleSpec[1])", "--snapshot", "`"$sub`"" -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "Snapshot failed ($theme @ $($scaleSpec[1])x, exit $($p.ExitCode))" }
+        if ($p.ExitCode -ne 0) {
+            $layoutFile = Join-Path $sub "windows-layout-$theme.json"
+            if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+            throw "Snapshot failed ($theme @ $($scaleSpec[1])x, exit $($p.ExitCode))"
+        }
     }
     & $py (Join-Path $root "tools\check_snapshots.py") --manifest $demo --platform windows --dir $sub
     if ($LASTEXITCODE -ne 0) { throw "Snapshot validation failed for $($scaleSpec[0])" }
@@ -45,7 +49,11 @@ $stressDir = Join-Path $OutputDirectory "stress"
 New-Item -ItemType Directory -Force -Path $stressDir | Out-Null
 foreach ($theme in "light", "dark") {
     $p = Start-Process $exe -ArgumentList "--demo", "`"$stress`"", "/theme=$theme", "/scale=1.0", "--snapshot", "`"$stressDir`"" -Wait -PassThru
-    if ($p.ExitCode -ne 0) { throw "Stress snapshot failed ($theme, exit $($p.ExitCode))" }
+    if ($p.ExitCode -ne 0) {
+        $layoutFile = Join-Path $stressDir "windows-layout-$theme.json"
+        if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+        throw "Stress snapshot failed ($theme, exit $($p.ExitCode))"
+    }
 }
 & $py (Join-Path $root "tools\check_snapshots.py") --manifest $stress --platform windows --dir $stressDir
 if ($LASTEXITCODE -ne 0) { throw "Stress snapshot validation failed" }

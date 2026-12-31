@@ -673,7 +673,26 @@ namespace Psylaunch.Shell
                         if (IsDisposed || !IsHandleCreated) return;
                         BeginInvoke((Action)(() =>
                         {
-                            SetStatus(Ui("ui.update.install_restart", "Install & Restart") + ": " + upd.Tag);
+                            try
+                            {
+                                string[] rawArgs = Environment.GetCommandLineArgs();
+                                var forwardArgs = new List<string>();
+                                for (int i = 1; i < rawArgs.Length; i++) forwardArgs.Add(rawArgs[i]);
+                                var psi = new ProcessStartInfo(Application.ExecutablePath)
+                                {
+                                    WorkingDirectory = installDir,
+                                    UseShellExecute = true,
+                                    Arguments = GameAdapterRunner.JoinQuotedArgs(forwardArgs),
+                                };
+                                var restarted = Process.Start(psi);
+                                if (restarted == null)
+                                    throw new InvalidOperationException("Failed to relaunch updated application.");
+                                Application.Exit();
+                            }
+                            catch (Exception relaunchEx)
+                            {
+                                SetStatus(relaunchEx.Message);
+                            }
                         }));
                     }
                     catch (Exception ex)

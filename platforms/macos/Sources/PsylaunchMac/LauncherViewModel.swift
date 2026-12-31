@@ -253,8 +253,18 @@ final class LauncherViewModel: ObservableObject {
                     _ = try txMgr.applyDmgUpdate(dmgURL: dlURL, targetAppURL: targetApp, newVersion: upd.tag)
                     Task { @MainActor in
                         guard let self else { return }
-                        self.statusMessage = "\(self.ui("ui.update.install_restart", fallback: "Install & Restart")): \(upd.tag)"
-                        self.bump()
+                        let config = NSWorkspace.OpenConfiguration()
+                        config.createsNewApplicationInstance = true
+                        NSWorkspace.shared.openApplication(at: targetApp, configuration: config) { _, launchError in
+                            Task { @MainActor in
+                                if let launchError {
+                                    self.statusMessage = launchError.localizedDescription
+                                    self.bump()
+                                } else {
+                                    NSApp.terminate(nil)
+                                }
+                            }
+                        }
                     }
                 } catch {
                     Task { @MainActor in

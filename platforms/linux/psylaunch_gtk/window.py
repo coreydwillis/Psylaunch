@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -834,8 +835,25 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     return
                 finally:
                     dl_path.unlink(missing_ok=True)
-                msg = f"{self.ui.get('ui.update.install_restart', 'Install & Restart')}: {upd.tag}"
-                GLib.idle_add(self._set_status, msg)
+                def _relaunch() -> bool:
+                    try:
+                        argv = (
+                            [sys.executable, *sys.argv[1:]]
+                            if getattr(sys, "frozen", False)
+                            else [sys.executable, "-m", "psylaunch_gtk", *sys.argv[1:]]
+                        )
+                        subprocess.Popen(argv, close_fds=True, start_new_session=True)
+                    except OSError as exc:
+                        self._set_status(str(exc))
+                        return False
+                    app = self.get_application()
+                    if app is not None:
+                        app.quit()
+                    else:
+                        self.close()
+                    return False
+
+                GLib.idle_add(_relaunch)
 
             threading.Thread(target=_install, daemon=True).start()
             return

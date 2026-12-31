@@ -112,6 +112,12 @@ final class Phase3LifecycleTests: XCTestCase {
                 )
             )
             XCTAssertFalse(unarCalled)
+
+            let unknownGame = td.appendingPathComponent("unknown_game")
+            try FileManager.default.createDirectory(at: unknownGame, withIntermediateDirectories: true)
+            try Data("unknown-bytes".utf8).write(to: unknownGame.appendingPathComponent("starlight_core.pak"))
+            let edRes = GameInstaller.verifyGameEdition(gameDir: unknownGame, manifest: manifest, invokeAdapter: false)
+            XCTAssertEqual(edRes.status, "unknown")
         }
     }
 

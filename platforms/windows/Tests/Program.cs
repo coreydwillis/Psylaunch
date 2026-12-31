@@ -623,6 +623,10 @@ namespace PsylaunchTests
                 try { GameInstaller.ValidateArchiveEntryPath(Path.Combine(td, "out"), "../escape.dll"); }
                 catch { blockedTraversal = true; }
                 Assert(blockedTraversal, "Traversal entry was not blocked");
+
+                // Unmatched copy against manifest with hashed editions + unhashed fallback returns unknown
+                var edUnknown = GameInstaller.VerifyGameEdition(gogGame, manifest, null, null, false);
+                Assert(edUnknown.Ready && edUnknown.Status == "unknown", "Expected unknown status instead of unhashed fallback");
             });
 
             // Problem Report golden redaction

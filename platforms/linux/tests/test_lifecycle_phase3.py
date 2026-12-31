@@ -150,6 +150,11 @@ class Phase3LifecycleTests(unittest.TestCase):
             r_adapter = verify_game_edition(game_dir, manifest, adapter_runner=runner, data_dir=Path(td), invoke_adapter=True)
             self.assertEqual((r_adapter.ready, r_adapter.status), (True, "supported"))
 
+            # Manifest with both hashed editions and unhashed fallback must still classify unknown hashes as unknown
+            showcase_manifest = load_manifest(SHOWCASE_DIR, platform="linux", std_catalog_path=STD_PATH)
+            r_showcase_unknown = verify_game_edition(game_dir, showcase_manifest, invoke_adapter=False)
+            self.assertEqual((r_showcase_unknown.ready, r_showcase_unknown.status), (True, "unknown"))
+
     def test_gog_installer_parts_traversal_and_extract(self) -> None:
         manifest = load_manifest(SHOWCASE_DIR, platform="linux", std_catalog_path=STD_PATH)
         with tempfile.TemporaryDirectory() as td:

@@ -80,6 +80,17 @@ public enum ProblemReportGenerator {
         return lines.joined(separator: "\n")
     }
 
+    public static func collectEnvSecrets() -> [String] {
+        var out: [String] = []
+        for (k, v) in ProcessInfo.processInfo.environment {
+            let low = k.lowercased()
+            if sensitiveKeyParts.contains(where: { low.contains($0) }) && v.count >= 4 {
+                out.append(v)
+            }
+        }
+        return out
+    }
+
     public static func generate(
         manifest: ResolvedManifest,
         dataDir: URL,
@@ -95,13 +106,7 @@ public enum ProblemReportGenerator {
         let maxLines = JsonValues.asInt(prCap?["maxLogLines"]) ?? 500
         let logFiles = (prCap?["logFiles"] as? [String]) ?? []
 
-        var allSecrets = extraSecrets
-        for (k, v) in ProcessInfo.processInfo.environment {
-            let low = k.lowercased()
-            if sensitiveKeyParts.contains(where: { low.contains($0) }) && v.count >= 4 {
-                allSecrets.append(v)
-            }
-        }
+        let allSecrets = collectEnvSecrets() + extraSecrets
 
         var lines: [String] = [
             "\(manifest.productName) Problem Report",

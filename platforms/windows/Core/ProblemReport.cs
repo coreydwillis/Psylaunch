@@ -133,6 +133,18 @@ namespace Psylaunch
             }
         }
 
+        public static List<string> CollectEnvSecrets()
+        {
+            var secrets = new List<string>();
+            foreach (DictionaryEntry de in Environment.GetEnvironmentVariables())
+            {
+                string k = de.Key == null ? "" : de.Key.ToString();
+                string v = de.Value == null ? "" : de.Value.ToString();
+                if (IsSensitiveKey(k) && v.Length >= 4) secrets.Add(v);
+            }
+            return secrets;
+        }
+
         public static string Generate(
             ResolvedManifest manifest,
             string dataDir,
@@ -161,14 +173,8 @@ namespace Psylaunch
             }
 
             string home = !string.IsNullOrEmpty(homeDir) ? homeDir : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var allSecrets = new List<string>();
+            var allSecrets = CollectEnvSecrets();
             if (extraSecrets != null) allSecrets.AddRange(extraSecrets);
-            foreach (DictionaryEntry de in Environment.GetEnvironmentVariables())
-            {
-                string k = de.Key == null ? "" : de.Key.ToString();
-                string v = de.Value == null ? "" : de.Value.ToString();
-                if (IsSensitiveKey(k) && v.Length >= 4) allSecrets.Add(v);
-            }
 
             var lines = new List<string>
             {

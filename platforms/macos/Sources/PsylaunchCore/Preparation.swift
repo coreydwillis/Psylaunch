@@ -59,12 +59,13 @@ public final class PreparationCoordinator {
         lock.lock()
         let raw = logLines.isEmpty ? "" : (logLines.joined(separator: "\n") + "\n")
         lock.unlock()
+        let mergedSecrets = ProblemReportGenerator.collectEnvSecrets() + extraSecrets
         return ProblemReportGenerator.redact(
             raw,
             home: homeDir.path,
             gameDir: gameDir?.path ?? "",
             dataDir: dataDir.path,
-            extraSecrets: extraSecrets,
+            extraSecrets: mergedSecrets,
             customPatterns: customPatterns
         )
     }

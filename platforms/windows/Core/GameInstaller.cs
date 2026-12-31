@@ -588,7 +588,7 @@ namespace Psylaunch
                 }
                 if (allMatch) return MakeEdition(ed, manifest);
             }
-            if (fallback.Count > 0) return MakeEdition(fallback[0], manifest);
+            if (hashed.Count == 0 && fallback.Count > 0) return MakeEdition(fallback[0], manifest);
             if (hashed.Count > 0)
                 return new EditionVerification { Ready = true, Status = "unknown", Title = Ui(manifest, "ui.home.status.unknown_edition", "Unverified game copy"), Subtitle = "<GAME_DIR>" };
             return new EditionVerification { Ready = true, Status = "supported", Title = Ui(manifest, "ui.home.status.ready", "Ready to launch"), Subtitle = "<GAME_DIR>" };

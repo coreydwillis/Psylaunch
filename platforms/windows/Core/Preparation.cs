@@ -121,7 +121,9 @@ namespace Psylaunch
             {
                 raw = _logLines.Count == 0 ? "" : string.Join("\n", _logLines.ToArray()) + "\n";
             }
-            return ProblemReportGenerator.Redact(raw, HomeDir, GameDir, DataDir, extraSecrets, CustomPatterns);
+            var mergedSecrets = ProblemReportGenerator.CollectEnvSecrets();
+            if (extraSecrets != null) mergedSecrets.AddRange(extraSecrets);
+            return ProblemReportGenerator.Redact(raw, HomeDir, GameDir, DataDir, mergedSecrets, CustomPatterns);
         }
 
         public void ExportFailureLog(string destPath, IList<string> extraSecrets = null)

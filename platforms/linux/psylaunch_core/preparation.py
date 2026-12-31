@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .adapter import AdapterError, GameAdapterRunner
-from .problem_report import redact_report_text
+from .problem_report import _collect_env_secrets, redact_report_text
 
 
 def cleanup_partial_outputs(data_dir: Path) -> None:
@@ -57,12 +57,13 @@ class PreparationCoordinator:
     def current_log(self, extra_secrets: list[str] | None = None) -> str:
         with self._lock:
             raw = "\n".join(self._log_lines) + ("\n" if self._log_lines else "")
+        merged_secrets = [*_collect_env_secrets(), *(extra_secrets or [])]
         return redact_report_text(
             raw,
             home=str(self.home_dir),
             game_dir=str(self.game_dir) if self.game_dir else "",
             data_dir=str(self.data_dir),
-            extra_secrets=extra_secrets,
+            extra_secrets=merged_secrets,
             custom_patterns=self.custom_patterns,
         )
 

@@ -410,7 +410,7 @@ public enum GameInstaller {
                 return makeEditionResult(ed, manifest: manifest)
             }
         }
-        if let first = fallback.first {
+        if hashed.isEmpty, let first = fallback.first {
             return makeEditionResult(first, manifest: manifest)
         }
         if !hashed.isEmpty {

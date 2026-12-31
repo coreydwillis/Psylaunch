@@ -509,7 +509,10 @@
           "minItems": 1,
           "items": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "not": {
+              "pattern": "(^|[\\\\/])\\.\\.([\\\\/]|$)"
+            }
           }
         }
       }

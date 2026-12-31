@@ -32,4 +32,4 @@ jobs:
           python3 -m unittest discover -s tests -v
       - name: Check docs and manifests have no em dashes
         run: |
-          ! grep -rn $'\u2014' README.md AGENTS.md CLAUDE.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md docs schemas core demo-game tools tests
+          ! git grep -n $'\u2014'

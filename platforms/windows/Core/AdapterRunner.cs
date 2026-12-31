@@ -185,7 +185,9 @@ namespace Psylaunch
 
                 Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync();
                 Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
-                proc.StandardInput.Write(body);
+                byte[] reqBytes = new UTF8Encoding(false).GetBytes(body);
+                proc.StandardInput.BaseStream.Write(reqBytes, 0, reqBytes.Length);
+                proc.StandardInput.BaseStream.Flush();
                 proc.StandardInput.Close();
 
                 if (!proc.WaitForExit(limit))
@@ -261,7 +263,9 @@ namespace Psylaunch
                     }
                 });
 
-                proc.StandardInput.Write(body);
+                byte[] reqBytes = new UTF8Encoding(false).GetBytes(body);
+                proc.StandardInput.BaseStream.Write(reqBytes, 0, reqBytes.Length);
+                proc.StandardInput.BaseStream.Flush();
                 proc.StandardInput.Close();
 
                 if (!proc.WaitForExit(limit))

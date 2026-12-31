@@ -496,13 +496,74 @@ public final class RuntimeSession {
         }
     }
 
+    public func isVisible(_ pred: [String: Any]?) -> Bool {
+        ManifestLoader.evaluatePredicate(pred, getSetting: getValue, getCapability: manifest.capabilityEnabled)
+    }
+
     public func isControlEnabled(_ ctrl: ControlSpec) -> Bool {
         ManifestLoader.evaluatePredicate(ctrl.enabledWhen, getSetting: getValue, getCapability: manifest.capabilityEnabled)
+    }
+
+    public func getHostingMode() -> String {
+        guard let hosting = manifest.hosting, let first = hosting.modes.first else { return "" }
+        if let val = jsonStore.get("hosting.mode", fallback: first.id) as? String,
+           hosting.modes.contains(where: { $0.id == val }) {
+            return val
+        }
+        return first.id
+    }
+
+    public func setHostingMode(_ modeId: String, save: Bool = true) throws {
+        jsonStore.set("hosting.mode", value: modeId, ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    public func getHostingWorld() -> String {
+        guard let hosting = manifest.hosting, let first = hosting.worlds.first else { return "" }
+        if let val = jsonStore.get("hosting.world", fallback: first.id) as? String,
+           hosting.worlds.contains(where: { $0.id == val }) {
+            return val
+        }
+        return first.id
+    }
+
+    public func setHostingWorld(_ worldId: String, save: Bool = true) throws {
+        jsonStore.set("hosting.world", value: worldId, ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    public func getHostingRule(_ ruleKey: String) -> Any? {
+        let def = manifest.hosting?.rules.first(where: { $0.key == ruleKey })?.defaultValue
+        return jsonStore.get("hosting.rule.\(ruleKey)", fallback: def)
+    }
+
+    public func setHostingRule(_ ruleKey: String, value: Any?, save: Bool = true) throws {
+        jsonStore.set("hosting.rule.\(ruleKey)", value: value, ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    @discardableResult
+    public func restoreHostingDefaults(save: Bool = true) throws -> Bool {
+        guard let hosting = manifest.hosting else { return false }
+        if let first = hosting.modes.first {
+            jsonStore.set("hosting.mode", value: first.id, ephemeral: false)
+        }
+        if let first = hosting.worlds.first {
+            jsonStore.set("hosting.world", value: first.id, ephemeral: false)
+        }
+        for rule in hosting.rules {
+            jsonStore.set("hosting.rule.\(rule.key)", value: rule.defaultValue, ephemeral: false)
+        }
+        if save { try jsonStore.save() }
+        return true
     }
 
     @discardableResult
     public func restoreTabDefaults(_ tabId: String, save: Bool = true) throws -> Bool {
         guard let tab = manifest.tab(id: tabId), tab.restoreDefaults else { return false }
+        if tab.kind == "hosting" {
+            return try restoreHostingDefaults(save: save)
+        }
         var touchedJson = false
         var touchedIni = Set<URL>()
         for sec in tab.sections {

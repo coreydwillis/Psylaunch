@@ -1,0 +1,238 @@
+// MIT License - Copyright (c) 2026 Psylaunch contributors
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+namespace Psylaunch.Shell
+{
+    static class Program
+    {
+        static string FindRepoRoot()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            for (int i = 0; i < 8 && !string.IsNullOrEmpty(dir); i++)
+            {
+                if (File.Exists(Path.Combine(dir, "demo-game", "launcher.json"))) return dir;
+                dir = Path.GetDirectoryName(dir);
+            }
+            dir = Directory.GetCurrentDirectory();
+            for (int i = 0; i < 8 && !string.IsNullOrEmpty(dir); i++)
+            {
+                if (File.Exists(Path.Combine(dir, "demo-game", "launcher.json"))) return dir;
+                dir = Path.GetDirectoryName(dir);
+            }
+            return Directory.GetCurrentDirectory();
+        }
+
+        static int RunHeadlessPlay(RuntimeSession session, GameAdapterRunner runner, bool dryRun, string planOut)
+        {
+            var plan = session.AssembleLaunchPlan(runner);
+            var argsObj = new List<object>();
+            foreach (var a in plan.Args) argsObj.Add(a);
+            var envObj = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var kv in plan.Env) envObj[kv.Key] = kv.Value;
+            var warnObj = new List<object>();
+            foreach (var w in plan.PreflightWarnings) warnObj.Add(w);
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "executable", plan.Executable },
+                { "args", argsObj },
+                { "cwd", plan.Cwd },
+                { "env", envObj },
+                { "preflightWarnings", warnObj },
+            };
+            if (!string.IsNullOrEmpty(planOut))
+                AtomicFiles.WriteText(planOut, MiniJson.Write(payload, true));
+            if (dryRun) return 0;
+
+            string exe = plan.Executable;
+            if (!string.IsNullOrEmpty(exe) && !Path.IsPathRooted(exe))
+            {
+                string local = Path.Combine(plan.Cwd, exe);
+                if (File.Exists(local)) exe = local;
+            }
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return 1;
+            var psi = new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = plan.Cwd,
+                UseShellExecute = false,
+            };
+            var quoted = new List<string>();
+            foreach (var a in plan.Args) quoted.Add(a.Contains(" ") ? "\"" + a + "\"" : a);
+            psi.Arguments = string.Join(" ", quoted.ToArray());
+            foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+            using (var proc = Process.Start(psi))
+            {
+                if (proc == null) return 1;
+                proc.WaitForExit();
+                return proc.ExitCode;
+            }
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            string manifestArg = null;
+            bool isDemo = false;
+            string dataDirArg = null;
+            string gameDirArg = null;
+            string stdArg = null;
+            string envArg = "native";
+            string themeArg = "system";
+            float? scaleOverride = null;
+            bool play = false;
+            bool dryRun = false;
+            string planOut = null;
+            string dumpPath = null;
+            string snapDir = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a == "--manifest" && i + 1 < args.Length) manifestArg = args[++i];
+                else if (a == "--demo" && i + 1 < args.Length) { manifestArg = args[++i]; isDemo = true; }
+                else if (a == "--data-dir" && i + 1 < args.Length) dataDirArg = args[++i];
+                else if (a == "--game-dir" && i + 1 < args.Length) gameDirArg = args[++i];
+                else if (a == "--std-catalog" && i + 1 < args.Length) stdArg = args[++i];
+                else if (a == "--environment" && i + 1 < args.Length) envArg = args[++i];
+                else if (a == "--theme" && i + 1 < args.Length) themeArg = args[++i];
+                else if (a.StartsWith("/theme=", StringComparison.OrdinalIgnoreCase)) themeArg = a.Substring(7);
+                else if (a == "--light") themeArg = "light";
+                else if (a == "--dark") themeArg = "dark";
+                else if (a == "--scale" && i + 1 < args.Length)
+                {
+                    float s;
+                    if (float.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out s)) scaleOverride = s;
+                }
+                else if (a.StartsWith("/scale=", StringComparison.OrdinalIgnoreCase))
+                {
+                    float s;
+                    if (float.TryParse(a.Substring(7), NumberStyles.Float, CultureInfo.InvariantCulture, out s)) scaleOverride = s;
+                }
+                else if (a == "--play") play = true;
+                else if (a == "--dry-run") dryRun = true;
+                else if (a == "--launch-plan-out" && i + 1 < args.Length) planOut = args[++i];
+                else if (a == "--dump-ui-tree" && i + 1 < args.Length) dumpPath = args[++i];
+                else if (a == "--snapshot" && i + 1 < args.Length) snapDir = args[++i];
+            }
+
+            string root = FindRepoRoot();
+            if (string.IsNullOrEmpty(manifestArg))
+            {
+                manifestArg = Path.Combine(root, "demo-game");
+                isDemo = true;
+            }
+            string stdPath = !string.IsNullOrEmpty(stdArg) ? Path.GetFullPath(stdArg) : Path.Combine(root, "core", "std_controls.json");
+
+            if (scaleOverride.HasValue) Theme.ApplyScale(scaleOverride.Value);
+            Theme.SetThemeOverride(themeArg);
+
+            string tempToClean = null;
+            try
+            {
+                var manifest = ManifestLoader.Load(manifestArg, "windows", envArg, stdPath);
+                GameAdapterRunner runner = null;
+                if (manifest.Adapter != null)
+                {
+                    object cmdObj;
+                    if (manifest.Adapter.TryGetValue("command", out cmdObj) && cmdObj is IList<object>)
+                    {
+                        var cmd = new List<string>();
+                        foreach (var c in (IList<object>)cmdObj) cmd.Add(c.ToString());
+                        object tObj;
+                        int timeoutMs = manifest.Adapter.TryGetValue("timeoutMs", out tObj) && MiniJson.IsNumber(tObj)
+                            ? Convert.ToInt32(tObj, CultureInfo.InvariantCulture) : 15000;
+                        if (cmd.Count > 0)
+                            runner = new GameAdapterRunner(cmd, manifest.ManifestDir, manifest.Platform, manifest.Environment, timeoutMs);
+                    }
+                }
+
+                string dataDir;
+                if (!string.IsNullOrEmpty(dataDirArg)) dataDir = Path.GetFullPath(dataDirArg);
+                else if (isDemo)
+                {
+                    tempToClean = Path.Combine(Path.GetTempPath(), "psylaunch-demo-" + Guid.NewGuid().ToString("N"));
+                    dataDir = tempToClean;
+                }
+                else
+                {
+                    object pidObj;
+                    string pid = manifest.Product != null && manifest.Product.TryGetValue("id", out pidObj) && pidObj is string ? (string)pidObj : "psylaunch";
+                    dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Psylaunch", pid);
+                }
+                Directory.CreateDirectory(dataDir);
+
+                string gameDir;
+                if (!string.IsNullOrEmpty(gameDirArg)) gameDir = Path.GetFullPath(gameDirArg);
+                else if (isDemo)
+                {
+                    gameDir = Path.Combine(dataDir, "synthetic_game");
+                    Directory.CreateDirectory(gameDir);
+                    object instObj;
+                    var instCap = manifest.Capabilities != null && manifest.Capabilities.TryGetValue("installer", out instObj) ? instObj as IDictionary<string, object> : null;
+                    object mObj;
+                    var markers = instCap != null && instCap.TryGetValue("fileMarkers", out mObj) ? mObj as IList<object> : null;
+                    if (markers != null)
+                    {
+                        foreach (var m in markers)
+                        {
+                            string mp = Path.Combine(gameDir, m.ToString());
+                            string mpDir = Path.GetDirectoryName(mp);
+                            if (!string.IsNullOrEmpty(mpDir)) Directory.CreateDirectory(mpDir);
+                            if (!File.Exists(mp)) File.WriteAllBytes(mp, new byte[0]);
+                        }
+                    }
+                }
+                else
+                {
+                    gameDir = Path.Combine(dataDir, "game");
+                }
+                Directory.CreateDirectory(gameDir);
+
+                var session = new RuntimeSession(manifest, dataDir, gameDir, runner);
+
+                if (play)
+                    return RunHeadlessPlay(session, runner, dryRun, planOut);
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+
+                using (var form = new LauncherForm(session, runner, themeArg))
+                {
+                    if (!string.IsNullOrEmpty(dumpPath))
+                    {
+                        form.CreateControl();
+                        var tree = form.BuildVerifiedUITree();
+                        AtomicFiles.WriteText(dumpPath, MiniJson.Write(tree, true));
+                        return 0;
+                    }
+                    if (!string.IsNullOrEmpty(snapDir))
+                    {
+                        form.Show();
+                        Application.DoEvents();
+                        return form.SaveSnapshots(snapDir);
+                    }
+                    Application.Run(form);
+                    return 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "psylaunch-windows-error.txt"), ex.ToString(), new UTF8Encoding(false)); } catch { }
+                if (!play && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir))
+                    MessageBox.Show(ex.Message, "Psylaunch");
+                Console.Error.WriteLine(ex.Message);
+                return 1;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempToClean))
+                    try { Directory.Delete(tempToClean, true); } catch { }
+            }
+        }
+    }
+}

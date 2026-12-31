@@ -166,7 +166,13 @@ Following Brain Tumbler's landing-page hierarchy:
 
 ## 8. Optional PsyNet Multiplayer Integration
 
-[psynet-server](https://github.com/coreydwillis/psynet-server) isolates games by `game_id` (`psychonauts`, `dcote`, etc.) over `PSYRELAY1` UDP:
+The `psy*` ecosystem is intentionally split across three focused repositories:
+
+- **[psynet-server](https://github.com/coreydwillis/psynet-server):** server-only daemon providing the directory, encrypted `PSYRELAY1` UDP relay, STUN, admin CLI, and wire protocol specification. Games are isolated by `game_id` (`psychonauts`, `dcote`, etc.).
+- **Psylaunch (`coreydwillis/Psylaunch`):** out-of-process native desktop launcher framework, owning pre-launch multiplayer UX (`in_game_lobby` Home badge and Hosting tab, `launcher_room_browser` public room browser, custom URI scheme / Discord Join IPC handoff, and standardized `psynet-session.json` / `psynet-status.json` handoff files).
+- **`psynet-ui` (`coreydwillis/psynet-ui`):** in-process C/C++ in-game multiplayer overlay and `PSYRELAY1` client framework (C ABI + C++ wrapper targeting D3D9, OpenGL 2.1+, and Metal/Cocoa). It provides the in-game Status Banner/Toasts, Quick Menu, Room Browser, Chat/Console, Roster, Password Prompt, Copy-Invite, Steam Deck On-Screen Keyboard, controller/keyboard glyph hints, and `ModeHudPanel`, consuming the `psynet-session.json` / `psynet-status.json` handoff written by Psylaunch.
+
+Within Psylaunch:
 
 - **Opt-Out (`multiplayer.enabled: false`):** completely dormant (zero sockets, polling or multiplayer UI).
 - **Shared Client Layer:** server resolution (`env` override -> remote `psynet.txt` pointer -> fallback `host:port`), `PSYRELAY1|LIST3|<game_id>` and `LIST_CHALLENGE` handling, adaptive `10s`/`30s` polling, `CODE@server` invite parsing, custom URI scheme / Discord Join IPC for cold and running game processes, and secret scrubbing (room passwords kept in memory or OS keychain, never written to logs or exported JSON).

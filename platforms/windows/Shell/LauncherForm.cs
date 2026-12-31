@@ -1,0 +1,776 @@
+// MIT License - Copyright (c) 2026 Psylaunch contributors
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Windows.Forms;
+
+namespace Psylaunch.Shell
+{
+    sealed class LauncherForm : Form
+    {
+        readonly RuntimeSession _session;
+        readonly ResolvedManifest _manifest;
+        readonly GameAdapterRunner _runner;
+        readonly string _themeArg;
+        string _gameDirOverride;
+        string _launchState = "idle";
+        Process _gameProc;
+        readonly Timer _procTimer = new Timer { Interval = 250 };
+
+        readonly Panel _sidebar;
+        readonly InkLabel _brandLbl;
+        readonly TextBox _searchBox;
+        readonly Panel _searchResults;
+        readonly Panel _navContainer;
+        readonly Panel _header;
+        readonly InkLabel _headerTitle;
+        readonly FluentButton _btnRestore;
+        readonly Panel _contentHost;
+        readonly Panel _statusBar;
+        readonly InkLabel _statusLabel;
+
+        readonly HomePanel _homePanel;
+        readonly Dictionary<string, NavItem> _navItems = new Dictionary<string, NavItem>(StringComparer.Ordinal);
+        readonly Dictionary<string, Panel> _tabPages = new Dictionary<string, Panel>(StringComparer.Ordinal);
+        readonly Dictionary<string, List<KeyValuePair<InkLabel, List<RowCard>>>> _tabSections = new Dictionary<string, List<KeyValuePair<InkLabel, List<RowCard>>>>(StringComparer.Ordinal);
+        readonly Dictionary<string, RowCard> _renderedControls = new Dictionary<string, RowCard>(StringComparer.Ordinal);
+        readonly Dictionary<string, RowCard> _hostingControls = new Dictionary<string, RowCard>(StringComparer.Ordinal);
+        readonly Dictionary<string, IDictionary<string, object>> _sectionPredicates = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
+        Panel _hostingPage;
+        string _activePage = "home";
+        bool _updateVisible = false;
+        string _updateMessage = "";
+
+        public void SetUpdateBanner(bool visible, string message)
+        {
+            _updateVisible = visible;
+            _updateMessage = message ?? "";
+            RefreshAll();
+        }
+
+        public LauncherForm(RuntimeSession session, GameAdapterRunner runner, string themeArg)
+        {
+            _session = session;
+            _manifest = session.Manifest;
+            _runner = runner;
+            _themeArg = themeArg;
+
+            AutoScaleMode = AutoScaleMode.None;
+            Text = _manifest.ProductName;
+            BackColor = Theme.Window;
+            Font = Theme.Body;
+            Size = new Size(Theme.S(980), Theme.S(720));
+            MinimumSize = new Size(Theme.S(760), Theme.S(540));
+            StartPosition = FormStartPosition.CenterScreen;
+            DoubleBuffered = true;
+
+            _sidebar = new Panel { BackColor = Theme.Window, Dock = DockStyle.Left, Width = Theme.S(228) };
+            var sideDivider = new Panel { BackColor = Theme.Divider, Dock = DockStyle.Left, Width = 1 };
+            _brandLbl = new InkLabel { Text = _manifest.ProductName, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
+            _searchBox = new TextBox { Font = Theme.Body, AccessibleName = Ui("ui.search.placeholder", "Search settings") };
+            _searchBox.TextChanged += (s, e) => RefreshSearchResults();
+            _searchResults = new Panel { BackColor = Theme.Card, Visible = false, AutoScroll = true };
+            _navContainer = new Panel { BackColor = Theme.Window, AutoScroll = true };
+            _sidebar.Controls.Add(_brandLbl);
+            _sidebar.Controls.Add(_searchBox);
+            _sidebar.Controls.Add(_searchResults);
+            _sidebar.Controls.Add(_navContainer);
+
+            var rightHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
+            _header = new Panel { Dock = DockStyle.Top, Height = Theme.S(52), BackColor = Theme.Window };
+            var hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Divider };
+            _headerTitle = new InkLabel { Text = Ui("ui.nav.home", "Home"), Font = Theme.Subtitle, Ink = Ink.Primary, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+            _btnRestore = new FluentButton { Text = Ui("ui.tab.restore_defaults", "Restore Defaults"), Visible = false };
+            _btnRestore.Width = _btnRestore.IdealWidth(128);
+            _btnRestore.Click += (s, e) => RestoreCurrentTabDefaults();
+            _header.Controls.Add(_headerTitle);
+            _header.Controls.Add(_btnRestore);
+            _header.Controls.Add(hdrLine);
+
+            _statusBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(28), BackColor = Theme.Card, Visible = false };
+            _statusLabel = new InkLabel { Font = Theme.Caption, Ink = Ink.Secondary, Dock = DockStyle.Fill, Padding = new Padding(Theme.S(14), Theme.S(6), Theme.S(14), 0) };
+            _statusBar.Controls.Add(_statusLabel);
+
+            _contentHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
+            rightHost.Controls.Add(_contentHost);
+            rightHost.Controls.Add(_statusBar);
+            rightHost.Controls.Add(_header);
+
+            Controls.Add(rightHost);
+            Controls.Add(sideDivider);
+            Controls.Add(_sidebar);
+
+            _homePanel = new HomePanel(_manifest) { Dock = DockStyle.Fill };
+            _homePanel.LaunchClicked += StartGame;
+            _homePanel.RowClicked += OnHomeRowClicked;
+            _homePanel.ChooseGameClicked += OnChooseGame;
+            _homePanel.MenuClicked += ShowOverflowMenu;
+            _contentHost.Controls.Add(_homePanel);
+
+            BuildNavigationAndTabs();
+
+            _procTimer.Tick += (s, e) => PollGameProcess();
+            Activated += (s, e) =>
+            {
+                try { if (_session.ReloadExternalEdits()) RefreshAll(); }
+                catch (IOException) { }
+            };
+            Resize += (s, e) => LayoutChrome();
+            _header.Resize += (s, e) => LayoutChrome();
+            _sidebar.Resize += (s, e) => LayoutChrome();
+            _contentHost.Resize += (s, e) => LayoutActivePage();
+
+            Load += (s, e) => Theme.StyleFrame(this);
+            LayoutChrome();
+            RefreshAll();
+            ShowPage("home");
+        }
+
+        string Ui(string key, string fallback)
+        {
+            string v;
+            return _manifest.UiStrings != null && _manifest.UiStrings.TryGetValue(key, out v) && v != null ? v : fallback;
+        }
+
+        string EffectiveGameDir()
+        {
+            return !string.IsNullOrEmpty(_gameDirOverride) ? _gameDirOverride : _session.GameDir;
+        }
+
+        bool GameReady()
+        {
+            bool ready;
+            string t, s;
+            UITreeBuilder.DetectGameEditionStatus(_session, out ready, out t, out s);
+            return ready;
+        }
+
+        static string NavGlyph(string icon)
+        {
+            if (icon == "home") return Theme.GlyphHome;
+            if (icon == "display") return Theme.GlyphDisplay;
+            if (icon == "controller") return Theme.GlyphGamepad;
+            if (icon == "people") return Theme.GlyphPeople;
+            if (icon == "settings") return Theme.GlyphSettings;
+            return Theme.GlyphInfo;
+        }
+
+        void BuildNavigationAndTabs()
+        {
+            var homeNav = new NavItem
+            {
+                PageId = "home",
+                Text = Ui("ui.nav.home", "Home"),
+                Glyph = Theme.GlyphHome,
+                AccessibleName = Ui("ui.nav.home", "Home"),
+            };
+            homeNav.Click += (s, e) => ShowPage("home");
+            _navItems["home"] = homeNav;
+            _navContainer.Controls.Add(homeNav);
+
+            foreach (var tab in _manifest.Tabs)
+            {
+                string tid = tab.Id;
+                var nav = new NavItem
+                {
+                    PageId = tid,
+                    Text = tab.Title,
+                    Glyph = NavGlyph(tab.Icon),
+                    AccessibleName = tab.Title,
+                };
+                nav.Click += (s, e) => ShowPage(tid);
+                _navItems[tid] = nav;
+                _navContainer.Controls.Add(nav);
+
+                if (tab.Kind == "hosting")
+                {
+                    _hostingPage = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, AutoScroll = true, Visible = false };
+                    _tabPages[tid] = _hostingPage;
+                    _contentHost.Controls.Add(_hostingPage);
+                    RebuildHostingPage();
+                }
+                else
+                {
+                    var page = BuildSettingsPage(tab);
+                    _tabPages[tid] = page;
+                    _contentHost.Controls.Add(page);
+                }
+            }
+        }
+
+        Panel BuildSettingsPage(TabSpec tab)
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, AutoScroll = true, Visible = false };
+            var sections = new List<KeyValuePair<InkLabel, List<RowCard>>>();
+            foreach (var sec in tab.Sections)
+            {
+                var headerLbl = new InkLabel { Text = sec.Title, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
+                headerLbl.Tag = tab.Id + ":" + sec.Id;
+                _sectionPredicates[tab.Id + ":" + sec.Id] = sec.VisibleWhen;
+                page.Controls.Add(headerLbl);
+                var cards = new List<RowCard>();
+                foreach (var ctrl in sec.Controls)
+                {
+                    var capturedCtrl = ctrl;
+                    var capturedSec = sec;
+                    var capturedTab = tab;
+                    var binding = new ShellControlBinding
+                    {
+                        Id = ctrl.Id,
+                        Type = ctrl.Type,
+                        Title = ctrl.Title,
+                        Subtitle = ctrl.Subtitle,
+                        Choices = ctrl.Choices,
+                        Unit = ctrl.Unit,
+                        ButtonLabel = ctrl.ButtonLabel,
+                        Placeholder = ctrl.Placeholder,
+                        PickerMode = ctrl.PickerMode,
+                        MinValue = ctrl.MinValue,
+                        MaxValue = ctrl.MaxValue,
+                        Step = ctrl.Step,
+                        BuiltinAction = ctrl.BuiltinAction,
+                        ActionId = ctrl.ActionId,
+                        Getter = () => _session.GetValue(capturedCtrl.Id),
+                        Setter = v =>
+                        {
+                            _session.SetValue(capturedCtrl.Id, v, true, _runner);
+                            if (capturedCtrl.Id == "appearance" && v is string)
+                            {
+                                Theme.SetThemeOverride((string)v);
+                                BackColor = Theme.Window;
+                                Theme.StyleFrame(this);
+                                Invalidate(true);
+                            }
+                        },
+                        IsVisible = () => _session.IsVisible(capturedTab.VisibleWhen) && _session.IsVisible(capturedSec.VisibleWhen) && _session.IsVisible(capturedCtrl.VisibleWhen),
+                        IsEnabled = () => _session.IsControlEnabled(capturedCtrl),
+                    };
+                    var card = ControlsFactory.Create(binding, _session, this, RefreshAll, OnControlAction, EffectiveGameDir, GameReady);
+                    _renderedControls[ctrl.Id] = card;
+                    cards.Add(card);
+                    page.Controls.Add(card);
+                }
+                sections.Add(new KeyValuePair<InkLabel, List<RowCard>>(headerLbl, cards));
+            }
+            _tabSections[tab.Id] = sections;
+            return page;
+        }
+
+        void RebuildHostingPage()
+        {
+            if (_hostingPage == null) return;
+            _hostingPage.SuspendLayout();
+            _hostingPage.Controls.Clear();
+            _hostingControls.Clear();
+
+            string hostingTabId = "";
+            foreach (var tab in _manifest.Tabs)
+                if (tab.Kind == "hosting") { hostingTabId = tab.Id; break; }
+            var sections = new List<KeyValuePair<InkLabel, List<RowCard>>>();
+
+            foreach (var sec in UITreeBuilder.SynthesizeHostingSections(_session))
+            {
+                var headerLbl = new InkLabel { Text = sec.Title, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
+                _hostingPage.Controls.Add(headerLbl);
+                var cards = new List<RowCard>();
+                foreach (var c in sec.Controls)
+                {
+                    var captured = c;
+                    Func<object> getter;
+                    Action<object> setter;
+                    if (captured.Id == "hosting_mode")
+                    {
+                        getter = () => _session.GetHostingMode();
+                        setter = v => _session.SetHostingMode(Convert.ToString(v, CultureInfo.InvariantCulture), true);
+                    }
+                    else if (captured.Id == "hosting_world")
+                    {
+                        getter = () => _session.GetHostingWorld();
+                        setter = v => _session.SetHostingWorld(Convert.ToString(v, CultureInfo.InvariantCulture), true);
+                    }
+                    else
+                    {
+                        getter = () => _session.GetHostingRule(captured.RuleKey);
+                        setter = v => _session.SetHostingRule(captured.RuleKey, v, true);
+                    }
+                    var binding = new ShellControlBinding
+                    {
+                        Id = captured.Id,
+                        Type = captured.Type,
+                        Title = captured.Title,
+                        Subtitle = captured.Subtitle,
+                        Choices = captured.Choices,
+                        Unit = captured.Unit,
+                        ButtonLabel = captured.ButtonLabel,
+                        Placeholder = captured.Placeholder,
+                        PickerMode = "",
+                        MinValue = captured.MinValue,
+                        MaxValue = captured.MaxValue,
+                        Step = captured.Step,
+                        Getter = getter,
+                        Setter = setter,
+                        IsVisible = () => captured.Visible,
+                        IsEnabled = () => captured.Enabled,
+                    };
+                    var card = ControlsFactory.Create(binding, _session, this, RefreshAll, OnControlAction, EffectiveGameDir, GameReady);
+                    card.RefreshFromSession();
+                    _hostingControls[captured.Id] = card;
+                    cards.Add(card);
+                    _hostingPage.Controls.Add(card);
+                }
+                sections.Add(new KeyValuePair<InkLabel, List<RowCard>>(headerLbl, cards));
+            }
+            if (!string.IsNullOrEmpty(hostingTabId))
+                _tabSections[hostingTabId] = sections;
+            _hostingPage.ResumeLayout();
+            if (_activePage == hostingTabId) LayoutPage(_hostingPage, hostingTabId);
+        }
+
+        void RefreshAll()
+        {
+            bool ready;
+            string statusTitle, statusSub;
+            UITreeBuilder.DetectGameEditionStatus(_session, out ready, out statusTitle, out statusSub);
+            _homePanel.UpdateStatus(statusTitle, statusSub, _launchState, _updateVisible, _updateMessage, _session.IsVisible);
+
+            foreach (var tab in _manifest.Tabs)
+            {
+                bool tabVis = _session.IsVisible(tab.VisibleWhen);
+                NavItem nav;
+                if (_navItems.TryGetValue(tab.Id, out nav))
+                {
+                    nav.DesiredVisible = tabVis;
+                    nav.Visible = tabVis;
+                }
+            }
+            foreach (var rc in _renderedControls.Values) rc.RefreshFromSession();
+            RebuildHostingPage();
+
+            LayoutChrome();
+            LayoutActivePage();
+        }
+
+        void LayoutChrome()
+        {
+            int sp = Theme.S(12);
+            int sw = _sidebar.ClientSize.Width;
+            _brandLbl.SetBounds(sp, sp, Math.Max(Theme.S(60), sw - sp * 2), Theme.S(26));
+            _searchBox.SetBounds(sp, _brandLbl.Bottom + Theme.S(6), Math.Max(Theme.S(60), sw - sp * 2), Theme.S(26));
+            int belowSearch = _searchBox.Bottom + Theme.S(8);
+            if (_searchResults.Visible)
+            {
+                int srH = Math.Min(Theme.S(220), Math.Max(Theme.S(40), _sidebar.ClientSize.Height - belowSearch - sp));
+                _searchResults.SetBounds(sp, belowSearch, Math.Max(Theme.S(60), sw - sp * 2), srH);
+                _navContainer.Visible = false;
+            }
+            else
+            {
+                _navContainer.Visible = true;
+                _navContainer.SetBounds(Theme.S(6), belowSearch, Math.Max(Theme.S(60), sw - Theme.S(12)), Math.Max(Theme.S(40), _sidebar.ClientSize.Height - belowSearch - sp));
+                int ny = 0;
+                foreach (Control c in _navContainer.Controls)
+                {
+                    if (!c.Visible) continue;
+                    c.SetBounds(0, ny, _navContainer.ClientSize.Width, Theme.S(38));
+                    ny += Theme.S(40);
+                }
+            }
+
+            _btnRestore.SetBounds(_header.ClientSize.Width - _btnRestore.Width - Theme.S(18), (_header.ClientSize.Height - _btnRestore.Height) / 2, _btnRestore.Width, _btnRestore.Height);
+            int hdrW = Math.Max(Theme.S(100), (_btnRestore.Visible ? _btnRestore.Left : _header.ClientSize.Width) - Theme.S(30));
+            _headerTitle.SetBounds(Theme.S(18), 0, hdrW, _header.ClientSize.Height - 1);
+            LayoutActivePage();
+        }
+
+        void LayoutActivePage()
+        {
+            if (_activePage == "home")
+            {
+                _homePanel.LayoutChildren();
+                return;
+            }
+            Panel page;
+            if (_tabPages.TryGetValue(_activePage, out page))
+                LayoutPage(page, _activePage);
+        }
+
+        void LayoutPage(Panel page, string tabId)
+        {
+            List<KeyValuePair<InkLabel, List<RowCard>>> sections;
+            if (!_tabSections.TryGetValue(tabId, out sections)) return;
+            int pad = Theme.S(20);
+            int contentW = Math.Max(Theme.S(300), page.ClientSize.Width - pad * 2 - SystemInformation.VerticalScrollBarWidth);
+            int y = Theme.S(16);
+            int tabIdx = 0;
+            foreach (var sec in sections)
+            {
+                string key = sec.Key.Tag as string;
+                IDictionary<string, object> pred = null;
+                if (key != null) _sectionPredicates.TryGetValue(key, out pred);
+                bool anyVisible = false;
+                foreach (var card in sec.Value) if (card.DesiredVisible) { anyVisible = true; break; }
+                bool secVis = anyVisible && _session.IsVisible(pred);
+                sec.Key.Visible = secVis;
+                if (!secVis) continue;
+
+                sec.Key.SetBounds(pad, y, contentW, Theme.S(24));
+                y += Theme.S(28);
+                foreach (var card in sec.Value)
+                {
+                    if (!card.DesiredVisible) continue;
+                    card.FocusTarget.TabIndex = tabIdx++;
+                    int h = card.LayoutAtWidth(contentW);
+                    card.Location = new Point(pad, y);
+                    y += h + Theme.S(6);
+                }
+                y += Theme.S(10);
+            }
+            page.AutoScrollMinSize = new Size(0, y + Theme.S(16));
+        }
+
+        public void ShowPage(string pageId)
+        {
+            _activePage = pageId;
+            _homePanel.Visible = (pageId == "home");
+            foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
+            foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
+
+            if (pageId == "home")
+            {
+                _headerTitle.Text = Ui("ui.nav.home", "Home");
+                _btnRestore.Visible = false;
+            }
+            else
+            {
+                var tab = _manifest.TabById(pageId);
+                _headerTitle.Text = tab != null ? tab.Title : pageId;
+                _btnRestore.Visible = tab != null && tab.RestoreDefaults;
+            }
+            LayoutChrome();
+            LayoutActivePage();
+        }
+
+        void RefreshSearchResults()
+        {
+            _searchResults.Controls.Clear();
+            string q = (_searchBox.Text ?? "").Trim();
+            if (q.Length == 0)
+            {
+                _searchResults.Visible = false;
+                LayoutChrome();
+                return;
+            }
+            var hits = SettingsSearch.Search(_manifest, q, 12);
+            int y = Theme.S(4);
+            int w = Math.Max(Theme.S(100), _sidebar.ClientSize.Width - Theme.S(28));
+            if (hits.Count == 0)
+            {
+                var empty = new InkLabel { Text = Ui("ui.search.empty", "No matching settings"), Font = Theme.Caption, Ink = Ink.Secondary, Location = new Point(Theme.S(6), y), Size = new Size(w, Theme.S(24)) };
+                _searchResults.Controls.Add(empty);
+            }
+            else
+            {
+                foreach (var hit in hits)
+                {
+                    var captured = hit;
+                    var btn = new FluentButton { Text = hit.Title, Location = new Point(Theme.S(2), y), Size = new Size(w, Theme.S(30)) };
+                    btn.Click += (s, e) =>
+                    {
+                        _searchBox.Text = "";
+                        ShowPage(captured.TabId);
+                        RowCard rc;
+                        if (_renderedControls.TryGetValue(captured.ControlId, out rc)) rc.FocusTarget.Focus();
+                    };
+                    _searchResults.Controls.Add(btn);
+                    y += Theme.S(34);
+                }
+            }
+            _searchResults.Visible = true;
+            LayoutChrome();
+        }
+
+        void RestoreCurrentTabDefaults()
+        {
+            if (_activePage == "home") return;
+            _session.RestoreTabDefaults(_activePage, true);
+            RefreshAll();
+        }
+
+        void OnHomeRowClicked(HomeRowSpec row)
+        {
+            if (row.ActionKind == "open_tab" && !string.IsNullOrEmpty(row.ActionTarget)) ShowPage(row.ActionTarget);
+            else if (row.ActionKind == "launch_mode") StartGame();
+            else if (row.ActionKind == "open_link" && row.ActionTarget.StartsWith("https://", StringComparison.Ordinal))
+                Process.Start(new ProcessStartInfo(row.ActionTarget) { UseShellExecute = true });
+        }
+
+        void OnControlAction(ShellControlBinding binding)
+        {
+            if (binding.BuiltinAction == "open_game_folder") OpenFolder(EffectiveGameDir());
+            else if (binding.BuiltinAction == "open_saves_folder") OpenFolder(_session.DataDir);
+            else if (binding.BuiltinAction == "generate_problem_report") SetStatus(Ui("ui.home.menu.problem_report", "Report a Problem"));
+            else if (!string.IsNullOrEmpty(binding.ActionId) && _runner != null)
+            {
+                var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", binding.ActionId } };
+                var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
+                object msg;
+                if (res.Ok && res.Result != null && res.Result.TryGetValue("message", out msg) && msg != null)
+                    SetStatus(msg.ToString());
+                else if (!res.Ok && !string.IsNullOrEmpty(res.ErrorMessage))
+                    SetStatus(res.ErrorMessage);
+            }
+        }
+
+        void ShowOverflowMenu(Control anchor)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add(Ui("ui.home.menu.whats_new", "What's New"), null, (s, e) => OpenGuide());
+            menu.Items.Add(Ui("ui.home.menu.problem_report", "Report a Problem"), null, (s, e) => SetStatus(Ui("ui.home.menu.problem_report", "Report a Problem")));
+            menu.Items.Add(Ui("ui.home.menu.open_game_folder", "Open Game Folder"), null, (s, e) => OpenFolder(EffectiveGameDir()));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Ui("ui.home.menu.about", "About"), null, (s, e) => MessageBox.Show(this, _manifest.ProductName + " v" + _manifest.ProductVersion + "\n" + _manifest.ProductSubtitle, _manifest.ProductName));
+            menu.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        void OpenGuide()
+        {
+            object linksObj;
+            if (_manifest.Product != null && _manifest.Product.TryGetValue("links", out linksObj) && linksObj is IDictionary<string, object>)
+            {
+                object g;
+                if (((IDictionary<string, object>)linksObj).TryGetValue("guide", out g) && g is string && ((string)g).StartsWith("https://", StringComparison.Ordinal))
+                    Process.Start(new ProcessStartInfo((string)g) { UseShellExecute = true });
+            }
+        }
+
+        void OpenFolder(string path)
+        {
+            if (!string.IsNullOrEmpty(path) && Directory.Exists(path))
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
+        }
+
+        void OnChooseGame()
+        {
+            string picked = FolderPicker.Pick(this, Ui("ui.home.choose_game", "Choose Game"), EffectiveGameDir(), true);
+            if (!string.IsNullOrEmpty(picked))
+            {
+                _gameDirOverride = picked;
+                SetStatus(picked);
+                RefreshAll();
+            }
+        }
+
+        void SetStatus(string message)
+        {
+            _statusLabel.Text = message ?? "";
+            _statusBar.Visible = !string.IsNullOrEmpty(message);
+        }
+
+        void StartGame()
+        {
+            if (_launchState != "idle") return;
+            LaunchPlan plan;
+            try { plan = _session.AssembleLaunchPlan(_runner); }
+            catch (Exception ex) { SetStatus(ex.Message); return; }
+            if (string.IsNullOrEmpty(plan.Executable)) return;
+            _launchState = "starting";
+            RefreshAll();
+            try
+            {
+                var psi = new ProcessStartInfo(plan.Executable)
+                {
+                    WorkingDirectory = plan.Cwd,
+                    UseShellExecute = false,
+                };
+                var quoted = new List<string>();
+                foreach (var a in plan.Args) quoted.Add(a.Contains(" ") ? "\"" + a + "\"" : a);
+                psi.Arguments = string.Join(" ", quoted.ToArray());
+                foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+                _gameProc = Process.Start(psi);
+                _launchState = "running";
+                _procTimer.Start();
+            }
+            catch (Exception ex)
+            {
+                _launchState = "idle";
+                SetStatus(ex.Message);
+            }
+            RefreshAll();
+        }
+
+        void PollGameProcess()
+        {
+            if (_gameProc != null && !_gameProc.HasExited) return;
+            _procTimer.Stop();
+            _gameProc = null;
+            _launchState = "idle";
+            RefreshAll();
+        }
+
+        public Dictionary<string, object> BuildVerifiedUITree()
+        {
+            string resolvedTheme = (_themeArg == "light" || _themeArg == "dark") ? _themeArg : (Theme.Dark ? "dark" : "light");
+            var tree = UITreeBuilder.BuildUITree(_session, resolvedTheme, GameReady(), null, _launchState, _updateVisible, _updateMessage);
+            var navList = tree["navigation"] as IList<object>;
+            if (navList != null)
+            {
+                foreach (var obj in navList)
+                {
+                    var d = obj as IDictionary<string, object>;
+                    if (d == null) continue;
+                    NavItem nav;
+                    if (_navItems.TryGetValue((string)d["id"], out nav))
+                    {
+                        d["visible"] = nav.DesiredVisible;
+                        d["accessibleLabel"] = nav.AccessibleName ?? d["accessibleLabel"];
+                    }
+                }
+            }
+            var tabs = tree["tabs"] as IList<object>;
+            if (tabs != null)
+            {
+                foreach (var tObj in tabs)
+                {
+                    var td = tObj as IDictionary<string, object>;
+                    var secs = td != null ? td["sections"] as IList<object> : null;
+                    if (secs == null) continue;
+                    foreach (var sObj in secs)
+                    {
+                        var sd = sObj as IDictionary<string, object>;
+                        var ctrls = sd != null ? sd["controls"] as IList<object> : null;
+                        if (ctrls == null) continue;
+                        foreach (var cObj in ctrls)
+                        {
+                            var cd = cObj as IDictionary<string, object>;
+                            if (cd == null) continue;
+                            string cid = (string)cd["id"];
+                            RowCard rc;
+                            if (_renderedControls.TryGetValue(cid, out rc) || _hostingControls.TryGetValue(cid, out rc))
+                            {
+                                cd["visible"] = rc.DesiredVisible;
+                                cd["enabled"] = rc.Enabled;
+                                cd["accessibleLabel"] = rc.VerifiedAccessibleLabel;
+                                cd["accessibleDescription"] = rc.VerifiedAccessibleDescription;
+                            }
+                        }
+                    }
+                }
+            }
+            return tree;
+        }
+
+        public List<string> VerifyLayout()
+        {
+            var problems = new List<string>();
+            var origSize = Size;
+            var origPage = _activePage;
+            var pages = new List<string> { "home" };
+            foreach (var tab in _manifest.Tabs) if (_session.IsVisible(tab.VisibleWhen)) pages.Add(tab.Id);
+
+            foreach (var testSize in new[] { MinimumSize, origSize })
+            {
+                Size = testSize;
+                PerformLayout();
+                LayoutChrome();
+                foreach (var pageId in pages)
+                {
+                    ShowPage(pageId);
+                    Application.DoEvents();
+                    if (pageId == "home")
+                    {
+                        var visibleHome = new List<Control>();
+                        foreach (Control c in _homePanel.Controls) if (c.Visible) visibleHome.Add(c);
+                        for (int i = 0; i < visibleHome.Count; i++)
+                        {
+                            if (visibleHome[i].Right > _homePanel.ClientSize.Width + 2 || visibleHome[i].Left < -2)
+                                problems.Add("home at " + testSize + ": control sticks out horizontally: " + visibleHome[i].Text);
+                            for (int j = i + 1; j < visibleHome.Count; j++)
+                                if (visibleHome[i].Bounds.IntersectsWith(visibleHome[j].Bounds))
+                                    problems.Add("home at " + testSize + ": overlapping controls " + visibleHome[i].Text + " / " + visibleHome[j].Text);
+                        }
+                    }
+                    else
+                    {
+                        List<KeyValuePair<InkLabel, List<RowCard>>> sections;
+                        if (!_tabSections.TryGetValue(pageId, out sections)) continue;
+                        foreach (var sec in sections)
+                        {
+                            foreach (var card in sec.Value)
+                            {
+                                if (!card.Visible) continue;
+                                var inside = card.ClientRectangle;
+                                var visChildren = new List<Control>();
+                                foreach (Control c in card.Controls) if (c.Visible) visChildren.Add(c);
+                                for (int i = 0; i < visChildren.Count; i++)
+                                {
+                                    var ch = visChildren[i];
+                                    if (!inside.Contains(ch.Bounds))
+                                        problems.Add(pageId + " at " + testSize + ": control '" + ch.Text + "' overflows card '" + card.Binding.Id + "'");
+                                    var lbl = ch as InkLabel;
+                                    if (lbl != null && !string.IsNullOrEmpty(lbl.Text))
+                                    {
+                                        int needed = RowCard.MeasureTextHeight(lbl.Text, lbl.Font, lbl.Width);
+                                        if (needed > lbl.Height + 6)
+                                            problems.Add(pageId + " at " + testSize + ": label clipped in '" + card.Binding.Id + "' (" + needed + " > " + lbl.Height + ")");
+                                    }
+                                    for (int j = i + 1; j < visChildren.Count; j++)
+                                        if (ch.Bounds.IntersectsWith(visChildren[j].Bounds))
+                                            problems.Add(pageId + " at " + testSize + ": overlap inside card '" + card.Binding.Id + "'");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Size = origSize;
+            ShowPage(origPage);
+            return problems;
+        }
+
+        public int SaveSnapshots(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            string mode = Theme.Dark ? "dark" : "light";
+            var pages = new List<string> { "home" };
+            foreach (var tab in _manifest.Tabs) if (_session.IsVisible(tab.VisibleWhen)) pages.Add(tab.Id);
+
+            var problems = VerifyLayout();
+            foreach (var pageId in pages)
+            {
+                ShowPage(pageId);
+                for (int i = 0; i < 4; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(25); }
+                using (var bmp = new Bitmap(Width, Height))
+                {
+                    DrawToBitmap(bmp, new Rectangle(Point.Empty, Size));
+                    bmp.Save(Path.Combine(folder, "windows-" + pageId + "-" + mode + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+
+            var pageObjs = new List<object>();
+            foreach (var p in pages) pageObjs.Add(p);
+            var probObjs = new List<object>();
+            foreach (var pr in problems) probObjs.Add(pr);
+            var report = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "ok", problems.Count == 0 },
+                { "platform", "windows" },
+                { "theme", mode },
+                { "scale", Math.Round((double)Theme.Scale, 2) },
+                { "pages", pageObjs },
+                { "problems", probObjs },
+            };
+            AtomicFiles.WriteText(Path.Combine(folder, "windows-layout-" + mode + ".json"), MiniJson.Write(report, true));
+            return problems.Count == 0 ? 0 : 1;
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _procTimer.Stop();
+            _procTimer.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+}

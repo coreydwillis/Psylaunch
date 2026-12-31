@@ -639,15 +639,96 @@ namespace Psylaunch
             }
         }
 
+        public bool IsVisible(IDictionary<string, object> pred)
+        {
+            return ManifestLoader.EvaluatePredicate(pred, GetValue, Manifest.CapabilityEnabled);
+        }
+
         public bool IsControlEnabled(ControlSpec ctrl)
         {
             return ManifestLoader.EvaluatePredicate(ctrl.EnabledWhen, GetValue, Manifest.CapabilityEnabled);
+        }
+
+        public string GetHostingMode()
+        {
+            var hosting = Manifest.Hosting;
+            if (hosting == null || hosting.Modes.Count == 0) return "";
+            string defMode = hosting.Modes[0].Id;
+            string val = JsonStore.Get("hosting.mode", defMode) as string;
+            if (!string.IsNullOrEmpty(val))
+            {
+                foreach (var m in hosting.Modes)
+                    if (string.Equals(m.Id, val, StringComparison.Ordinal)) return val;
+            }
+            return defMode;
+        }
+
+        public void SetHostingMode(string modeId, bool save = true)
+        {
+            JsonStore.Set("hosting.mode", modeId ?? "", false);
+            if (save) JsonStore.Save();
+        }
+
+        public string GetHostingWorld()
+        {
+            var hosting = Manifest.Hosting;
+            if (hosting == null || hosting.Worlds.Count == 0) return "";
+            string defWorld = hosting.Worlds[0].Id;
+            string val = JsonStore.Get("hosting.world", defWorld) as string;
+            if (!string.IsNullOrEmpty(val))
+            {
+                foreach (var w in hosting.Worlds)
+                    if (string.Equals(w.Id, val, StringComparison.Ordinal)) return val;
+            }
+            return defWorld;
+        }
+
+        public void SetHostingWorld(string worldId, bool save = true)
+        {
+            JsonStore.Set("hosting.world", worldId ?? "", false);
+            if (save) JsonStore.Save();
+        }
+
+        public object GetHostingRule(string ruleKey)
+        {
+            object defVal = null;
+            if (Manifest.Hosting != null)
+            {
+                foreach (var r in Manifest.Hosting.Rules)
+                {
+                    if (string.Equals(r.Key, ruleKey, StringComparison.Ordinal))
+                    {
+                        defVal = r.DefaultValue;
+                        break;
+                    }
+                }
+            }
+            return JsonStore.Get("hosting.rule." + ruleKey, defVal);
+        }
+
+        public void SetHostingRule(string ruleKey, object value, bool save = true)
+        {
+            JsonStore.Set("hosting.rule." + ruleKey, value, false);
+            if (save) JsonStore.Save();
+        }
+
+        public bool RestoreHostingDefaults(bool save = true)
+        {
+            var hosting = Manifest.Hosting;
+            if (hosting == null) return false;
+            if (hosting.Modes.Count > 0) JsonStore.Set("hosting.mode", hosting.Modes[0].Id, false);
+            if (hosting.Worlds.Count > 0) JsonStore.Set("hosting.world", hosting.Worlds[0].Id, false);
+            foreach (var r in hosting.Rules)
+                JsonStore.Set("hosting.rule." + r.Key, r.DefaultValue, false);
+            if (save) JsonStore.Save();
+            return true;
         }
 
         public bool RestoreTabDefaults(string tabId, bool save = true)
         {
             var tab = Manifest.TabById(tabId);
             if (tab == null || !tab.RestoreDefaults) return false;
+            if (tab.Kind == "hosting") return RestoreHostingDefaults(save);
             bool touchedJson = false;
             var touchedIni = new HashSet<string>(StringComparer.Ordinal);
             foreach (var sec in tab.Sections)

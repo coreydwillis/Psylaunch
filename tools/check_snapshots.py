@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Gate 4 stdlib PNG and layout report validator plus cross-OS Markdown summary builder."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import struct
+import sys
+import zlib
+from pathlib import Path
+from typing import Any
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def _read_png_info(path: Path) -> tuple[int, int, str, int]:
+    """Validate PNG signature/IHDR/IDAT and return (width, height, sha256, unique_byte_samples)."""
+    data = path.read_bytes()
+    if len(data) < 33 or data[:8] != PNG_SIG:
+        raise ValueError(f"{path}: invalid PNG signature")
+    pos = 8
+    width = height = 0
+    idat_chunks: list[bytes] = []
+    saw_ihdr = False
+    saw_iend = False
+    while pos + 8 <= len(data):
+        length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
+        pos += 8
+        chunk = data[pos : pos + length]
+        pos += length + 4  # skip CRC
+        if ctype == b"IHDR":
+            if length < 13:
+                raise ValueError(f"{path}: truncated IHDR")
+            width, height = struct.unpack(">II", chunk[:8])
+            saw_ihdr = True
+        elif ctype == b"IDAT":
+            idat_chunks.append(chunk)
+        elif ctype == b"IEND":
+            saw_iend = True
+            break
+    if not saw_ihdr or not saw_iend or not idat_chunks:
+        raise ValueError(f"{path}: incomplete PNG chunk structure")
+    raw = zlib.decompress(b"".join(idat_chunks))
+    if not raw:
+        raise ValueError(f"{path}: empty decompressed PNG payload")
+    # Sample evenly across the decoded scanline bytes to verify image is not a flat single-color blank
+    step = max(1, len(raw) // 20000)
+    samples = len(set(raw[::step]))
+    digest = hashlib.sha256(data).hexdigest()
+    return width, height, digest, samples
+
+
+def expected_pages(manifest_dir: Path) -> list[str]:
+    launcher = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+    pages = ["home"]
+    for tab in launcher.get("tabs") or []:
+        if isinstance(tab, dict) and tab.get("id"):
+            pages.append(str(tab["id"]))
+    return pages
+
+
+def validate_snapshot_dir(
+    manifest_dir: Path,
+    platform: str,
+    snap_dir: Path,
+    *,
+    min_width: int = 800,
+    min_height: int = 600,
+) -> tuple[list[str], dict[str, Any]]:
+    errors: list[str] = []
+    pages = expected_pages(manifest_dir)
+    info: dict[str, Any] = {"platform": platform, "dir": str(snap_dir), "pages": pages, "themes": {}}
+
+    hashes_by_theme: dict[str, dict[str, str]] = {"light": {}, "dark": {}}
+    for theme in ("light", "dark"):
+        layout_path = snap_dir / f"{platform}-layout-{theme}.json"
+        if not layout_path.is_file():
+            errors.append(f"Missing layout report: {layout_path}")
+        else:
+            report = json.loads(layout_path.read_text(encoding="utf-8"))
+            if not report.get("ok"):
+                errors.append(f"{layout_path.name}: ok is false (problems: {report.get('problems')})")
+            if report.get("problems"):
+                errors.append(f"{layout_path.name}: layout problems detected: {report.get('problems')}")
+            info["themes"][theme] = {"scale": report.get("scale", 1.0), "ok": bool(report.get("ok"))}
+
+        seen_theme_hashes: dict[str, str] = {}
+        for page in pages:
+            png_path = snap_dir / f"{platform}-{page}-{theme}.png"
+            if not png_path.is_file():
+                errors.append(f"Missing snapshot PNG: {png_path}")
+                continue
+            try:
+                w, h, digest, samples = _read_png_info(png_path)
+            except Exception as exc:
+                errors.append(str(exc))
+                continue
+            if w < min_width or h < min_height:
+                errors.append(f"{png_path.name}: dimensions {w}x{h} below minimum {min_width}x{min_height}")
+            if samples < 4:
+                errors.append(f"{png_path.name}: image appears blank/uniform (only {samples} distinct byte samples)")
+            if digest in seen_theme_hashes:
+                errors.append(f"{png_path.name}: identical image content to {seen_theme_hashes[digest]}")
+            seen_theme_hashes[digest] = png_path.name
+            hashes_by_theme[theme][page] = digest
+
+    for page in pages:
+        l_hash = hashes_by_theme["light"].get(page)
+        d_hash = hashes_by_theme["dark"].get(page)
+        if l_hash and d_hash and l_hash == d_hash:
+            errors.append(f"{platform} {page}: light and dark snapshots are byte-for-byte identical")
+
+    return errors, info
+
+
+def render_all_platforms_summary(manifest_dir: Path, root_dir: Path) -> tuple[list[str], str]:
+    errors: list[str] = []
+    lines = [
+        "## Gate 4: 3-OS Visual Snapshots & DPI Layout Verification",
+        "",
+        "| Suite | Platform | Scale | Light | Dark | Layout Status |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: |",
+    ]
+    suites = [
+        ("demo-game", "linux", root_dir / "linux" / "demo"),
+        ("demo-game", "macos", root_dir / "macos" / "demo"),
+        ("demo-game (100%)", "windows", root_dir / "windows" / "dpi-100"),
+        ("demo-game (150%)", "windows", root_dir / "windows" / "dpi-150"),
+        ("demo-game (200%)", "windows", root_dir / "windows" / "dpi-200"),
+    ]
+    for label, plat, path in suites:
+        if not path.is_dir():
+            errors.append(f"Missing snapshot directory for {label} ({plat}): {path}")
+            lines.append(f"| {label} | {plat} | - | missing | missing | FAILED |")
+            continue
+        errs, info = validate_snapshot_dir(manifest_dir, plat, path)
+        errors.extend(f"[{label}/{plat}] {e}" for e in errs)
+        scale = info["themes"].get("light", {}).get("scale", 1.0)
+        count = len(info["pages"])
+        light_st = f"{count} PNGs" if not any("light" in e for e in errs) else "FAIL"
+        dark_st = f"{count} PNGs" if not any("dark" in e for e in errs) else "FAIL"
+        status = "PASSED" if not errs else f"FAILED ({len(errs)})"
+        lines.append(f"| {label} | {plat} | {scale}x | {light_st} | {dark_st} | {status} |")
+    lines.append("")
+    return errors, "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--platform", choices=("linux", "macos", "windows"))
+    parser.add_argument("--dir", type=Path)
+    parser.add_argument("--all-platforms", type=Path)
+    parser.add_argument("--summary-out", type=Path)
+    parser.add_argument("--min-width", type=int, default=800)
+    parser.add_argument("--min-height", type=int, default=600)
+    args = parser.parse_args(argv)
+
+    if args.all_platforms:
+        errors, md = render_all_platforms_summary(args.manifest, args.all_platforms)
+        if args.summary_out:
+            args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+            args.summary_out.write_text(md, encoding="utf-8")
+        sys.stdout.write(md)
+        return 1 if errors else 0
+
+    if not args.platform or not args.dir:
+        parser.error("--platform and --dir are required unless --all-platforms is provided")
+    errors, info = validate_snapshot_dir(
+        args.manifest,
+        args.platform,
+        args.dir,
+        min_width=args.min_width,
+        min_height=args.min_height,
+    )
+    if errors:
+        for e in errors:
+            sys.stderr.write(f"ERROR: {e}\n")
+        return 1
+    sys.stdout.write(f"Verified {len(info['pages']) * 2} snapshots and layout reports for {args.platform} in {args.dir}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

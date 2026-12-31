@@ -18,12 +18,54 @@
     "visibleWhen",
     "enabledWhen"
   ],
+  "uiStrings": {
+    "ui.nav.home": "Home",
+    "ui.search.placeholder": "Search settings",
+    "ui.search.empty": "No matching settings",
+    "ui.tab.restore_defaults": "Restore Defaults",
+    "ui.home.menu": "Menu",
+    "ui.home.menu.whats_new": "What's New",
+    "ui.home.menu.problem_report": "Report a Problem",
+    "ui.home.menu.open_game_folder": "Open Game Folder",
+    "ui.home.menu.about": "About",
+    "ui.home.status.ready": "Ready to launch",
+    "ui.home.status.missing_game": "No game folder selected",
+    "ui.home.choose_game": "Choose Game",
+    "ui.home.starting": "Starting...",
+    "ui.home.running": "Running",
+    "ui.value.on": "On",
+    "ui.value.off": "Off",
+    "ui.path.browse": "Browse",
+    "ui.path.open_folder": "Open Folder",
+    "ui.rebind.configure": "Configure Bindings",
+    "ui.rebind.default_summary": "Default bindings",
+    "ui.list.empty": "No items configured",
+    "ui.list.move_up": "Move Up",
+    "ui.list.move_down": "Move Down",
+    "ui.hosting.section_session": "Session Setup",
+    "ui.hosting.mode": "Game Mode",
+    "ui.hosting.world": "World"
+  },
+  "dynamicChoices": {
+    "display_modes": [
+      { "value": "auto", "labelKey": "std.display.resolution.auto" },
+      { "value": "1280x800", "labelKey": "std.display.resolution.1280x800" },
+      { "value": "1920x1080", "labelKey": "std.display.resolution.1920x1080" },
+      { "value": "2560x1440", "labelKey": "std.display.resolution.2560x1440" },
+      { "value": "3840x2160", "labelKey": "std.display.resolution.3840x2160" }
+    ]
+  },
   "defaultStrings": {
     "std.display.resolution.title": {
       "text": "Resolution",
       "keywords": ["screen", "size", "width", "height", "1080p", "1440p", "4k", "steam deck"]
     },
     "std.display.resolution.subtitle": "Display output resolution. Defaults to the native screen size on launch.",
+    "std.display.resolution.auto": "Automatic",
+    "std.display.resolution.1280x800": "1280 x 800",
+    "std.display.resolution.1920x1080": "1920 x 1080",
+    "std.display.resolution.2560x1440": "2560 x 1440",
+    "std.display.resolution.3840x2160": "3840 x 2160",
     "std.display.window_mode.title": {
       "text": "Window Mode",
       "keywords": ["fullscreen", "windowed", "display mode"]

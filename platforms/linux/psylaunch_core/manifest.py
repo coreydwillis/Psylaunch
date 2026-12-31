@@ -79,6 +79,9 @@ class ControlSpec:
     builtin_action: str | None
     action_id: str | None
     unit: str
+    placeholder: str = ""
+    button_label: str = ""
+    picker_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,73 @@ class TabSpec:
 
 
 @dataclass(frozen=True)
+class HomeRowSpec:
+    id: str
+    title: str
+    subtitle: str
+    badge: str
+    icon: str
+    dynamic_badge: str | None
+    action_kind: str
+    action_target: str
+    visible_when: dict[str, Any] | None
+    enabled_when: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class HomeSpec:
+    launch_title: str
+    launch_subtitle: str
+    rows: tuple[HomeRowSpec, ...]
+
+
+@dataclass(frozen=True)
+class HostingGroupSpec:
+    id: str
+    title_key: str
+    title: str
+
+
+@dataclass(frozen=True)
+class HostingModeSpec:
+    id: str
+    name: str
+    help: str
+    picks_world: bool
+
+
+@dataclass(frozen=True)
+class HostingWorldSpec:
+    id: str
+    name: str
+    group_key: str
+
+
+@dataclass(frozen=True)
+class HostingRuleSpec:
+    key: str
+    label: str
+    help: str
+    group_key: str
+    type: str
+    default: Any
+    min_value: float | None
+    max_value: float | None
+    step: float | None
+    whole: bool
+    choices: tuple[ChoiceOption, ...]
+    modes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class HostingSpec:
+    groups: tuple[HostingGroupSpec, ...]
+    modes: tuple[HostingModeSpec, ...]
+    worlds: tuple[HostingWorldSpec, ...]
+    rules: tuple[HostingRuleSpec, ...]
+
+
+@dataclass(frozen=True)
 class ResolvedManifest:
     manifest_dir: Path
     platform: str
@@ -113,6 +183,15 @@ class ResolvedManifest:
     tabs: tuple[TabSpec, ...]
     controls_by_id: dict[str, ControlSpec] = field(default_factory=dict)
     hosting_options: dict[str, Any] | None = None
+    ui_strings: dict[str, str] = field(default_factory=dict)
+    product_name: str = ""
+    product_eyebrow: str = ""
+    product_subtitle: str = ""
+    product_version: str = ""
+    product_icon_path: Path | None = None
+    editions: dict[str, str] = field(default_factory=dict)
+    home: HomeSpec = field(default_factory=lambda: HomeSpec(launch_title="", launch_subtitle="", rows=()))
+    hosting: HostingSpec | None = None
 
     def capability_enabled(self, name: str) -> bool:
         entry = self.capabilities.get(name)
@@ -189,18 +268,137 @@ def load_manifest(
     std_doc = _load_json_file(std_catalog_path)
     std_controls = std_doc.get("controls") or {}
     std_strings = std_doc.get("defaultStrings") or {}
+    std_ui_strings = std_doc.get("uiStrings") or {}
+    std_dynamic_choices = std_doc.get("dynamicChoices") or {}
+
+    ui_strings: dict[str, str] = {}
+    for k, v in std_ui_strings.items():
+        if isinstance(k, str) and isinstance(v, str):
+            ui_strings[k] = v
+    for k, v in strings.items():
+        if isinstance(k, str) and k.startswith("ui."):
+            txt, _ = _string_entry(k, strings, {}, False)
+            if txt:
+                ui_strings[k] = txt
 
     product = dict(launcher.get("product") or {})
-    if "icon" in product:
-        resolve_safe_path(manifest_root, product["icon"], "product.icon")
+    product_icon_path: Path | None = None
+    if "icon" in product and product["icon"]:
+        product_icon_path = resolve_safe_path(manifest_root, str(product["icon"]), "product.icon")
+    product_name = _string_entry(str(product.get("nameKey") or ""), strings, std_strings, False)[0] if product.get("nameKey") else ""
+    product_eyebrow = _string_entry(str(product.get("eyebrowKey") or ""), strings, std_strings, False)[0] if product.get("eyebrowKey") else ""
+    product_subtitle = _string_entry(str(product.get("subtitleKey") or ""), strings, std_strings, False)[0] if product.get("subtitleKey") else ""
+    product_version = str(product.get("version") or "")
+
     capabilities = dict(launcher.get("capabilities") or {})
+    editions: dict[str, str] = {}
+    installer_cap = capabilities.get("installer")
+    if isinstance(installer_cap, dict):
+        for raw_ed in installer_cap.get("editions") or []:
+            if isinstance(raw_ed, dict) and raw_ed.get("id") and raw_ed.get("labelKey"):
+                ed_label, _ = _string_entry(str(raw_ed["labelKey"]), strings, std_strings, False)
+                editions[str(raw_ed["id"])] = ed_label
+
     settings_schema = dict(launcher.get("settingsSchema") or {"version": 1, "storeFile": "settings.json"})
     adapter = dict(launcher["adapter"]) if isinstance(launcher.get("adapter"), dict) else None
 
+    raw_home = launcher.get("home") or {}
+    raw_launch = raw_home.get("launchButton") or {}
+    launch_title = _string_entry(str(raw_launch.get("titleKey") or ""), strings, std_strings, False)[0] if raw_launch.get("titleKey") else ""
+    launch_subtitle = _string_entry(str(raw_launch.get("subtitleKey") or ""), strings, std_strings, False)[0] if raw_launch.get("subtitleKey") else ""
+    home_rows: list[HomeRowSpec] = []
+    for raw_row in raw_home.get("rows") or []:
+        if not isinstance(raw_row, dict) or not _matches_context(raw_row, platform, environment):
+            continue
+        r_title, _ = _string_entry(str(raw_row.get("titleKey") or ""), strings, std_strings, False)
+        r_sub = _string_entry(str(raw_row["subtitleKey"]), strings, std_strings, False)[0] if raw_row.get("subtitleKey") else ""
+        r_badge = _string_entry(str(raw_row["badgeKey"]), strings, std_strings, False)[0] if raw_row.get("badgeKey") else ""
+        action = raw_row.get("action") or {}
+        home_rows.append(
+            HomeRowSpec(
+                id=str(raw_row.get("id") or ""),
+                title=r_title,
+                subtitle=r_sub,
+                badge=r_badge,
+                icon=str(raw_row.get("icon") or ""),
+                dynamic_badge=raw_row.get("dynamicBadge"),
+                action_kind=str(action.get("kind") or ""),
+                action_target=str(action.get("target") or ""),
+                visible_when=raw_row.get("visibleWhen"),
+                enabled_when=raw_row.get("enabledWhen"),
+            )
+        )
+    home_spec = HomeSpec(launch_title=launch_title, launch_subtitle=launch_subtitle, rows=tuple(home_rows))
+
     hosting_options: dict[str, Any] | None = None
+    hosting_spec: HostingSpec | None = None
     hosting_rel = launcher.get("hostingOptionsFile")
     if hosting_rel:
         hosting_options = _load_json_file(resolve_safe_path(manifest_root, hosting_rel, "hostingOptionsFile"))
+        h_groups: list[HostingGroupSpec] = []
+        for g in hosting_options.get("groups") or []:
+            if isinstance(g, dict):
+                g_tk = str(g.get("titleKey") or "")
+                g_title, _ = _string_entry(g_tk, strings, std_strings, False)
+                h_groups.append(HostingGroupSpec(id=str(g.get("id") or ""), title_key=g_tk, title=g_title))
+        h_modes: list[HostingModeSpec] = []
+        for m in hosting_options.get("modes") or []:
+            if isinstance(m, dict):
+                m_name, _ = _string_entry(str(m.get("nameKey") or ""), strings, std_strings, False)
+                m_help = _string_entry(str(m["helpKey"]), strings, std_strings, False)[0] if m.get("helpKey") else ""
+                h_modes.append(
+                    HostingModeSpec(
+                        id=str(m.get("id") or ""),
+                        name=m_name,
+                        help=m_help,
+                        picks_world=bool(m.get("picksWorld", False)),
+                    )
+                )
+        h_worlds: list[HostingWorldSpec] = []
+        for w in hosting_options.get("worlds") or []:
+            if isinstance(w, dict):
+                w_name, _ = _string_entry(str(w.get("nameKey") or ""), strings, std_strings, False)
+                h_worlds.append(
+                    HostingWorldSpec(
+                        id=str(w.get("id") or ""),
+                        name=w_name,
+                        group_key=str(w.get("groupKey") or ""),
+                    )
+                )
+        h_rules: list[HostingRuleSpec] = []
+        for r in hosting_options.get("rules") or []:
+            if not isinstance(r, dict) or not _matches_context(r, platform, environment):
+                continue
+            r_label, _ = _string_entry(str(r.get("labelKey") or ""), strings, std_strings, False)
+            r_help = _string_entry(str(r["helpKey"]), strings, std_strings, False)[0] if r.get("helpKey") else ""
+            r_choices: list[ChoiceOption] = []
+            for opt in r.get("choices") or []:
+                if not isinstance(opt, dict) or not _matches_context(opt, platform, environment):
+                    continue
+                olabel, _ = _string_entry(str(opt.get("labelKey") or ""), strings, std_strings, False)
+                r_choices.append(ChoiceOption(value=opt.get("value"), label=olabel))
+            h_rules.append(
+                HostingRuleSpec(
+                    key=str(r.get("key") or ""),
+                    label=r_label,
+                    help=r_help,
+                    group_key=str(r.get("groupKey") or ""),
+                    type=str(r.get("type") or ""),
+                    default=r.get("default"),
+                    min_value=r.get("min"),
+                    max_value=r.get("max"),
+                    step=r.get("step"),
+                    whole=bool(r.get("whole", False)),
+                    choices=tuple(r_choices),
+                    modes=tuple(str(mid) for mid in r.get("modes") or []),
+                )
+            )
+        hosting_spec = HostingSpec(
+            groups=tuple(h_groups),
+            modes=tuple(h_modes),
+            worlds=tuple(h_worlds),
+            rules=tuple(h_rules),
+        )
 
     tabs: list[TabSpec] = []
     controls_by_id: dict[str, ControlSpec] = {}
@@ -240,13 +438,27 @@ def load_manifest(
                 unit = ""
                 if merged.get("unitKey"):
                     unit, _ = _string_entry(merged["unitKey"], strings, std_strings, allow_std)
+                placeholder = ""
+                if merged.get("placeholderKey"):
+                    placeholder, _ = _string_entry(merged["placeholderKey"], strings, std_strings, allow_std)
+                button_label = ""
+                if merged.get("buttonLabelKey"):
+                    button_label, _ = _string_entry(merged["buttonLabelKey"], strings, std_strings, allow_std)
+                picker_mode = str(merged.get("pickerMode") or ("directory" if merged.get("type") == "path_picker" else ""))
 
                 kws = list(title_kws) + list(sub_kws) + [str(k) for k in merged.get("keywords") or [] if k]
                 choices: list[ChoiceOption] = []
-                for opt in merged.get("choices") or []:
+                raw_choices = merged.get("choices") or []
+                dyn_src = merged.get("dynamicSource")
+                if not raw_choices and dyn_src and dyn_src in std_dynamic_choices:
+                    raw_choices = std_dynamic_choices[dyn_src]
+                    allow_choice_std = True
+                else:
+                    allow_choice_std = allow_std
+                for opt in raw_choices:
                     if not _matches_context(opt, platform, environment):
                         continue
-                    label, opt_kws = _string_entry(opt["labelKey"], strings, std_strings, allow_std)
+                    label, opt_kws = _string_entry(opt["labelKey"], strings, std_strings, allow_choice_std)
                     choices.append(ChoiceOption(value=opt.get("value"), label=label))
                     kws.extend(opt_kws)
 
@@ -261,13 +473,16 @@ def load_manifest(
                     max_value=merged.get("max"),
                     step=merged.get("step"),
                     choices=tuple(choices),
-                    dynamic_source=merged.get("dynamicSource"),
+                    dynamic_source=dyn_src,
                     bind=dict(merged["bind"]) if isinstance(merged.get("bind"), dict) else None,
                     visible_when=merged.get("visibleWhen"),
                     enabled_when=merged.get("enabledWhen"),
                     builtin_action=merged.get("builtinAction"),
                     action_id=merged.get("actionId"),
                     unit=unit,
+                    placeholder=placeholder,
+                    button_label=button_label,
+                    picker_mode=picker_mode,
                 )
                 controls.append(spec)
                 controls_by_id[spec.id] = spec
@@ -303,4 +518,13 @@ def load_manifest(
         tabs=tuple(tabs),
         controls_by_id=controls_by_id,
         hosting_options=hosting_options,
+        ui_strings=ui_strings,
+        product_name=product_name,
+        product_eyebrow=product_eyebrow,
+        product_subtitle=product_subtitle,
+        product_version=product_version,
+        product_icon_path=product_icon_path,
+        editions=editions,
+        home=home_spec,
+        hosting=hosting_spec,
     )

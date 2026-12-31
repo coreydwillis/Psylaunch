@@ -1,0 +1,499 @@
+import Foundation
+
+public struct SynthesizedControl {
+    public let id: String
+    public let ruleKey: String?
+    public let type: String
+    public let title: String
+    public let subtitle: String
+    public let visible: Bool
+    public let enabled: Bool
+    public let value: Any?
+    public let choices: [ChoiceOption]
+    public let unit: String
+    public let buttonLabel: String
+    public let builtinAction: String?
+    public let minValue: Double?
+    public let maxValue: Double?
+    public let step: Double?
+    public let placeholder: String
+}
+
+public struct SynthesizedSection {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let visible: Bool
+    public let controls: [SynthesizedControl]
+}
+
+public enum UITreeBuilder {
+    public static func normalizeTreePath(_ raw: Any?, dataDir: URL, gameDir: URL) -> String {
+        guard let str = raw as? String, !str.isEmpty else { return "" }
+        let cleaned = str.hasSuffix("/") || str.hasSuffix("\\") ? String(str.dropLast()) : str
+        let gameNorm = gameDir.standardizedFileURL.resolvingSymlinksInPath().path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let dataNorm = dataDir.standardizedFileURL.resolvingSymlinksInPath().path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanNoSlash = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if str == "<GAME_DIR>" || cleanNoSlash == gameNorm { return "<GAME_DIR>" }
+        if str == "<DATA_DIR>" || cleanNoSlash == dataNorm { return "<DATA_DIR>" }
+        return str
+    }
+
+    private static func canonicalScalarString(_ value: Any?) -> String {
+        guard let value else { return "" }
+        if value is NSNull { return "" }
+        if let b = JsonValues.asBool(value) { return b ? "true" : "false" }
+        if let n = JsonValues.asNumber(value) { return CanonicalFormat.formatNumber(n) }
+        return String(describing: value)
+    }
+
+    public static func normalizeControlValue(
+        type: String,
+        raw: Any?,
+        builtinAction: String?,
+        dataDir: URL,
+        gameDir: URL,
+        gameReady: Bool
+    ) -> Any {
+        switch type {
+        case "secret":
+            if let s = raw as? String, !s.isEmpty { return "********" }
+            return ""
+        case "color":
+            if let s = raw as? String, !s.isEmpty { return s.uppercased() }
+            return ""
+        case "path_picker":
+            let s = raw as? String ?? ""
+            if s.isEmpty && builtinAction == "choose_game_folder" {
+                return gameReady ? "<GAME_DIR>" : ""
+            }
+            return normalizeTreePath(raw, dataDir: dataDir, gameDir: gameDir)
+        case "action_row":
+            return ""
+        case "toggle":
+            return JsonValues.asBool(raw) == true
+        case "slider":
+            if let n = JsonValues.asNumber(raw) {
+                if n.isFinite && n.rounded(.towardZero) == n && abs(n) < 1e15 {
+                    return Int(n)
+                }
+                return n
+            }
+            return 0
+        case "text":
+            return raw.flatMap { $0 is NSNull ? nil : String(describing: $0) } ?? ""
+        case "rebind_table":
+            if let d = raw as? [String: Any] { return d }
+            if let a = raw as? [Any] { return a }
+            return [String: Any]()
+        case "ordered_list":
+            if let a = raw as? [Any] { return a }
+            return [Any]()
+        default:
+            if let n = JsonValues.asNumber(raw), n.isFinite && n.rounded(.towardZero) == n && abs(n) < 1e15 {
+                return Int(n)
+            }
+            return raw ?? NSNull()
+        }
+    }
+
+    public static func formatControlValue(
+        type: String,
+        value: Any,
+        choices: [ChoiceOption],
+        unit: String,
+        buttonLabel: String,
+        uiStrings: [String: String]
+    ) -> String {
+        switch type {
+        case "toggle":
+            return JsonValues.asBool(value) == true
+                ? (uiStrings["ui.value.on"] ?? "On")
+                : (uiStrings["ui.value.off"] ?? "Off")
+        case "choice", "segmented":
+            for opt in choices where JsonValues.equals(value, opt.value) {
+                return opt.label
+            }
+            return canonicalScalarString(value)
+        case "slider":
+            let numStr = JsonValues.asNumber(value).map(CanonicalFormat.formatNumber) ?? "0"
+            if unit.isEmpty { return numStr }
+            if unit == "%" { return "\(numStr)%" }
+            return "\(numStr) \(unit)"
+        case "text":
+            return value is NSNull ? "" : String(describing: value)
+        case "secret":
+            if let s = value as? String, !s.isEmpty { return "********" }
+            return ""
+        case "color":
+            return (value as? String)?.uppercased() ?? ""
+        case "path_picker":
+            return (value as? String) ?? ""
+        case "action_row":
+            return buttonLabel
+        case "rebind_table":
+            let fallback = uiStrings["ui.rebind.default_summary"] ?? "Default bindings"
+            if let d = value as? [String: Any] {
+                return d.isEmpty ? fallback : "\(d.count) bindings"
+            }
+            if let a = value as? [Any] {
+                return a.isEmpty ? fallback : "\(a.count) bindings"
+            }
+            return fallback
+        case "ordered_list":
+            let count = (value as? [Any])?.count ?? 0
+            return "\(count) items"
+        default:
+            return canonicalScalarString(value)
+        }
+    }
+
+    public static func hostingRuleControlType(_ rule: HostingRuleSpec) -> String {
+        switch rule.type {
+        case "number":
+            return rule.choices.isEmpty ? "slider" : "choice"
+        case "toggle", "choice", "text":
+            return rule.type
+        default:
+            return "text"
+        }
+    }
+
+    public static func synthesizeHostingSections(session: RuntimeSession) -> [SynthesizedSection] {
+        let manifest = session.manifest
+        guard let hosting = manifest.hosting else { return [] }
+        let ui = manifest.uiStrings
+        let activeModeId = session.getHostingMode()
+        let activeMode = hosting.modes.first(where: { $0.id == activeModeId }) ?? hosting.modes.first
+        let activeWorldId = session.getHostingWorld()
+
+        let sessionControls: [SynthesizedControl] = [
+            SynthesizedControl(
+                id: "hosting_mode",
+                ruleKey: nil,
+                type: "choice",
+                title: ui["ui.hosting.mode"] ?? "Game Mode",
+                subtitle: activeMode?.help ?? "",
+                visible: true,
+                enabled: true,
+                value: activeModeId,
+                choices: hosting.modes.map { ChoiceOption(value: $0.id, label: $0.name) },
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
+            SynthesizedControl(
+                id: "hosting_world",
+                ruleKey: nil,
+                type: "choice",
+                title: ui["ui.hosting.world"] ?? "World",
+                subtitle: "",
+                visible: activeMode?.picksWorld ?? false,
+                enabled: true,
+                value: activeWorldId,
+                choices: hosting.worlds.map { ChoiceOption(value: $0.id, label: $0.name) },
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
+        ]
+
+        var sections: [SynthesizedSection] = [
+            SynthesizedSection(
+                id: "session",
+                title: ui["ui.hosting.section_session"] ?? "Session Setup",
+                subtitle: "",
+                visible: true,
+                controls: sessionControls
+            ),
+        ]
+
+        var groupsByKey: [String: HostingGroupSpec] = [:]
+        var groupedRules: [String: [HostingRuleSpec]] = [:]
+        var groupOrder: [String] = []
+        for g in hosting.groups {
+            groupsByKey[g.titleKey] = g
+            groupedRules[g.titleKey] = []
+            groupOrder.append(g.titleKey)
+        }
+        for rule in hosting.rules {
+            let gk = groupsByKey[rule.groupKey] != nil ? rule.groupKey : "general"
+            if groupedRules[gk] == nil {
+                groupedRules[gk] = []
+                groupOrder.append(gk)
+            }
+            groupedRules[gk]?.append(rule)
+        }
+
+        for gk in groupOrder {
+            guard let rules = groupedRules[gk], !rules.isEmpty else { continue }
+            let secId = groupsByKey[gk]?.id ?? "general"
+            let secTitle = groupsByKey[gk]?.title ?? (ui["ui.hosting.section_session"] ?? "Session Setup")
+            let ctrls = rules.map { rule -> SynthesizedControl in
+                let vis = rule.modes.isEmpty || rule.modes.contains(activeModeId)
+                return SynthesizedControl(
+                    id: "hosting_rule_\(rule.key)",
+                    ruleKey: rule.key,
+                    type: hostingRuleControlType(rule),
+                    title: rule.label,
+                    subtitle: rule.help,
+                    visible: vis,
+                    enabled: true,
+                    value: session.getHostingRule(rule.key),
+                    choices: rule.choices,
+                    unit: "",
+                    buttonLabel: "",
+                    builtinAction: nil,
+                    minValue: rule.minValue,
+                    maxValue: rule.maxValue,
+                    step: rule.step,
+                    placeholder: ""
+                )
+            }
+            sections.append(SynthesizedSection(id: secId, title: secTitle, subtitle: "", visible: true, controls: ctrls))
+        }
+        return sections
+    }
+
+    public static func detectGameEditionStatus(session: RuntimeSession) -> (ready: Bool, title: String, subtitle: String) {
+        let manifest = session.manifest
+        let ui = manifest.uiStrings
+        let installerCap = manifest.capabilities["installer"] as? [String: Any]
+        let markers = (installerCap?["fileMarkers"] as? [String]) ?? []
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: session.gameDir.path, isDirectory: &isDir) && isDir.boolValue
+        let ready = exists && markers.allSatisfy { FileManager.default.fileExists(atPath: session.gameDir.appendingPathComponent($0).path) }
+        guard ready else {
+            return (false, ui["ui.home.status.missing_game"] ?? "No game folder selected", "")
+        }
+        var editionLabel = ""
+        if let eds = installerCap?["editions"] as? [[String: Any]] {
+            for rawEd in eds {
+                if (rawEd["status"] as? String) == "supported",
+                   let edId = rawEd["id"] as? String,
+                   let lbl = manifest.editions[edId] {
+                    editionLabel = lbl
+                    break
+                }
+            }
+        }
+        return (true, ui["ui.home.status.ready"] ?? "Ready to launch", editionLabel.isEmpty ? "<GAME_DIR>" : editionLabel)
+    }
+
+    public static func buildUITree(
+        session: RuntimeSession,
+        theme: String = "light",
+        gameReady: Bool? = nil,
+        editionSubtitle: String? = nil,
+        launchState: String = "idle",
+        updateVisible: Bool = false,
+        updateMessage: String = ""
+    ) -> [String: Any] {
+        let manifest = session.manifest
+        let ui = manifest.uiStrings
+        let detected = detectGameEditionStatus(session: session)
+        let ready = gameReady ?? detected.ready
+        let statusTitle = ready
+            ? (ui["ui.home.status.ready"] ?? "Ready to launch")
+            : (ui["ui.home.status.missing_game"] ?? "No game folder selected")
+        let statusSub = ready ? (editionSubtitle ?? detected.subtitle) : ""
+
+        var navItems: [[String: Any]] = [
+            [
+                "id": "home",
+                "title": ui["ui.nav.home"] ?? "Home",
+                "kind": "home",
+                "visible": true,
+                "tabOrder": 0,
+                "accessibleLabel": ui["ui.nav.home"] ?? "Home",
+            ],
+        ]
+        var navOrder = 1
+
+        var tabsOut: [[String: Any]] = []
+        for tab in manifest.tabs {
+            let tabVis = session.isVisible(tab.visibleWhen)
+            navItems.append([
+                "id": tab.id,
+                "title": tab.title,
+                "kind": tab.kind,
+                "visible": tabVis,
+                "tabOrder": tabVis ? navOrder : -1,
+                "accessibleLabel": tab.title,
+            ])
+            if tabVis { navOrder += 1 }
+
+            var tabOrder = 0
+            var sectionsOut: [[String: Any]] = []
+            if tab.kind == "hosting" {
+                for sec in synthesizeHostingSections(session: session) {
+                    var ctrlsOut: [[String: Any]] = []
+                    for c in sec.controls {
+                        let val = normalizeControlValue(
+                            type: c.type, raw: c.value, builtinAction: c.builtinAction,
+                            dataDir: session.dataDir, gameDir: session.gameDir, gameReady: ready
+                        )
+                        let fmt = formatControlValue(
+                            type: c.type, value: val, choices: c.choices,
+                            unit: c.unit, buttonLabel: c.buttonLabel, uiStrings: ui
+                        )
+                        let vis = tabVis && sec.visible && c.visible
+                        ctrlsOut.append([
+                            "id": c.id,
+                            "type": c.type,
+                            "title": c.title,
+                            "subtitle": c.subtitle,
+                            "visible": vis,
+                            "enabled": c.enabled,
+                            "value": val,
+                            "formattedValue": fmt,
+                            "choices": c.choices.map { ["value": $0.value, "label": $0.label] },
+                            "tabOrder": vis ? tabOrder : -1,
+                            "accessibleLabel": c.title,
+                            "accessibleDescription": c.subtitle.isEmpty ? fmt : c.subtitle,
+                        ])
+                        if vis { tabOrder += 1 }
+                    }
+                    sectionsOut.append([
+                        "id": sec.id,
+                        "title": sec.title,
+                        "subtitle": sec.subtitle,
+                        "visible": tabVis && sec.visible,
+                        "controls": ctrlsOut,
+                    ])
+                }
+            } else {
+                for sec in tab.sections {
+                    let secVis = tabVis && session.isVisible(sec.visibleWhen)
+                    var ctrlsOut: [[String: Any]] = []
+                    for ctrl in sec.controls {
+                        let ctrlVis = secVis && session.isVisible(ctrl.visibleWhen)
+                        let enabled = session.isControlEnabled(ctrl)
+                        let val = normalizeControlValue(
+                            type: ctrl.type, raw: session.getValue(ctrl.id), builtinAction: ctrl.builtinAction,
+                            dataDir: session.dataDir, gameDir: session.gameDir, gameReady: ready
+                        )
+                        let fmt = formatControlValue(
+                            type: ctrl.type, value: val, choices: ctrl.choices,
+                            unit: ctrl.unit, buttonLabel: ctrl.buttonLabel, uiStrings: ui
+                        )
+                        ctrlsOut.append([
+                            "id": ctrl.id,
+                            "type": ctrl.type,
+                            "title": ctrl.title,
+                            "subtitle": ctrl.subtitle,
+                            "visible": ctrlVis,
+                            "enabled": enabled,
+                            "value": val,
+                            "formattedValue": fmt,
+                            "choices": ctrl.choices.map { ["value": $0.value, "label": $0.label] },
+                            "tabOrder": ctrlVis ? tabOrder : -1,
+                            "accessibleLabel": ctrl.title,
+                            "accessibleDescription": ctrl.subtitle.isEmpty ? fmt : ctrl.subtitle,
+                        ])
+                        if ctrlVis { tabOrder += 1 }
+                    }
+                    sectionsOut.append([
+                        "id": sec.id,
+                        "title": sec.title,
+                        "subtitle": sec.subtitle,
+                        "visible": secVis,
+                        "controls": ctrlsOut,
+                    ])
+                }
+            }
+
+            tabsOut.append([
+                "id": tab.id,
+                "title": tab.title,
+                "kind": tab.kind,
+                "visible": tabVis,
+                "restoreDefaults": tab.restoreDefaults,
+                "sections": sectionsOut,
+            ])
+        }
+
+        var homeRowsOut: [[String: Any]] = []
+        var homeOrder = 1
+        for row in manifest.home.rows {
+            let rVis = session.isVisible(row.visibleWhen)
+            let rEnabled = session.isVisible(row.enabledWhen)
+            homeRowsOut.append([
+                "id": row.id,
+                "title": row.title,
+                "subtitle": row.subtitle,
+                "badge": row.badge,
+                "icon": row.icon,
+                "visible": rVis,
+                "enabled": rEnabled,
+                "actionKind": row.actionKind,
+                "actionTarget": row.actionTarget,
+                "tabOrder": rVis ? homeOrder : -1,
+                "accessibleLabel": row.title,
+                "accessibleDescription": row.subtitle,
+            ])
+            if rVis { homeOrder += 1 }
+        }
+
+        return [
+            "schemaVersion": 1,
+            "platform": manifest.platform,
+            "environment": manifest.environment,
+            "theme": theme,
+            "product": [
+                "id": (manifest.product["id"] as? String) ?? "",
+                "name": manifest.productName,
+                "eyebrow": manifest.productEyebrow,
+                "subtitle": manifest.productSubtitle,
+                "version": manifest.productVersion,
+            ],
+            "navigation": navItems,
+            "search": [
+                "visible": true,
+                "placeholder": ui["ui.search.placeholder"] ?? "Search settings",
+                "accessibleLabel": ui["ui.search.placeholder"] ?? "Search settings",
+            ],
+            "home": [
+                "hero": [
+                    "title": manifest.productName,
+                    "eyebrow": manifest.productEyebrow,
+                    "subtitle": manifest.productSubtitle,
+                    "version": manifest.productVersion,
+                    "menuLabel": ui["ui.home.menu"] ?? "Menu",
+                    "accessibleLabel": "\(manifest.productName) v\(manifest.productVersion)".trimmingCharacters(in: .whitespaces),
+                ],
+                "updateBar": [
+                    "visible": updateVisible,
+                    "message": updateMessage,
+                ],
+                "launchButton": [
+                    "title": manifest.home.launchTitle,
+                    "subtitle": manifest.home.launchSubtitle,
+                    "enabled": launchState == "idle",
+                    "state": launchState,
+                    "tabOrder": 0,
+                    "accessibleLabel": manifest.home.launchTitle,
+                    "accessibleDescription": manifest.home.launchSubtitle,
+                ],
+                "rows": homeRowsOut,
+                "gameCopyFooter": [
+                    "statusTitle": statusTitle,
+                    "statusSubtitle": statusSub,
+                    "buttonLabel": ui["ui.home.choose_game"] ?? "Choose Game",
+                    "tabOrder": homeOrder,
+                    "accessibleLabel": ui["ui.home.choose_game"] ?? "Choose Game",
+                    "accessibleDescription": statusSub,
+                ],
+            ],
+            "tabs": tabsOut,
+        ]
+    }
+}

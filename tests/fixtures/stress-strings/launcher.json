@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "stringsFile": "strings.json",
+  "hostingOptionsFile": "hosting-options.json",
+  "product": {
+    "id": "stress_fixture",
+    "nameKey": "product.name",
+    "eyebrowKey": "product.eyebrow",
+    "subtitleKey": "product.subtitle",
+    "appId": "io.github.coreydwillis.PsylaunchStress",
+    "version": "0.1.0",
+    "repository": "coreydwillis/Psylaunch",
+    "license": "MIT",
+    "icon": "assets/icon.svg"
+  },
+  "capabilities": {
+    "multiplayer": {
+      "enabled": true,
+      "uiMode": "in_game_lobby",
+      "psynetGameId": "stress_demo",
+      "defaultServer": "127.0.0.1:27779"
+    },
+    "mods": {
+      "enabled": true,
+      "supportsLoadOrder": true
+    },
+    "updater": {
+      "enabled": false
+    },
+    "installer": {
+      "enabled": true,
+      "fileMarkers": ["stress_marker.pak"],
+      "editions": [
+        {
+          "id": "stress_demo",
+          "labelKey": "edition.stress_demo",
+          "status": "supported"
+        }
+      ]
+    },
+    "recomp": {
+      "enabled": false
+    },
+    "problemReport": {
+      "enabled": true
+    }
+  },
+  "settingsSchema": {
+    "version": 1,
+    "storeFile": "settings.json"
+  },
+  "adapter": {
+    "command": ["python3", "adapter.py"],
+    "protocolVersion": 1,
+    "timeoutMs": 10000
+  },
+  "home": {
+    "launchButton": {
+      "titleKey": "home.launch.title",
+      "subtitleKey": "home.launch.subtitle"
+    },
+    "rows": [
+      {
+        "id": "open_settings",
+        "titleKey": "home.settings.title",
+        "subtitleKey": "home.settings.subtitle",
+        "badgeKey": "home.settings.badge",
+        "icon": "settings",
+        "action": { "kind": "open_tab", "target": "display" }
+      }
+    ]
+  },
+  "tabs": [
+    {
+      "id": "display",
+      "titleKey": "tab.display",
+      "icon": "display",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "stress_display",
+          "titleKey": "section.stress_display",
+          "controls": [
+            {
+              "id": "long_toggle",
+              "type": "toggle",
+              "titleKey": "ctrl.long_toggle.title",
+              "subtitleKey": "ctrl.long_toggle.subtitle",
+              "default": true,
+              "bind": { "driver": "launcher_json", "key": "stress.toggle" }
+            },
+            {
+              "id": "long_choice",
+              "type": "choice",
+              "titleKey": "ctrl.long_choice.title",
+              "subtitleKey": "ctrl.long_choice.subtitle",
+              "default": "balanced",
+              "choices": [
+                { "value": "balanced", "labelKey": "opt.balanced" },
+                { "value": "maximum", "labelKey": "opt.maximum" }
+              ],
+              "bind": { "driver": "launcher_json", "key": "stress.choice" }
+            },
+            {
+              "id": "long_segmented",
+              "type": "segmented",
+              "titleKey": "ctrl.long_segmented.title",
+              "default": "standard",
+              "choices": [
+                { "value": "standard", "labelKey": "opt.seg_std" },
+                { "value": "extended", "labelKey": "opt.seg_ext" },
+                { "value": "compatibility", "labelKey": "opt.seg_compat" }
+              ],
+              "bind": { "driver": "launcher_json", "key": "stress.segmented" }
+            },
+            {
+              "id": "long_action",
+              "type": "action_row",
+              "titleKey": "ctrl.long_action.title",
+              "subtitleKey": "ctrl.long_action.subtitle",
+              "buttonLabelKey": "ctrl.long_action.button",
+              "actionId": "verify_files"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mods",
+      "titleKey": "tab.mods",
+      "icon": "controller",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "mods_list",
+          "titleKey": "section.mods_list",
+          "controls": [
+            {
+              "id": "pack_order",
+              "type": "ordered_list",
+              "titleKey": "ctrl.pack_order.title",
+              "subtitleKey": "ctrl.pack_order.subtitle",
+              "default": [
+                { "id": "alpha-high-resolution-texture-refinement-pack", "enabled": true },
+                { "id": "beta-ambient-audio-mastering-collection", "enabled": true },
+                { "id": "gamma-controller-glyph-compatibility-override", "enabled": false }
+              ],
+              "bind": { "driver": "launcher_json", "key": "mods.order" }
+            },
+            {
+              "id": "rebind_controls",
+              "type": "rebind_table",
+              "titleKey": "ctrl.rebind.title",
+              "subtitleKey": "ctrl.rebind.subtitle",
+              "bind": { "driver": "adapter", "settingKey": "controls.bindings", "storage": "adapter_managed" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hosting",
+      "titleKey": "tab.hosting",
+      "icon": "people",
+      "kind": "hosting",
+      "restoreDefaults": true
+    }
+  ]
+}

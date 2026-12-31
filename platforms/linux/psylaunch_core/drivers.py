@@ -474,10 +474,71 @@ class RuntimeSession:
     def is_control_enabled(self, ctrl: ControlSpec) -> bool:
         return evaluate_predicate(ctrl.enabled_when, self.get_value, self.manifest.capability_enabled)
 
+    def get_hosting_mode(self) -> str:
+        hosting = self.manifest.hosting
+        default_mode = hosting.modes[0].id if hosting and hosting.modes else ""
+        val = self.json_store.get("hosting.mode", default_mode)
+        if hosting and hosting.modes:
+            ids = {m.id for m in hosting.modes}
+            if isinstance(val, str) and val in ids:
+                return val
+        return default_mode
+
+    def set_hosting_mode(self, mode_id: str, *, save: bool = True) -> None:
+        self.json_store.set("hosting.mode", str(mode_id), ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def get_hosting_world(self) -> str:
+        hosting = self.manifest.hosting
+        default_world = hosting.worlds[0].id if hosting and hosting.worlds else ""
+        val = self.json_store.get("hosting.world", default_world)
+        if hosting and hosting.worlds:
+            ids = {w.id for w in hosting.worlds}
+            if isinstance(val, str) and val in ids:
+                return val
+        return default_world
+
+    def set_hosting_world(self, world_id: str, *, save: bool = True) -> None:
+        self.json_store.set("hosting.world", str(world_id), ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def get_hosting_rule(self, rule_key: str) -> Any:
+        hosting = self.manifest.hosting
+        default_val: Any = None
+        if hosting:
+            for r in hosting.rules:
+                if r.key == rule_key:
+                    default_val = r.default
+                    break
+        return self.json_store.get(f"hosting.rule.{rule_key}", default_val)
+
+    def set_hosting_rule(self, rule_key: str, value: Any, *, save: bool = True) -> None:
+        self.json_store.set(f"hosting.rule.{rule_key}", value, ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def restore_hosting_defaults(self, *, save: bool = True) -> bool:
+        hosting = self.manifest.hosting
+        if hosting is None:
+            return False
+        if hosting.modes:
+            self.json_store.set("hosting.mode", hosting.modes[0].id, ephemeral=False)
+        if hosting.worlds:
+            self.json_store.set("hosting.world", hosting.worlds[0].id, ephemeral=False)
+        for rule in hosting.rules:
+            self.json_store.set(f"hosting.rule.{rule.key}", rule.default, ephemeral=False)
+        if save:
+            self.json_store.save()
+        return True
+
     def restore_tab_defaults(self, tab_id: str, *, save: bool = True) -> bool:
         tab = self.manifest.tab_by_id(tab_id)
         if tab is None or not tab.restore_defaults:
             return False
+        if tab.kind == "hosting":
+            return self.restore_hosting_defaults(save=save)
         touched_json = False
         touched_ini: set[Path] = set()
         for sec in tab.sections:

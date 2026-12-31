@@ -364,4 +364,49 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: secDataDir.appendingPathComponent("settings.json").path))
         }
     }
+
+    func testUITreeAndHosting() throws {
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            try Data().write(to: gameDir.appendingPathComponent("skyline_data.pak"))
+            let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            try session.setValue("access_token", value: "swift-secret-xyz", save: false)
+
+            let tree = UITreeBuilder.buildUITree(session: session, theme: "light")
+            let raw = String(decoding: try JSONSerialization.data(withJSONObject: tree), as: UTF8.self)
+            XCTAssertFalse(raw.contains("swift-secret-xyz"))
+            let home = try XCTUnwrap(tree["home"] as? [String: Any])
+            let footer = try XCTUnwrap(home["gameCopyFooter"] as? [String: Any])
+            XCTAssertEqual(footer["statusSubtitle"] as? String, "Synthetic Demo Build")
+
+            let tabs = try XCTUnwrap(tree["tabs"] as? [[String: Any]])
+            let displayTab = try XCTUnwrap(tabs.first { ($0["id"] as? String) == "display" })
+            let screenSec = try XCTUnwrap((displayTab["sections"] as? [[String: Any]])?.first)
+            let resCtrl = try XCTUnwrap((screenSec["controls"] as? [[String: Any]])?.first { ($0["id"] as? String) == "resolution" })
+            XCTAssertEqual(resCtrl["formattedValue"] as? String, "Automatic")
+            XCTAssertGreaterThanOrEqual(((resCtrl["choices"] as? [[String: Any]]) ?? []).count, 5)
+
+            let hostingTab = try XCTUnwrap(tabs.first { ($0["id"] as? String) == "hosting" })
+            let matchSec = try XCTUnwrap((hostingTab["sections"] as? [[String: Any]])?.first { ($0["id"] as? String) == "match" })
+            let ff1 = try XCTUnwrap((matchSec["controls"] as? [[String: Any]])?.first { ($0["id"] as? String) == "hosting_rule_friendly_fire" })
+            XCTAssertEqual(JsonValues.asBool(ff1["visible"]), true)
+
+            try session.setHostingMode("time_trial")
+            let tree2 = UITreeBuilder.buildUITree(session: session, theme: "dark")
+            let tabs2 = try XCTUnwrap(tree2["tabs"] as? [[String: Any]])
+            let hostingTab2 = try XCTUnwrap(tabs2.first { ($0["id"] as? String) == "hosting" })
+            let matchSec2 = try XCTUnwrap((hostingTab2["sections"] as? [[String: Any]])?.first { ($0["id"] as? String) == "match" })
+            let ff2 = try XCTUnwrap((matchSec2["controls"] as? [[String: Any]])?.first { ($0["id"] as? String) == "hosting_rule_friendly_fire" })
+            let rs2 = try XCTUnwrap((matchSec2["controls"] as? [[String: Any]])?.first { ($0["id"] as? String) == "hosting_rule_round_seconds" })
+            XCTAssertEqual(JsonValues.asBool(ff2["visible"]), false)
+            XCTAssertEqual(JsonValues.asBool(rs2["visible"]), true)
+
+            try session.restoreTabDefaults("hosting")
+            XCTAssertEqual(session.getHostingMode(), "coop")
+        }
+    }
 }

@@ -1,4 +1,4 @@
-name: Parity CI (Gates 1 and 3)
+name: Parity CI (Gates 1-4)
 
 on:
   push:
@@ -26,6 +26,7 @@ jobs:
         run: |
           python3 -m compileall -q tools demo-game tests platforms/linux
           python3 tools/lint_manifest.py demo-game --check-platform-docs demo-game/PLATFORMS.md
+          python3 tools/lint_manifest.py tests/fixtures/stress-strings
           python3 -m unittest discover -s tests -v
       - name: Run full Draft 2020-12 validation with jsonschema
         run: |
@@ -35,35 +36,88 @@ jobs:
         run: |
           ! git grep -n $'\u2014'
 
-  gate3-linux:
-    name: Gate 3 - Core contracts (Linux Python + .NET 8)
+  linux-parity:
+    name: Gates 2-4 - Linux (GTK 4 + libadwaita + .NET 8)
     needs: gate1-manifest-lint
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
-      - name: Run Python core golden tests
+      - name: Install GTK 4 and libadwaita
+        timeout-minutes: 6
+        run: |
+          apt() { sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 "$@"; }
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          apt update
+          apt install -y --no-install-recommends python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11 adwaita-icon-theme librsvg2-common fonts-cantarell
+      - name: Run Python core and shell tests
         run: python3 -m unittest discover -s platforms/linux/tests -v
       - name: Run C# 7.3 core golden tests (.NET 8)
         run: dotnet run --project platforms/windows/Tests/PsylaunchCoreTests.csproj
+      - name: Dump UI tree and capture Light/Dark snapshots
+        env:
+          GSK_RENDERER: cairo
+          GDK_BACKEND: x11
+          NO_AT_BRIDGE: '1'
+        run: |
+          OUT="$RUNNER_TEMP/parity-linux"
+          mkdir -p "$OUT/demo" "$OUT/stress"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+            --demo demo-game --theme light --dump-ui-tree "$OUT/ui-tree-linux.json" \
+            2>&1 | tee -a "$OUT/linux-ui.log"
+          for theme in light dark; do
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+              --demo demo-game --theme "$theme" --snapshot "$OUT/demo" \
+              2>&1 | tee -a "$OUT/linux-ui.log"
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+              --demo tests/fixtures/stress-strings --theme "$theme" --snapshot "$OUT/stress" \
+              2>&1 | tee -a "$OUT/linux-ui.log"
+          done
+          ! grep -E "Traceback|CRITICAL|Failed to set text" "$OUT/linux-ui.log"
+          python3 tools/check_snapshots.py --manifest demo-game --platform linux --dir "$OUT/demo"
+          python3 tools/check_snapshots.py --manifest tests/fixtures/stress-strings --platform linux --dir "$OUT/stress"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: parity-linux
+          path: ${{ runner.temp }}/parity-linux
+          if-no-files-found: error
 
-  gate3-macos:
-    name: Gate 3 - Core contracts (macOS Swift)
+  macos-parity:
+    name: Gates 2-4 - macOS (SwiftUI / AppKit)
     needs: gate1-manifest-lint
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - name: Run Swift core golden tests
+      - name: Test and build Swift package
         working-directory: platforms/macos
-        run: swift test
+        run: |
+          swift test
+          swift build
+      - name: Run headless play, dump UI tree, and capture Light/Dark snapshots
+        run: |
+          BIN="platforms/macos/.build/debug/PsylaunchMac"
+          OUT="$RUNNER_TEMP/parity-macos"
+          mkdir -p "$OUT/demo" "$OUT/stress"
+          "$BIN" --demo demo-game --play --dry-run --launch-plan-out "$OUT/launch-plan-macos.json"
+          "$BIN" --demo demo-game --theme light --dump-ui-tree "$OUT/ui-tree-macos.json"
+          for theme in light dark; do
+            "$BIN" --demo demo-game --theme "$theme" --snapshot "$OUT/demo"
+            "$BIN" --demo tests/fixtures/stress-strings --theme "$theme" --snapshot "$OUT/stress"
+          done
+          python3 tools/check_snapshots.py --manifest demo-game --platform macos --dir "$OUT/demo"
+          python3 tools/check_snapshots.py --manifest tests/fixtures/stress-strings --platform macos --dir "$OUT/stress"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: parity-macos
+          path: ${{ runner.temp }}/parity-macos
+          if-no-files-found: error
 
-  gate3-windows:
-    name: Gate 3 - Core contracts (Windows .NET Framework 4 + .NET 8)
+  windows-parity:
+    name: Gates 2-4 - Windows (.NET Framework 4 WinForms + .NET 8)
     needs: gate1-manifest-lint
     runs-on: windows-latest
     steps:
@@ -79,3 +133,54 @@ jobs:
         run: ./platforms/windows/test_core_netfx.ps1
       - name: Run C# 7.3 core golden tests (.NET 8)
         run: dotnet run --project platforms/windows/Tests/PsylaunchCoreTests.csproj
+      - name: Build Psylaunch.exe and run shell Gate 2/4 checks (100%, 150%, 200% DPI + stress)
+        shell: pwsh
+        run: ./platforms/windows/test_shell_netfx.ps1 -OutputDirectory "$env:RUNNER_TEMP/parity-windows"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: parity-windows
+          path: ${{ runner.temp }}/parity-windows
+          if-no-files-found: error
+
+  gate2-gate4-cross-os:
+    name: Gates 2 & 4 - Cross-OS UI-Tree Diff and Snapshot Summary
+    needs: [linux-parity, macos-parity, windows-parity]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: parity-linux
+          path: ${{ runner.temp }}/parity/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: parity-macos
+          path: ${{ runner.temp }}/parity/macos
+      - uses: actions/download-artifact@v8
+        with:
+          name: parity-windows
+          path: ${{ runner.temp }}/parity/windows
+      - name: Run Gate 2 UI-tree diff and Gate 4 snapshot summary
+        run: |
+          python3 tools/diff_ui_trees.py \
+            --manifest demo-game \
+            --linux "$RUNNER_TEMP/parity/linux/ui-tree-linux.json" \
+            --macos "$RUNNER_TEMP/parity/macos/ui-tree-macos.json" \
+            --windows "$RUNNER_TEMP/parity/windows/ui-tree-windows.json" \
+            --summary-out "$RUNNER_TEMP/gate2-summary.md"
+          cat "$RUNNER_TEMP/gate2-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/check_snapshots.py \
+            --manifest demo-game \
+            --all-platforms "$RUNNER_TEMP/parity" \
+            --summary-out "$RUNNER_TEMP/gate4-summary.md"
+          cat "$RUNNER_TEMP/gate4-summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: psylaunch-3os-ui-snapshots
+          path: ${{ runner.temp }}/parity
+          if-no-files-found: error

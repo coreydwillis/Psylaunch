@@ -488,19 +488,110 @@ namespace PsylaunchTests
             Console.WriteLine("PASS strict_store_inline_and_reload");
         }
 
-        static int Main()
+        static void TestUITreeAndHosting(string demoDir, string stdPath)
+        {
+            var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                File.WriteAllBytes(Path.Combine(gameDir, "skyline_data.pak"), new byte[0]);
+                var session = new RuntimeSession(manifest, dataDir, gameDir);
+                session.SetValue("access_token", "win-secret-xyz", false);
+
+                var tree = UITreeBuilder.BuildUITree(session, "light");
+                string raw = MiniJson.Write(tree, false);
+                Assert(!raw.Contains("win-secret-xyz"), "UI tree leaked secret");
+                var home = (IDictionary<string, object>)tree["home"];
+                var footer = (IDictionary<string, object>)home["gameCopyFooter"];
+                Assert((string)footer["statusSubtitle"] == "Synthetic Demo Build", "edition subtitle mismatch");
+
+                var tabs = (IList<object>)tree["tabs"];
+                IDictionary<string, object> displayTab = null, hostingTab = null;
+                foreach (var obj in tabs)
+                {
+                    var d = (IDictionary<string, object>)obj;
+                    if ((string)d["id"] == "display") displayTab = d;
+                    if ((string)d["id"] == "hosting") hostingTab = d;
+                }
+                var screenSec = (IDictionary<string, object>)((IList<object>)displayTab["sections"])[0];
+                IDictionary<string, object> resCtrl = null;
+                foreach (var cObj in (IList<object>)screenSec["controls"])
+                {
+                    var c = (IDictionary<string, object>)cObj;
+                    if ((string)c["id"] == "resolution") resCtrl = c;
+                }
+                Assert((string)resCtrl["formattedValue"] == "Automatic", "resolution formattedValue mismatch");
+                Assert(((IList<object>)resCtrl["choices"]).Count >= 5, "dynamic display_modes choices missing");
+
+                var matchSec = (IDictionary<string, object>)((IList<object>)hostingTab["sections"])[1];
+                bool sawFfTrue = false;
+                foreach (var cObj in (IList<object>)matchSec["controls"])
+                {
+                    var c = (IDictionary<string, object>)cObj;
+                    if ((string)c["id"] == "hosting_rule_friendly_fire") sawFfTrue = (bool)c["visible"];
+                }
+                Assert(sawFfTrue, "friendly_fire should be visible in coop");
+
+                session.SetHostingMode("time_trial");
+                var tree2 = UITreeBuilder.BuildUITree(session, "dark");
+                var tabs2 = (IList<object>)tree2["tabs"];
+                IDictionary<string, object> hostingTab2 = null;
+                foreach (var obj in tabs2)
+                {
+                    var d = (IDictionary<string, object>)obj;
+                    if ((string)d["id"] == "hosting") hostingTab2 = d;
+                }
+                var matchSec2 = (IDictionary<string, object>)((IList<object>)hostingTab2["sections"])[1];
+                bool ffVis = true, rsVis = false;
+                foreach (var cObj in (IList<object>)matchSec2["controls"])
+                {
+                    var c = (IDictionary<string, object>)cObj;
+                    if ((string)c["id"] == "hosting_rule_friendly_fire") ffVis = (bool)c["visible"];
+                    if ((string)c["id"] == "hosting_rule_round_seconds") rsVis = (bool)c["visible"];
+                }
+                Assert(!ffVis && rsVis, "hosting rule visibility mismatch in time_trial");
+
+                session.RestoreTabDefaults("hosting");
+                Assert(session.GetHostingMode() == "coop", "restore hosting defaults failed");
+            });
+            Console.WriteLine("PASS ui_tree_and_hosting");
+        }
+
+        static int Main(string[] args)
         {
             string root = FindRepoRoot();
             string demoDir = Path.Combine(root, "demo-game");
             string stdPath = Path.Combine(root, "core", "std_controls.json");
             try
             {
+                if (args != null && args.Length == 2 && args[0] == "--dump-ui-tree")
+                {
+                    string td = Path.Combine(Path.GetTempPath(), "psylaunch-dump-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        string dataDir = Path.Combine(td, "data");
+                        string gameDir = Path.Combine(td, "game");
+                        Directory.CreateDirectory(dataDir);
+                        Directory.CreateDirectory(gameDir);
+                        File.WriteAllBytes(Path.Combine(gameDir, "skyline_data.pak"), new byte[0]);
+                        var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+                        var session = new RuntimeSession(manifest, dataDir, gameDir);
+                        var tree = UITreeBuilder.BuildUITree(session, "light");
+                        AtomicFiles.WriteText(args[1], MiniJson.Write(tree, true));
+                        return 0;
+                    }
+                    finally { try { Directory.Delete(td, true); } catch { } }
+                }
                 TestMigrations(root, demoDir, stdPath);
                 TestIniDriver(root);
                 TestSettingsSearch(root, demoDir, stdPath);
                 TestVisibilityDefaultsAndLaunchPlan(root, demoDir, stdPath);
                 TestStrictStoreInlineAndReload(root, demoDir, stdPath);
                 TestAdapterAndSafePaths(demoDir, stdPath);
+                TestUITreeAndHosting(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

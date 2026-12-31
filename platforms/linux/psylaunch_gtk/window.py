@@ -1,0 +1,830 @@
+"""Main generic GTK 4 + libadwaita window, UI-tree verification, and headless snapshot support."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango  # noqa: E402
+
+from psylaunch_core import (  # noqa: E402
+    GameAdapterRunner,
+    RuntimeSession,
+    build_ui_tree,
+    detect_game_edition_status,
+    search_settings,
+    synthesize_hosting_sections,
+)
+from .controls import ControlBinding, RenderedControl, build_control_widget  # noqa: E402
+
+SHELL_CSS = b"""
+.psylaunch-hero {
+  background-image: linear-gradient(125deg, #1b2838 0%, #0f172a 100%);
+  color: #f8fafc;
+  border-radius: 12px;
+  padding: 18px 20px;
+}
+.psylaunch-hero .dim-label {
+  color: rgba(248, 250, 252, 0.78);
+}
+.psylaunch-pill {
+  background-color: rgba(249, 115, 22, 0.28);
+  color: #ffedd5;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.82em;
+  font-weight: 700;
+}
+.psylaunch-badge {
+  background-color: alpha(@accent_bg_color, 0.16);
+  color: @accent_color;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.85em;
+  font-weight: 600;
+}
+.psylaunch-launch {
+  border-radius: 10px;
+  padding: 16px 20px;
+}
+.psylaunch-launch-title {
+  font-size: 1.55em;
+  font-weight: 700;
+}
+.psylaunch-sidebar row {
+  border-radius: 8px;
+  margin: 2px 6px;
+  padding: 6px 10px;
+}
+"""
+
+
+def _load_css() -> None:
+    provider = Gtk.CssProvider()
+    provider.load_from_data(SHELL_CSS)
+    display = Gdk.Display.get_default()
+    if display is not None:
+        Gtk.StyleContext.add_provider_for_display(
+            display,
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+
+def _icon_name(key: str) -> str:
+    return {
+        "home": "go-home-symbolic",
+        "display": "video-display-symbolic",
+        "controller": "input-gaming-symbolic",
+        "people": "system-users-symbolic",
+        "settings": "emblem-system-symbolic",
+        "globe": "network-workgroup-symbolic",
+    }.get(key, "applications-games-symbolic")
+
+
+class PsylaunchWindow(Adw.ApplicationWindow):
+    def __init__(
+        self,
+        app: Adw.Application,
+        session: RuntimeSession,
+        runner: GameAdapterRunner | None,
+        theme: str,
+    ) -> None:
+        self.session = session
+        self.manifest = session.manifest
+        self.runner = runner
+        self.theme_name = theme
+        self.ui = self.manifest.ui_strings
+        self._game_proc: subprocess.Popen[bytes] | None = None
+        self._launch_state = "idle"
+        self._watch_source: int | None = None
+
+        super().__init__(application=app, title=self.manifest.product_name)
+        self.set_default_size(980, 720)
+        self.set_size_request(460, 520)
+
+        self._nav_rows: dict[str, Gtk.ListBoxRow] = {}
+        self._rendered_controls: dict[str, RenderedControl] = {}
+        self._tab_pages: dict[str, tuple[Gtk.Widget, list[tuple[Gtk.Widget, Any]], list[RenderedControl]]] = {}
+        self._hosting_dynamic_group: Adw.PreferencesGroup | None = None
+        self._hosting_controls: dict[str, RenderedControl] = {}
+        self._home_rows: dict[str, tuple[Adw.ActionRow, Any]] = {}
+        self._status_bar_label: Gtk.Label | None = None
+
+        self._build_ui()
+        self.connect("notify::is-active", self._on_active_changed)
+        self._refresh_all()
+
+    def _game_ready(self) -> bool:
+        ready, _, _ = detect_game_edition_status(self.session)
+        return ready
+
+    def _build_ui(self) -> None:
+        root_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.set_content(root_box)
+
+        # Sidebar
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        sidebar_box.set_size_request(220, -1)
+        sidebar_box.set_margin_top(12)
+        sidebar_box.set_margin_bottom(12)
+        sidebar_box.set_margin_start(8)
+        sidebar_box.set_margin_end(8)
+
+        brand_lbl = Gtk.Label(label=self.manifest.product_name, xalign=0.0, wrap=True)
+        brand_lbl.add_css_class("heading")
+        brand_lbl.set_margin_start(8)
+        sidebar_box.append(brand_lbl)
+
+        self.search_entry = Gtk.SearchEntry(placeholder_text=self.ui.get("ui.search.placeholder", "Search settings"))
+        self.search_entry.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            [self.ui.get("ui.search.placeholder", "Search settings")],
+        )
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        sidebar_box.append(self.search_entry)
+
+        self.search_results_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.search_results_list.set_visible(False)
+        sidebar_box.append(self.search_results_list)
+
+        self.nav_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.nav_list.add_css_class("navigation-sidebar")
+        self.nav_list.add_css_class("psylaunch-sidebar")
+        self.nav_list.connect("row-selected", self._on_nav_selected)
+        sidebar_box.append(self.nav_list)
+
+        sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        root_box.append(sidebar_box)
+        root_box.append(sep)
+
+        # Main content area
+        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        right_box.set_hexpand(True)
+        right_box.set_vexpand(True)
+
+        header = Adw.HeaderBar()
+        self.header_title = Gtk.Label(label=self.ui.get("ui.nav.home", "Home"))
+        self.header_title.add_css_class("heading")
+        header.set_title_widget(self.header_title)
+        self.btn_restore = Gtk.Button(label=self.ui.get("ui.tab.restore_defaults", "Restore Defaults"))
+        self.btn_restore.set_visible(False)
+        self.btn_restore.connect("clicked", self._on_restore_clicked)
+        header.pack_end(self.btn_restore)
+        right_box.append(header)
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)
+        self.stack.set_hexpand(True)
+        self.stack.set_vexpand(True)
+        right_box.append(self.stack)
+
+        self._status_bar_label = Gtk.Label(xalign=0.0, wrap=True, margin_start=16, margin_end=16, margin_bottom=6)
+        self._status_bar_label.add_css_class("caption")
+        self._status_bar_label.add_css_class("dim-label")
+        self._status_bar_label.set_visible(False)
+        right_box.append(self._status_bar_label)
+
+        root_box.append(right_box)
+
+        # Add Home nav item + view
+        self._add_nav_row("home", self.ui.get("ui.nav.home", "Home"), "home")
+        home_page = self._build_home_page()
+        self.stack.add_named(home_page, "home")
+
+        # Add dynamic tabs from manifest
+        for tab in self.manifest.tabs:
+            self._add_nav_row(tab.id, tab.title, tab.icon)
+            if tab.kind == "hosting":
+                page = self._build_hosting_page(tab)
+            else:
+                page = self._build_settings_page(tab)
+            self.stack.add_named(page, tab.id)
+
+        self.show_page("home")
+
+    def _add_nav_row(self, page_id: str, title: str, icon_key: str) -> None:
+        row = Gtk.ListBoxRow()
+        row.page_id = page_id  # type: ignore[attr-defined]
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.append(Gtk.Image.new_from_icon_name(_icon_name(icon_key)))
+        lbl = Gtk.Label(label=title, xalign=0.0, hexpand=True)
+        box.append(lbl)
+        row.set_child(box)
+        row.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        self.nav_list.append(row)
+        self._nav_rows[page_id] = row
+
+    def _build_home_page(self) -> Gtk.Widget:
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        clamp = Adw.Clamp(maximum_size=680, margin_top=16, margin_bottom=20, margin_start=20, margin_end=20)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        clamp.set_child(col)
+        scroll.set_child(clamp)
+
+        # Hero banner
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        hero.add_css_class("psylaunch-hero")
+        if self.manifest.product_icon_path and self.manifest.product_icon_path.is_file():
+            pic = Gtk.Picture.new_for_filename(str(self.manifest.product_icon_path))
+            pic.set_size_request(56, 56)
+            pic.set_can_shrink(True)
+            hero.append(pic)
+
+        hero_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        if self.manifest.product_eyebrow:
+            eye = Gtk.Label(label=self.manifest.product_eyebrow, xalign=0.0, wrap=True)
+            eye.add_css_class("caption")
+            eye.add_css_class("dim-label")
+            hero_text.append(eye)
+
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hero_title = Gtk.Label(label=self.manifest.product_name, xalign=0.0, wrap=True)
+        hero_title.add_css_class("title-2")
+        title_row.append(hero_title)
+        if self.manifest.product_version:
+            ver = Gtk.Label(label=f"v{self.manifest.product_version}", valign=Gtk.Align.CENTER)
+            ver.add_css_class("psylaunch-pill")
+            title_row.append(ver)
+        hero_text.append(title_row)
+
+        if self.manifest.product_subtitle:
+            sub = Gtk.Label(label=self.manifest.product_subtitle, xalign=0.0, wrap=True)
+            sub.add_css_class("dim-label")
+            hero_text.append(sub)
+        hero.append(hero_text)
+
+        menu_model = Gio.Menu()
+        menu_model.append(self.ui.get("ui.home.menu.whats_new", "What's New"), "win.whats-new")
+        menu_model.append(self.ui.get("ui.home.menu.problem_report", "Report a Problem"), "win.problem-report")
+        menu_model.append(self.ui.get("ui.home.menu.open_game_folder", "Open Game Folder"), "win.open-game-folder")
+        menu_model.append(self.ui.get("ui.home.menu.about", "About"), "win.about")
+        menu_btn = Gtk.MenuButton(label=self.ui.get("ui.home.menu", "Menu"), menu_model=menu_model, valign=Gtk.Align.CENTER)
+        hero.append(menu_btn)
+        col.append(hero)
+
+        self._register_window_actions()
+
+        # Non-blocking Update InfoBar slot (hidden when up to date)
+        self.update_bar = Gtk.InfoBar(visible=False)
+        self.update_label = Gtk.Label(label="", xalign=0.0, wrap=True)
+        self.update_bar.add_child(self.update_label)
+        col.append(self.update_bar)
+
+        # Primary Launch Button
+        self.launch_btn = Gtk.Button()
+        self.launch_btn.add_css_class("suggested-action")
+        self.launch_btn.add_css_class("psylaunch-launch")
+        launch_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14, halign=Gtk.Align.CENTER)
+        self.launch_icon = Gtk.Image.new_from_icon_name("media-playback-start-symbolic")
+        self.launch_icon.set_pixel_size(24)
+        launch_labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.launch_title_lbl = Gtk.Label(label=self.manifest.home.launch_title, xalign=0.0, wrap=True)
+        self.launch_title_lbl.add_css_class("psylaunch-launch-title")
+        self.launch_sub_lbl = Gtk.Label(label=self.manifest.home.launch_subtitle, xalign=0.0, wrap=True)
+        launch_labels.append(self.launch_title_lbl)
+        if self.manifest.home.launch_subtitle:
+            launch_labels.append(self.launch_sub_lbl)
+        launch_inner.append(self.launch_icon)
+        launch_inner.append(launch_labels)
+        self.launch_btn.set_child(launch_inner)
+        self.launch_btn.update_property(
+            [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
+            [self.manifest.home.launch_title, self.manifest.home.launch_subtitle],
+        )
+        self.launch_btn.connect("clicked", lambda _b: self._start_game())
+        col.append(self.launch_btn)
+
+        # Quick-action rows
+        actions_group = Adw.PreferencesGroup()
+        for row_spec in self.manifest.home.rows:
+            arow = Adw.ActionRow(
+                title=row_spec.title,
+                subtitle=row_spec.subtitle,
+                activatable=True,
+                title_lines=0,
+                subtitle_lines=0,
+                use_markup=False,
+            )
+            arow.add_prefix(Gtk.Image.new_from_icon_name(_icon_name(row_spec.icon)))
+            if row_spec.badge:
+                badge = Gtk.Label(label=row_spec.badge, valign=Gtk.Align.CENTER)
+                badge.add_css_class("psylaunch-badge")
+                arow.add_suffix(badge)
+            arow.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            arow.update_property(
+                [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
+                [row_spec.title, row_spec.subtitle],
+            )
+            arow.connect("activated", lambda _r, spec=row_spec: self._on_home_row_activated(spec))
+            actions_group.add(arow)
+            self._home_rows[row_spec.id] = (arow, row_spec)
+        col.append(actions_group)
+
+        # Game copy footer
+        footer_group = Adw.PreferencesGroup()
+        self.footer_row = Adw.ActionRow(title="", subtitle="", title_lines=0, subtitle_lines=0, use_markup=False)
+        self.btn_choose_game = Gtk.Button(label=self.ui.get("ui.home.choose_game", "Choose Game"), valign=Gtk.Align.CENTER)
+        self.btn_choose_game.connect("clicked", self._on_choose_game)
+        self.footer_row.add_suffix(self.btn_choose_game)
+        footer_group.add(self.footer_row)
+        col.append(footer_group)
+
+        return scroll
+
+    def _register_window_actions(self) -> None:
+        for name, cb in (
+            ("whats-new", self._on_whats_new),
+            ("problem-report", lambda: self._set_status(self.ui.get("ui.home.menu.problem_report", "Report a Problem"))),
+            ("open-game-folder", self._on_open_game_folder),
+            ("about", self._on_about),
+        ):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", lambda _a, _p, fn=cb: fn())
+            self.add_action(act)
+
+    def _build_settings_page(self, tab) -> Gtk.Widget:
+        page = Adw.PreferencesPage()
+        sec_widgets: list[tuple[Gtk.Widget, Any]] = []
+        rendered_in_tab: list[RenderedControl] = []
+
+        for sec in tab.sections:
+            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(sec.title or ""), description=GLib.markup_escape_text(sec.subtitle or ""))
+            for ctrl in sec.controls:
+                binding = ControlBinding(
+                    id=ctrl.id,
+                    type=ctrl.type,
+                    title=ctrl.title,
+                    subtitle=ctrl.subtitle,
+                    choices=ctrl.choices,
+                    unit=ctrl.unit,
+                    button_label=ctrl.button_label,
+                    placeholder=ctrl.placeholder,
+                    picker_mode=ctrl.picker_mode,
+                    min_value=ctrl.min_value,
+                    max_value=ctrl.max_value,
+                    step=ctrl.step,
+                    builtin_action=ctrl.builtin_action,
+                    action_id=ctrl.action_id,
+                    getter=lambda cid=ctrl.id: self.session.get_value(cid),
+                    setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
+                    is_visible=lambda c=ctrl, s=sec, t=tab: (
+                        self.session.is_visible(t.visible_when)
+                        and self.session.is_visible(s.visible_when)
+                        and self.session.is_visible(c.visible_when)
+                    ),
+                    is_enabled=lambda c=ctrl: self.session.is_control_enabled(c),
+                )
+                rc = build_control_widget(
+                    binding,
+                    session=self.session,
+                    parent_window=self,
+                    on_changed=self._refresh_all,
+                    on_action=self._on_control_action,
+                    game_ready_fn=self._game_ready,
+                )
+                group.add(rc.widget)
+                self._rendered_controls[ctrl.id] = rc
+                rendered_in_tab.append(rc)
+            page.add(group)
+            sec_widgets.append((group, sec.visible_when))
+
+        self._tab_pages[tab.id] = (page, sec_widgets, rendered_in_tab)
+        return page
+
+    def _build_hosting_page(self, tab) -> Gtk.Widget:
+        page = Adw.PreferencesPage()
+        self._hosting_page = page
+        self._hosting_groups: list[Adw.PreferencesGroup] = []
+        self._rebuild_hosting_page()
+        self._tab_pages[tab.id] = (page, [], list(self._hosting_controls.values()))
+        return page
+
+    def _rebuild_hosting_page(self) -> None:
+        for g in self._hosting_groups:
+            self._hosting_page.remove(g)
+        self._hosting_groups.clear()
+        self._hosting_controls.clear()
+
+        for sec in synthesize_hosting_sections(self.session):
+            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(sec["title"] or ""), description=GLib.markup_escape_text(sec["subtitle"] or ""))
+            for c in sec["controls"]:
+                cid = c["id"]
+                rule_key = c.get("rule_key")
+                if cid == "hosting_mode":
+                    getter = self.session.get_hosting_mode
+                    setter = lambda v: self.session.set_hosting_mode(str(v), save=True)
+                elif cid == "hosting_world":
+                    getter = self.session.get_hosting_world
+                    setter = lambda v: self.session.set_hosting_world(str(v), save=True)
+                else:
+                    getter = lambda rk=rule_key: self.session.get_hosting_rule(rk)
+                    setter = lambda v, rk=rule_key: self.session.set_hosting_rule(rk, v, save=True)
+
+                binding = ControlBinding(
+                    id=cid,
+                    type=c["type"],
+                    title=c["title"],
+                    subtitle=c["subtitle"],
+                    choices=c["choices"],
+                    unit=c["unit"],
+                    button_label=c["button_label"],
+                    placeholder=c["placeholder"],
+                    picker_mode="",
+                    min_value=c["min"],
+                    max_value=c["max"],
+                    step=c["step"],
+                    builtin_action=None,
+                    action_id=None,
+                    getter=getter,
+                    setter=setter,
+                    is_visible=lambda vis=c["visible"]: bool(vis),
+                    is_enabled=lambda: True,
+                )
+                rc = build_control_widget(
+                    binding,
+                    session=self.session,
+                    parent_window=self,
+                    on_changed=self._on_hosting_changed,
+                    on_action=self._on_control_action,
+                    game_ready_fn=self._game_ready,
+                )
+                rc.refresh()
+                group.add(rc.widget)
+                self._hosting_controls[cid] = rc
+            self._hosting_page.add(group)
+            self._hosting_groups.append(group)
+
+    def _set_control_value(self, control_id: str, value: Any) -> None:
+        self.session.set_value(control_id, value, save=True)
+        if control_id == "appearance" and isinstance(value, str):
+            sm = Adw.StyleManager.get_default()
+            if value == "dark":
+                sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+            elif value == "light":
+                sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+            else:
+                sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
+            self.theme_name = value
+
+    def _on_hosting_changed(self) -> None:
+        self._rebuild_hosting_page()
+
+    def _refresh_all(self) -> None:
+        ready, status_title, status_sub = detect_game_edition_status(self.session)
+        self.footer_row.set_title(status_title)
+        self.footer_row.set_subtitle(status_sub)
+        self.footer_row.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION], [status_title, status_sub])
+
+        for tab in self.manifest.tabs:
+            tab_vis = self.session.is_visible(tab.visible_when)
+            nav_row = self._nav_rows.get(tab.id)
+            if nav_row is not None:
+                nav_row.set_visible(tab_vis)
+            if tab.id in self._tab_pages:
+                _, sec_widgets, _ = self._tab_pages[tab.id]
+                for g_widget, pred in sec_widgets:
+                    g_widget.set_visible(tab_vis and self.session.is_visible(pred))
+
+        for rc in self._rendered_controls.values():
+            rc.refresh()
+        self._rebuild_hosting_page()
+
+        for _, (arow, spec) in self._home_rows.items():
+            arow.set_visible(self.session.is_visible(spec.visible_when))
+            arow.set_sensitive(self._launch_state == "idle" and self.session.is_visible(spec.enabled_when))
+
+        if self._launch_state == "idle":
+            self.launch_title_lbl.set_label(self.manifest.home.launch_title)
+            self.launch_btn.set_sensitive(True)
+        elif self._launch_state == "starting":
+            self.launch_title_lbl.set_label(self.ui.get("ui.home.starting", "Starting..."))
+            self.launch_btn.set_sensitive(False)
+        else:
+            self.launch_title_lbl.set_label(self.ui.get("ui.home.running", "Running"))
+            self.launch_btn.set_sensitive(False)
+
+    def _set_status(self, message: str) -> None:
+        if self._status_bar_label is not None:
+            self._status_bar_label.set_label(message)
+            self._status_bar_label.set_visible(bool(message))
+
+    def _on_active_changed(self, _win, _pspec) -> None:
+        if self.is_active():
+            try:
+                if self.session.reload_external_edits():
+                    self._refresh_all()
+            except OSError:
+                pass
+
+    def _on_nav_selected(self, _listbox, row: Gtk.ListBoxRow | None) -> None:
+        if row is not None:
+            self.show_page(getattr(row, "page_id", "home"))
+
+    def show_page(self, page_id: str) -> None:
+        self.stack.set_visible_child_name(page_id)
+        if page_id == "home":
+            self.header_title.set_label(self.ui.get("ui.nav.home", "Home"))
+            self.btn_restore.set_visible(False)
+        else:
+            tab = self.manifest.tab_by_id(page_id)
+            if tab is not None:
+                self.header_title.set_label(tab.title)
+                self.btn_restore.set_visible(tab.restore_defaults)
+        nav_row = self._nav_rows.get(page_id)
+        if nav_row is not None and self.nav_list.get_selected_row() is not nav_row:
+            self.nav_list.select_row(nav_row)
+
+    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        while (child := self.search_results_list.get_first_child()) is not None:
+            self.search_results_list.remove(child)
+        query = entry.get_text().strip()
+        if not query:
+            self.search_results_list.set_visible(False)
+            return
+        hits = search_settings(self.manifest, query, limit=12)
+        if not hits:
+            empty = Gtk.ListBoxRow(sensitive=False)
+            empty.set_child(Gtk.Label(label=self.ui.get("ui.search.empty", "No matching settings"), xalign=0.0))
+            self.search_results_list.append(empty)
+        else:
+            for hit in hits:
+                r = Gtk.ListBoxRow()
+                btn = Gtk.Button(label=hit.title)
+                btn.add_css_class("flat")
+                btn.connect("clicked", lambda _b, h=hit: self._jump_to_hit(h.tab_id, h.control_id))
+                r.set_child(btn)
+                self.search_results_list.append(r)
+        self.search_results_list.set_visible(True)
+
+    def _jump_to_hit(self, tab_id: str, control_id: str) -> None:
+        self.search_results_list.set_visible(False)
+        self.show_page(tab_id)
+        rc = self._rendered_controls.get(control_id)
+        if rc is not None:
+            rc.focus_widget.grab_focus()
+
+    def _on_restore_clicked(self, _btn) -> None:
+        cur = self.stack.get_visible_child_name()
+        if cur and cur != "home":
+            self.session.restore_tab_defaults(cur, save=True)
+            self._refresh_all()
+
+    def _on_home_row_activated(self, spec) -> None:
+        if spec.action_kind == "open_tab" and spec.action_target:
+            self.show_page(spec.action_target)
+        elif spec.action_kind == "launch_mode":
+            self._start_game()
+        elif spec.action_kind == "open_link" and spec.action_target:
+            Gio.AppInfo.launch_default_for_uri(spec.action_target, None)
+
+    def _on_control_action(self, binding: ControlBinding) -> None:
+        if binding.builtin_action == "open_game_folder":
+            self._on_open_game_folder()
+        elif binding.builtin_action == "open_saves_folder":
+            if self.session.data_dir.exists():
+                Gio.AppInfo.launch_default_for_uri(self.session.data_dir.as_uri(), None)
+        elif binding.action_id and self.runner is not None:
+            res = self.runner.invoke(
+                "run_action",
+                game_dir=str(self.session.game_dir),
+                data_dir=str(self.session.data_dir),
+                settings=self.session.all_settings_snapshot(include_secrets=False),
+                payload={"actionId": binding.action_id},
+                secrets=self.session.collect_secret_values(),
+            )
+            if res.ok and res.result and res.result.get("message"):
+                self._set_status(str(res.result["message"]))
+            elif not res.ok:
+                self._set_status(res.error_message or "")
+
+    def _on_choose_game(self, _btn) -> None:
+        fd = Gtk.FileDialog(title=self.ui.get("ui.home.choose_game", "Choose Game"))
+
+        def _done(d, res) -> None:
+            try:
+                gf = d.select_folder_finish(res)
+            except GLib.Error:
+                return
+            if gf is not None and gf.get_path():
+                self.session.game_dir = Path(gf.get_path()).resolve()
+                self._refresh_all()
+
+        fd.select_folder(self, None, _done)
+
+    def _on_open_game_folder(self) -> None:
+        if self.session.game_dir.exists():
+            Gio.AppInfo.launch_default_for_uri(self.session.game_dir.as_uri(), None)
+
+    def _on_whats_new(self) -> None:
+        links = self.manifest.product.get("links") or {}
+        url = links.get("guide")
+        if isinstance(url, str) and url.startswith("https://"):
+            Gio.AppInfo.launch_default_for_uri(url, None)
+
+    def _on_about(self) -> None:
+        dlg = Adw.AboutDialog(
+            application_name=self.manifest.product_name,
+            version=self.manifest.product_version,
+            comments=self.manifest.product_subtitle,
+        )
+        dlg.present(self)
+
+    def _start_game(self) -> None:
+        if self._launch_state != "idle":
+            return
+        try:
+            plan = self.session.assemble_launch_plan(self.runner)
+        except Exception as exc:
+            self._set_status(str(exc))
+            return
+        if not plan.executable:
+            return
+        self._launch_state = "starting"
+        self._refresh_all()
+        try:
+            self._game_proc = subprocess.Popen([plan.executable, *plan.args], cwd=plan.cwd)
+        except OSError as exc:
+            self._launch_state = "idle"
+            self._set_status(str(exc))
+            self._refresh_all()
+            return
+        self._launch_state = "running"
+        self._refresh_all()
+        self._watch_source = GLib.timeout_add(250, self._poll_game_process)
+
+    def _poll_game_process(self) -> bool:
+        if self._game_proc is not None and self._game_proc.poll() is None:
+            return True
+        self._game_proc = None
+        self._launch_state = "idle"
+        self._watch_source = None
+        self._refresh_all()
+        return False
+
+    def build_verified_ui_tree(self) -> dict[str, Any]:
+        tree = build_ui_tree(
+            self.session,
+            theme=self.theme_name if self.theme_name in ("light", "dark") else (
+                "dark" if Adw.StyleManager.get_default().get_dark() else "light"
+            ),
+            launch_state=self._launch_state,
+            update_visible=bool(self.update_bar.get_visible()),
+            update_message=self.update_label.get_text(),
+        )
+        # Overlay live GTK widget accessibility properties where built
+        for nav in tree["navigation"]:
+            row = self._nav_rows.get(nav["id"])
+            if row is not None:
+                nav["visible"] = bool(row.get_visible())
+        for tab in tree["tabs"]:
+            for sec in tab["sections"]:
+                for ctrl in sec["controls"]:
+                    rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
+                    if rc is not None:
+                        ctrl["visible"] = bool(rc.widget.get_visible())
+                        ctrl["enabled"] = bool(rc.widget.get_sensitive())
+                        ctrl["accessibleLabel"] = rc.accessible_label
+                        ctrl["accessibleDescription"] = rc.accessible_description
+        return tree
+
+    def _walk_layout_problems(self, root: Gtk.Widget, page_id: str) -> list[str]:
+        problems: list[str] = []
+        if root.get_width() <= 0 or root.get_height() <= 0:
+            problems.append(f"{page_id}: root widget has zero size ({root.get_width()}x{root.get_height()})")
+            return problems
+        stack: list[Gtk.Widget] = [root]
+        while stack:
+            w = stack.pop()
+            if not w.get_visible():
+                continue
+            if isinstance(w, Gtk.Label):
+                layout = w.get_layout()
+                if layout is not None and layout.is_ellipsized():
+                    problems.append(f"{page_id}: ellipsized label {w.get_text()!r}")
+            child = w.get_first_child()
+            while child is not None:
+                stack.append(child)
+                child = child.get_next_sibling()
+        return problems
+
+    def _save_png(self, out_path: Path) -> None:
+        picture = Gtk.WidgetPaintable.new(self)
+        w, h = picture.get_intrinsic_width(), picture.get_intrinsic_height()
+        if w <= 0 or h <= 0:
+            w, h = self.get_width(), self.get_height()
+        snap = Gtk.Snapshot()
+        picture.snapshot(snap, w, h)
+        node = snap.to_node()
+        if node is None:
+            raise RuntimeError(f"GTK snapshot produced empty render node for {out_path.name}")
+        tex = self.get_renderer().render_texture(node, Graphene.Rect().init(0, 0, w, h))
+        tex.save_to_png(str(out_path))
+
+    def run_snapshots(self, out_dir: Path, on_done) -> None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        resolved_theme = "dark" if Adw.StyleManager.get_default().get_dark() else "light"
+        pages = ["home"] + [tab.id for tab in self.manifest.tabs if self.session.is_visible(tab.visible_when)]
+        problems: list[str] = []
+        idx = [0]
+
+        def _tick() -> bool:
+            if idx[0] >= len(pages):
+                report = {
+                    "ok": len(problems) == 0,
+                    "platform": "linux",
+                    "theme": resolved_theme,
+                    "scale": 1.0,
+                    "pages": pages,
+                    "problems": problems,
+                }
+                (out_dir / f"linux-layout-{resolved_theme}.json").write_text(
+                    json.dumps(report, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                on_done(0 if not problems else 1)
+                return False
+
+            page_id = pages[idx[0]]
+            self.show_page(page_id)
+            idx[0] += 1
+
+            def _capture() -> bool:
+                problems.extend(self._walk_layout_problems(self, page_id))
+                self._save_png(out_dir / f"linux-{page_id}-{resolved_theme}.png")
+                GLib.timeout_add(150, _tick)
+                return False
+
+            GLib.timeout_add(350, _capture)
+            return False
+
+        GLib.timeout_add(450, _tick)
+
+
+class PsylaunchApp(Adw.Application):
+    def __init__(
+        self,
+        session: RuntimeSession,
+        runner: GameAdapterRunner | None,
+        theme: str,
+        dump_ui_tree: str | None,
+        snapshot_dir: str | None,
+    ) -> None:
+        app_id = str(session.manifest.product.get("appId") or "io.github.coreydwillis.Psylaunch")
+        super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.session = session
+        self.runner = runner
+        self.theme = theme
+        self.dump_ui_tree = dump_ui_tree
+        self.snapshot_dir = snapshot_dir
+        self.exit_code = 0
+
+    def do_activate(self) -> None:
+        _load_css()
+        sm = Adw.StyleManager.get_default()
+        if self.theme == "dark":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        elif self.theme == "light":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+        else:
+            sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+        win = PsylaunchWindow(self, self.session, self.runner, self.theme)
+        win.present()
+
+        if self.dump_ui_tree:
+            def _dump() -> bool:
+                tree = win.build_verified_ui_tree()
+                out = Path(self.dump_ui_tree)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(json.dumps(tree, indent=2) + "\n", encoding="utf-8")
+                win.close()
+                self.quit()
+                return False
+
+            GLib.timeout_add(200, _dump)
+        elif self.snapshot_dir:
+            def _finish(code: int) -> None:
+                self.exit_code = code
+                win.close()
+                self.quit()
+
+            win.run_snapshots(Path(self.snapshot_dir), _finish)
+
+
+def run_gtk_app(
+    *,
+    session: RuntimeSession,
+    runner: GameAdapterRunner | None,
+    theme: str,
+    dump_ui_tree: str | None,
+    snapshot_dir: str | None,
+) -> int:
+    app = PsylaunchApp(session, runner, theme, dump_ui_tree, snapshot_dir)
+    rc = app.run([])
+    return app.exit_code if app.exit_code != 0 else int(rc)

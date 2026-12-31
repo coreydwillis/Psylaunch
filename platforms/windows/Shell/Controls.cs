@@ -1,0 +1,662 @@
+// MIT License - Copyright (c) 2026 Psylaunch contributors
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Windows.Forms;
+
+namespace Psylaunch.Shell
+{
+    sealed class ShellControlBinding
+    {
+        public string Id { get; set; }
+        public string Type { get; set; }
+        public string Title { get; set; }
+        public string Subtitle { get; set; }
+        public List<ChoiceOption> Choices { get; set; }
+        public string Unit { get; set; }
+        public string ButtonLabel { get; set; }
+        public string Placeholder { get; set; }
+        public string PickerMode { get; set; }
+        public double? MinValue { get; set; }
+        public double? MaxValue { get; set; }
+        public double? Step { get; set; }
+        public string BuiltinAction { get; set; }
+        public string ActionId { get; set; }
+        public Func<object> Getter { get; set; }
+        public Action<object> Setter { get; set; }
+        public Func<bool> IsVisible { get; set; }
+        public Func<bool> IsEnabled { get; set; }
+    }
+
+    sealed class RowCard : Panel
+    {
+        public ShellControlBinding Binding { get; private set; }
+        public InkLabel TitleLabel { get; private set; }
+        public InkLabel SubtitleLabel { get; private set; }
+        public Control FocusTarget { get; private set; }
+        public List<Control> RightControls { get; private set; }
+        public Panel SubPanel { get; private set; }
+
+        readonly Action<object> _refreshBody;
+        readonly Dictionary<string, string> _uiStrings;
+        readonly string _dataDir;
+        readonly Func<string> _gameDirFn;
+        readonly Func<bool> _gameReadyFn;
+        public string VerifiedAccessibleLabel { get; private set; }
+        public string VerifiedAccessibleDescription { get; private set; }
+        public bool DesiredVisible { get; private set; }
+
+        public RowCard(
+            ShellControlBinding binding,
+            Control focusTarget,
+            List<Control> rightControls,
+            Panel subPanel,
+            Action<object> refreshBody,
+            Dictionary<string, string> uiStrings,
+            string dataDir,
+            Func<string> gameDirFn,
+            Func<bool> gameReadyFn)
+        {
+            Binding = binding;
+            FocusTarget = focusTarget ?? this;
+            RightControls = rightControls ?? new List<Control>();
+            SubPanel = subPanel;
+            _refreshBody = refreshBody;
+            _uiStrings = uiStrings;
+            _dataDir = dataDir;
+            _gameDirFn = gameDirFn;
+            _gameReadyFn = gameReadyFn;
+
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Card;
+
+            TitleLabel = new InkLabel { Text = binding.Title, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
+            SubtitleLabel = new InkLabel { Text = binding.Subtitle ?? "", Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false };
+            Controls.Add(TitleLabel);
+            Controls.Add(SubtitleLabel);
+            foreach (var c in RightControls) Controls.Add(c);
+            if (SubPanel != null) Controls.Add(SubPanel);
+
+            VerifiedAccessibleLabel = binding.Title;
+            VerifiedAccessibleDescription = binding.Subtitle ?? "";
+            DesiredVisible = true;
+        }
+
+        public void RefreshFromSession()
+        {
+            bool vis = Binding.IsVisible();
+            bool en = Binding.IsEnabled();
+            object raw = Binding.Getter();
+            DesiredVisible = vis;
+            Visible = vis;
+            Enabled = en;
+            TitleLabel.Ink = en ? Ink.Primary : Ink.Disabled;
+            SubtitleLabel.Ink = en ? Ink.Secondary : Ink.Disabled;
+            if (_refreshBody != null) _refreshBody(raw);
+
+            object norm = UITreeBuilder.NormalizeControlValue(Binding.Type, raw, Binding.BuiltinAction, _dataDir, _gameDirFn(), _gameReadyFn());
+            string fmt = UITreeBuilder.FormatControlValue(Binding.Type, norm, Binding.Choices, Binding.Unit, Binding.ButtonLabel, _uiStrings);
+            string desc = !string.IsNullOrEmpty(Binding.Subtitle) ? Binding.Subtitle : fmt;
+            VerifiedAccessibleLabel = Binding.Title;
+            VerifiedAccessibleDescription = desc;
+            FocusTarget.AccessibleName = VerifiedAccessibleLabel;
+            FocusTarget.AccessibleDescription = VerifiedAccessibleDescription;
+            foreach (var c in RightControls) c.Enabled = en;
+            Invalidate();
+        }
+
+        public static int MeasureTextHeight(string text, Font font, int width)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            int w = Math.Max(Theme.S(40), width);
+            return TextRenderer.MeasureText(text, font, new Size(w, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Theme.S(4);
+        }
+
+        public int LayoutAtWidth(int width)
+        {
+            Width = Math.Max(Theme.S(260), width);
+            int padX = Theme.S(16), padY = Theme.S(12), gap = Theme.S(12);
+            int rightW = 0;
+            foreach (var c in RightControls)
+                if (c.Visible) rightW += c.Width + Theme.S(6);
+            if (rightW > 0) rightW -= Theme.S(6);
+
+            bool stackVertically = rightW > (Width - padX * 2) * 55 / 100 && RightControls.Count > 0;
+            int labelW = stackVertically ? Math.Max(Theme.S(120), Width - padX * 2) : Math.Max(Theme.S(120), Width - padX * 2 - rightW - (rightW > 0 ? gap : 0));
+
+            int titleH = MeasureTextHeight(TitleLabel.Text, TitleLabel.Font, labelW);
+            int subH = string.IsNullOrEmpty(SubtitleLabel.Text) ? 0 : MeasureTextHeight(SubtitleLabel.Text, SubtitleLabel.Font, labelW);
+            TitleLabel.SetBounds(padX, padY, labelW, Math.Max(Theme.S(20), titleH));
+            if (subH > 0)
+            {
+                SubtitleLabel.Visible = true;
+                SubtitleLabel.SetBounds(padX, TitleLabel.Bottom + Theme.S(2), labelW, subH);
+            }
+            else
+            {
+                SubtitleLabel.Visible = false;
+                SubtitleLabel.SetBounds(padX, TitleLabel.Bottom, labelW, 0);
+            }
+
+            int textBottom = SubtitleLabel.Visible ? SubtitleLabel.Bottom : TitleLabel.Bottom;
+            int topBlockBottom = textBottom;
+
+            if (RightControls.Count > 0)
+            {
+                if (stackVertically)
+                {
+                    int rx = padX;
+                    int ry = textBottom + Theme.S(8);
+                    int maxH = 0;
+                    foreach (var c in RightControls)
+                    {
+                        if (!c.Visible) continue;
+                        if (rx > padX && rx + c.Width > Width - padX)
+                        {
+                            rx = padX;
+                            ry += maxH + Theme.S(6);
+                            maxH = 0;
+                        }
+                        c.Location = new Point(rx, ry);
+                        rx += c.Width + Theme.S(6);
+                        if (c.Height > maxH) maxH = c.Height;
+                    }
+                    topBlockBottom = ry + maxH;
+                }
+                else
+                {
+                    int maxRightH = 0;
+                    foreach (var c in RightControls) if (c.Visible && c.Height > maxRightH) maxRightH = c.Height;
+                    int contentH = Math.Max(textBottom - padY, maxRightH);
+                    int rx = Width - padX;
+                    for (int i = RightControls.Count - 1; i >= 0; i--)
+                    {
+                        var c = RightControls[i];
+                        if (!c.Visible) continue;
+                        rx -= c.Width;
+                        int cy = padY + (contentH - c.Height) / 2;
+                        c.Location = new Point(rx, cy);
+                        rx -= Theme.S(6);
+                    }
+                    topBlockBottom = padY + contentH;
+                }
+            }
+
+            int totalH = topBlockBottom + padY;
+            if (SubPanel != null)
+            {
+                int subTop = topBlockBottom + Theme.S(8);
+                int subPanelH = ControlsFactory.LayoutOrderedSubPanel(SubPanel, Width - padX * 2);
+                SubPanel.SetBounds(padX, subTop, Math.Max(Theme.S(100), Width - padX * 2), subPanelH);
+                totalH = SubPanel.Bottom + padY;
+            }
+            Height = Math.Max(Theme.S(52), totalH);
+            return Height;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.Window);
+            Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.OverlayRadius, Theme.Card, Theme.CardStroke);
+        }
+    }
+
+    static class ControlsFactory
+    {
+        static string Ui(Dictionary<string, string> ui, string key, string fallback)
+        {
+            string val;
+            return ui != null && ui.TryGetValue(key, out val) && val != null ? val : fallback;
+        }
+
+        static Color ParseHexColor(string hex)
+        {
+            if (string.IsNullOrEmpty(hex)) return Color.White;
+            string s = hex.TrimStart('#');
+            int rgb;
+            if (s.Length == 6 && int.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb))
+                return Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+            return Color.White;
+        }
+
+        static string ToHex(Color c)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
+        }
+
+        public static RowCard Create(
+            ShellControlBinding binding,
+            RuntimeSession session,
+            Form owner,
+            Action onChanged,
+            Action<ShellControlBinding> onAction,
+            Func<string> gameDirFn,
+            Func<bool> gameReadyFn)
+        {
+            var ui = session.Manifest.UiStrings;
+            bool updating = false;
+            Action<object> apply = val =>
+            {
+                if (updating) return;
+                binding.Setter(val);
+                onChanged();
+            };
+
+            string type = binding.Type;
+            if (type == "toggle")
+            {
+                var sw = new ToggleSwitch
+                {
+                    OnText = Ui(ui, "ui.value.on", "On"),
+                    OffText = Ui(ui, "ui.value.off", "Off"),
+                    Size = new Size(Theme.S(92), Theme.S(28)),
+                };
+                sw.CheckedChanged += (s, e) => apply(sw.Checked);
+                return new RowCard(binding, sw, new List<Control> { sw }, null, v =>
+                {
+                    updating = true;
+                    try { sw.Checked = v is bool && (bool)v; } finally { updating = false; }
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "choice")
+            {
+                var combo = new ComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Font = Theme.Body,
+                };
+                int maxW = Theme.S(160);
+                foreach (var opt in binding.Choices)
+                {
+                    combo.Items.Add(opt.Label);
+                    int w = TextRenderer.MeasureText(opt.Label, Theme.Body, new Size(int.MaxValue, Theme.S(28)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(38);
+                    if (w > maxW) maxW = w;
+                }
+                combo.Width = Math.Min(Theme.S(280), maxW);
+                combo.DropDownWidth = maxW;
+                combo.SelectedIndexChanged += (s, e) =>
+                {
+                    int idx = combo.SelectedIndex;
+                    if (idx >= 0 && idx < binding.Choices.Count) apply(binding.Choices[idx].Value);
+                };
+                return new RowCard(binding, combo, new List<Control> { combo }, null, v =>
+                {
+                    updating = true;
+                    try
+                    {
+                        int sel = 0;
+                        for (int i = 0; i < binding.Choices.Count; i++)
+                            if (MiniJson.ValuesEqual(v, binding.Choices[i].Value)) { sel = i; break; }
+                        if (combo.Items.Count > 0) combo.SelectedIndex = sel;
+                    }
+                    finally { updating = false; }
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "segmented")
+            {
+                var seg = new SegmentedControl();
+                var labels = new List<string>();
+                foreach (var opt in binding.Choices) labels.Add(opt.Label);
+                seg.SetItems(labels);
+                seg.SelectedIndexChanged += (s, e) =>
+                {
+                    int idx = seg.SelectedIndex;
+                    if (idx >= 0 && idx < binding.Choices.Count) apply(binding.Choices[idx].Value);
+                };
+                return new RowCard(binding, seg, new List<Control> { seg }, null, v =>
+                {
+                    updating = true;
+                    try
+                    {
+                        int sel = 0;
+                        for (int i = 0; i < binding.Choices.Count; i++)
+                            if (MiniJson.ValuesEqual(v, binding.Choices[i].Value)) { sel = i; break; }
+                        seg.SetSelectedSilent(sel);
+                    }
+                    finally { updating = false; }
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "slider")
+            {
+                double lo = binding.MinValue.HasValue ? binding.MinValue.Value : 0.0;
+                double hi = binding.MaxValue.HasValue ? binding.MaxValue.Value : 100.0;
+                double step = binding.Step.HasValue && binding.Step.Value > 0 ? binding.Step.Value : 1.0;
+                int ticks = Math.Max(1, (int)Math.Round((hi - lo) / step));
+                var bar = new TrackBar
+                {
+                    Minimum = 0,
+                    Maximum = ticks,
+                    TickStyle = TickStyle.None,
+                    AutoSize = false,
+                    Size = new Size(Theme.S(150), Theme.S(30)),
+                };
+                var badge = new InkLabel
+                {
+                    Font = Theme.Body,
+                    Ink = Ink.Secondary,
+                    TextAlign = ContentAlignment.MiddleRight,
+                    Size = new Size(Theme.S(72), Theme.S(26)),
+                    AutoSize = false,
+                };
+                Action<double> setBadge = val =>
+                {
+                    badge.Text = UITreeBuilder.FormatControlValue("slider", val, binding.Choices, binding.Unit, "", ui);
+                };
+                bar.ValueChanged += (s, e) =>
+                {
+                    double snapped = lo + bar.Value * step;
+                    object outVal = Math.Abs(snapped - Math.Round(snapped)) < 1e-9 ? (object)(long)Math.Round(snapped) : Math.Round(snapped, 4);
+                    setBadge(Convert.ToDouble(outVal, CultureInfo.InvariantCulture));
+                    apply(outVal);
+                };
+                return new RowCard(binding, bar, new List<Control> { bar, badge }, null, v =>
+                {
+                    updating = true;
+                    try
+                    {
+                        double num = MiniJson.IsNumber(v) ? Convert.ToDouble(v, CultureInfo.InvariantCulture) : lo;
+                        int pos = (int)Math.Round((num - lo) / step);
+                        bar.Value = Math.Max(bar.Minimum, Math.Min(bar.Maximum, pos));
+                        setBadge(num);
+                    }
+                    finally { updating = false; }
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "text" || type == "secret")
+            {
+                var box = new TextBox
+                {
+                    Font = Theme.Body,
+                    Size = new Size(Theme.S(210), Theme.S(26)),
+                    UseSystemPasswordChar = (type == "secret"),
+                };
+                box.TextChanged += (s, e) => apply(box.Text);
+                return new RowCard(binding, box, new List<Control> { box }, null, v =>
+                {
+                    updating = true;
+                    try
+                    {
+                        string text = v == null ? "" : Convert.ToString(v, CultureInfo.InvariantCulture);
+                        if (box.Text != text) box.Text = text;
+                    }
+                    finally { updating = false; }
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "color")
+            {
+                var hexLbl = new InkLabel
+                {
+                    Font = Theme.Mono,
+                    Ink = Ink.Secondary,
+                    TextAlign = ContentAlignment.MiddleRight,
+                    Size = new Size(Theme.S(78), Theme.S(28)),
+                    AutoSize = false,
+                };
+                var swatch = new Button
+                {
+                    Size = new Size(Theme.S(46), Theme.S(28)),
+                    FlatStyle = FlatStyle.Flat,
+                    Cursor = Cursors.Hand,
+                };
+                swatch.FlatAppearance.BorderColor = Theme.ControlStroke;
+                swatch.Click += (s, e) =>
+                {
+                    using (var dlg = new ColorDialog { Color = swatch.BackColor, FullOpen = true })
+                    {
+                        if (dlg.ShowDialog(owner) == DialogResult.OK)
+                            apply(ToHex(dlg.Color));
+                    }
+                };
+                return new RowCard(binding, swatch, new List<Control> { hexLbl, swatch }, null, v =>
+                {
+                    string h = v is string && !string.IsNullOrEmpty((string)v) ? ((string)v).ToUpperInvariant() : "#FFFFFF";
+                    hexLbl.Text = h;
+                    swatch.BackColor = ParseHexColor(h);
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "path_picker")
+            {
+                var btnBrowse = new FluentButton { Text = Ui(ui, "ui.path.browse", "Browse") };
+                btnBrowse.Width = btnBrowse.IdealWidth(76);
+                var btnOpen = new FluentButton { Text = Ui(ui, "ui.path.open_folder", "Open Folder") };
+                btnOpen.Width = btnOpen.IdealWidth(96);
+                btnBrowse.Click += (s, e) =>
+                {
+                    string picked = FolderPicker.Pick(owner, binding.Title, gameDirFn(), binding.PickerMode != "file");
+                    if (!string.IsNullOrEmpty(picked)) apply(picked);
+                };
+                btnOpen.Click += (s, e) =>
+                {
+                    string target = binding.Getter() as string;
+                    if (string.IsNullOrEmpty(target)) target = gameDirFn();
+                    if (File.Exists(target)) target = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(target) && Directory.Exists(target))
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + target + "\"") { UseShellExecute = false });
+                };
+                RowCard cardRef = null;
+                cardRef = new RowCard(binding, btnBrowse, new List<Control> { btnBrowse, btnOpen }, null, v =>
+                {
+                    string sVal = v as string;
+                    if (string.IsNullOrEmpty(sVal) && binding.BuiltinAction == "choose_game_folder" && gameReadyFn())
+                        sVal = gameDirFn();
+                    if (cardRef != null)
+                        cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(sVal) ? sVal : (binding.Subtitle ?? "");
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+                return cardRef;
+            }
+
+            if (type == "action_row")
+            {
+                var btn = new FluentButton { Text = !string.IsNullOrEmpty(binding.ButtonLabel) ? binding.ButtonLabel : binding.Title };
+                btn.Width = btn.IdealWidth(84);
+                btn.Click += (s, e) => onAction(binding);
+                return new RowCard(binding, btn, new List<Control> { btn }, null, null, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "rebind_table")
+            {
+                var btn = new FluentButton { Text = Ui(ui, "ui.rebind.configure", "Configure Bindings") };
+                btn.Width = btn.IdealWidth(136);
+                btn.Click += (s, e) => ShowRebindDialog(owner, binding, ui, onChanged);
+                RowCard cardRef = null;
+                cardRef = new RowCard(binding, btn, new List<Control> { btn }, null, v =>
+                {
+                    if (cardRef == null) return;
+                    var d = v as IDictionary<string, object>;
+                    var l = v as IList<object>;
+                    if (d != null && d.Count > 0) cardRef.SubtitleLabel.Text = d.Count + " bindings";
+                    else if (l != null && l.Count > 0) cardRef.SubtitleLabel.Text = l.Count + " bindings";
+                    else cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(binding.Subtitle) ? binding.Subtitle : Ui(ui, "ui.rebind.default_summary", "Default bindings");
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+                return cardRef;
+            }
+
+            if (type == "ordered_list")
+            {
+                var subPanel = new Panel { BackColor = Theme.Card };
+                return new RowCard(binding, subPanel, new List<Control>(), subPanel, v =>
+                {
+                    RebuildOrderedSubPanel(subPanel, v as IList<object>, binding, ui, apply);
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            return new RowCard(binding, null, new List<Control>(), null, null, ui, session.DataDir, gameDirFn, gameReadyFn);
+        }
+
+        static void RebuildOrderedSubPanel(Panel subPanel, IList<object> rawItems, ShellControlBinding binding, Dictionary<string, string> ui, Action<object> apply)
+        {
+            subPanel.SuspendLayout();
+            subPanel.Controls.Clear();
+            if (rawItems == null || rawItems.Count == 0)
+            {
+                var empty = new InkLabel { Text = Ui(ui, "ui.list.empty", "No items configured"), Font = Theme.Caption, Ink = Ink.Tertiary, AutoSize = false };
+                subPanel.Controls.Add(empty);
+                subPanel.ResumeLayout();
+                return;
+            }
+            for (int i = 0; i < rawItems.Count; i++)
+            {
+                int idx = i;
+                var entry = rawItems[i];
+                var dict = entry as IDictionary<string, object>;
+                string label;
+                bool hasToggle = false;
+                bool enabled = true;
+                if (dict != null)
+                {
+                    object nObj, idObj, enObj;
+                    label = dict.TryGetValue("name", out nObj) && nObj is string ? (string)nObj
+                        : (dict.TryGetValue("id", out idObj) && idObj != null ? idObj.ToString() : idx.ToString(CultureInfo.InvariantCulture));
+                    hasToggle = true;
+                    enabled = !dict.TryGetValue("enabled", out enObj) || !(enObj is bool) || (bool)enObj;
+                }
+                else
+                {
+                    label = entry == null ? "" : entry.ToString();
+                }
+
+                var row = new Panel { BackColor = Theme.CardLit };
+                var lbl = new InkLabel { Text = label, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false };
+                var btnUp = new FluentButton { Text = Ui(ui, "ui.list.move_up", "Move Up"), Enabled = idx > 0 };
+                btnUp.Width = btnUp.IdealWidth(76);
+                var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down", "Move Down"), Enabled = idx + 1 < rawItems.Count };
+                btnDown.Width = btnDown.IdealWidth(88);
+
+                btnUp.Click += (s, e) =>
+                {
+                    if (idx <= 0) return;
+                    var copy = (List<object>)MiniJson.DeepClone(rawItems);
+                    object tmp = copy[idx]; copy[idx] = copy[idx - 1]; copy[idx - 1] = tmp;
+                    apply(copy);
+                };
+                btnDown.Click += (s, e) =>
+                {
+                    if (idx + 1 >= rawItems.Count) return;
+                    var copy = (List<object>)MiniJson.DeepClone(rawItems);
+                    object tmp = copy[idx]; copy[idx] = copy[idx + 1]; copy[idx + 1] = tmp;
+                    apply(copy);
+                };
+
+                row.Controls.Add(lbl);
+                if (hasToggle)
+                {
+                    var sw = new ToggleSwitch { Checked = enabled, OnText = Ui(ui, "ui.value.on", "On"), OffText = Ui(ui, "ui.value.off", "Off"), Size = new Size(Theme.S(76), Theme.S(26)) };
+                    sw.CheckedChanged += (s, e) =>
+                    {
+                        var copy = (List<object>)MiniJson.DeepClone(rawItems);
+                        var d = copy[idx] as IDictionary<string, object>;
+                        if (d != null) { d["enabled"] = sw.Checked; apply(copy); }
+                    };
+                    row.Controls.Add(sw);
+                }
+                row.Controls.Add(btnUp);
+                row.Controls.Add(btnDown);
+                subPanel.Controls.Add(row);
+            }
+            subPanel.ResumeLayout();
+        }
+
+        public static int LayoutOrderedSubPanel(Panel subPanel, int width)
+        {
+            int y = 0;
+            foreach (Control item in subPanel.Controls)
+            {
+                var emptyLbl = item as InkLabel;
+                if (emptyLbl != null)
+                {
+                    int h = Math.Max(Theme.S(22), RowCard.MeasureTextHeight(emptyLbl.Text, emptyLbl.Font, width));
+                    emptyLbl.SetBounds(0, y, width, h);
+                    y += h + Theme.S(4);
+                    continue;
+                }
+                var row = item as Panel;
+                if (row == null) continue;
+                int pad = Theme.S(8);
+                int controlsW = 0;
+                foreach (Control c in row.Controls)
+                    if (!(c is InkLabel)) controlsW += c.Width + Theme.S(6);
+                int labelW = Math.Max(Theme.S(100), width - pad * 2 - controlsW);
+                InkLabel title = null;
+                foreach (Control c in row.Controls) if (c is InkLabel) { title = (InkLabel)c; break; }
+                int th = title != null ? Math.Max(Theme.S(24), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : Theme.S(24);
+                int rowH = Math.Max(Theme.S(38), th + pad * 2);
+                row.SetBounds(0, y, width, rowH);
+                if (title != null) title.SetBounds(pad, (rowH - th) / 2, labelW, th);
+                int rx = width - pad;
+                for (int k = row.Controls.Count - 1; k >= 0; k--)
+                {
+                    var c = row.Controls[k];
+                    if (c is InkLabel) continue;
+                    rx -= c.Width;
+                    c.Location = new Point(rx, (rowH - c.Height) / 2);
+                    rx -= Theme.S(6);
+                }
+                y += rowH + Theme.S(4);
+            }
+            return Math.Max(Theme.S(22), y);
+        }
+
+        static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged)
+        {
+            using (var dlg = new Form
+            {
+                Text = binding.Title,
+                StartPosition = FormStartPosition.CenterParent,
+                Size = new Size(Theme.S(460), Theme.S(320)),
+                BackColor = Theme.Window,
+                MinimizeBox = false,
+                MaximizeBox = false,
+            })
+            {
+                var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoScroll = true, Padding = new Padding(Theme.S(14)) };
+                var map = binding.Getter() as IDictionary<string, object>;
+                if (map == null || map.Count == 0)
+                {
+                    panel.Controls.Add(new InkLabel { Text = Ui(ui, "ui.rebind.default_summary", "Default bindings"), Font = Theme.Body, Ink = Ink.Secondary, AutoSize = true });
+                }
+                else
+                {
+                    var working = new Dictionary<string, object>(map, StringComparer.Ordinal);
+                    foreach (var kv in new List<KeyValuePair<string, object>>(working))
+                    {
+                        string act = kv.Key;
+                        string curKey = kv.Value == null ? "" : kv.Value.ToString();
+                        var row = new Panel { Width = Theme.S(410), Height = Theme.S(36), BackColor = Theme.Card };
+                        var lbl = new InkLabel { Text = act, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(8)), Size = new Size(Theme.S(220), Theme.S(22)) };
+                        var btn = new FluentButton { Text = curKey, Location = new Point(Theme.S(250), Theme.S(2)), Width = Theme.S(140) };
+                        btn.KeyDown += (s, ke) =>
+                        {
+                            if (ke.KeyCode == Keys.Escape) return;
+                            string next = ke.KeyCode.ToString();
+                            object prev = working[act];
+                            foreach (var other in new List<string>(working.Keys))
+                            {
+                                if (other != act && string.Equals(working[other] as string, next, StringComparison.OrdinalIgnoreCase))
+                                    working[other] = prev;
+                            }
+                            working[act] = next;
+                            btn.Text = next;
+                            binding.Setter(new Dictionary<string, object>(working, StringComparer.Ordinal));
+                            onChanged();
+                            ke.Handled = true;
+                        };
+                        row.Controls.Add(lbl);
+                        row.Controls.Add(btn);
+                        panel.Controls.Add(row);
+                    }
+                }
+                dlg.Controls.Add(panel);
+                dlg.ShowDialog(owner);
+            }
+        }
+    }
+}

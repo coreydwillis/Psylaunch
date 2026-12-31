@@ -1,0 +1,214 @@
+"""Unified CLI entrypoint for the Psylaunch Linux GTK 4 + libadwaita shell."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from psylaunch_core import (  # noqa: E402
+    GameAdapterRunner,
+    RuntimeSession,
+    load_manifest,
+)
+from psylaunch_core.manifest import DEFAULT_STD_PATH  # noqa: E402
+
+
+def detect_environment() -> str:
+    if Path("/.flatpak-info").is_file():
+        return "flatpak"
+    if os.environ.get("SteamDeck") == "1":
+        return "steam_deck"
+    return "native"
+
+
+def build_adapter_runner(manifest) -> GameAdapterRunner | None:
+    if not manifest.adapter or not manifest.adapter.get("command"):
+        return None
+    cmd = [str(c) for c in manifest.adapter["command"]]
+    timeout_ms = int(manifest.adapter.get("timeoutMs") or 15000)
+    return GameAdapterRunner(
+        command=cmd,
+        platform=manifest.platform,
+        environment=manifest.environment,
+        timeout_ms=timeout_ms,
+        manifest_dir=manifest.manifest_dir,
+    )
+
+
+def prepare_runtime_dirs(
+    manifest,
+    *,
+    is_demo: bool,
+    data_dir_arg: str | None,
+    game_dir_arg: str | None,
+    temp_holder: list[tempfile.TemporaryDirectory[str]],
+) -> tuple[Path, Path]:
+    if data_dir_arg:
+        data_dir = Path(data_dir_arg).resolve()
+        data_dir.mkdir(parents=True, exist_ok=True)
+    elif is_demo:
+        td = tempfile.TemporaryDirectory(prefix="psylaunch-demo-")
+        temp_holder.append(td)
+        data_dir = Path(td.name).resolve()
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        pid = str(manifest.product.get("id") or "psylaunch")
+        data_dir = (Path(xdg) / "psylaunch" / pid).resolve()
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+    if game_dir_arg:
+        game_dir = Path(game_dir_arg).resolve()
+        game_dir.mkdir(parents=True, exist_ok=True)
+    elif is_demo:
+        game_dir = (data_dir / "synthetic_game").resolve()
+        game_dir.mkdir(parents=True, exist_ok=True)
+        inst_cap = manifest.capabilities.get("installer") or {}
+        for marker in inst_cap.get("fileMarkers") or []:
+            mp = game_dir / str(marker)
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            if not mp.exists():
+                mp.write_bytes(b"")
+    else:
+        game_dir = (data_dir / "game").resolve()
+        game_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir, game_dir
+
+
+def resolve_theme(args: argparse.Namespace) -> str:
+    if args.dark:
+        return "dark"
+    if args.light:
+        return "light"
+    return args.theme or "system"
+
+
+def _resolve_executable(executable: str, cwd: str) -> str:
+    if not executable:
+        return ""
+    p = Path(executable)
+    if p.is_absolute() or os.sep in executable or (os.altsep and os.altsep in executable):
+        candidate = p if p.is_absolute() else (Path(cwd) / p)
+        return str(candidate)
+    local = Path(cwd) / executable
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    found = shutil.which(executable)
+    return found or executable
+
+
+def run_headless_play(
+    session: RuntimeSession,
+    runner: GameAdapterRunner | None,
+    *,
+    dry_run: bool,
+    launch_plan_out: str | None,
+) -> int:
+    plan = session.assemble_launch_plan(runner)
+    payload: dict[str, Any] = {
+        "executable": plan.executable,
+        "args": plan.args,
+        "cwd": plan.cwd,
+        "env": plan.env,
+        "preflightWarnings": plan.preflight_warnings,
+    }
+    if launch_plan_out:
+        out_path = Path(launch_plan_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    if dry_run:
+        if not launch_plan_out:
+            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        return 0
+
+    exe = _resolve_executable(plan.executable, plan.cwd)
+    if not exe or not (Path(exe).is_file() and os.access(exe, os.X_OK)):
+        sys.stderr.write(f"Launch executable not found or not executable: {plan.executable}\n")
+        return 1
+    env = os.environ.copy()
+    env.update(plan.env)
+    proc = subprocess.run([exe, *plan.args], cwd=plan.cwd, env=env, check=False)
+    return int(proc.returncode)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Psylaunch native GTK 4 + libadwaita launcher shell")
+    parser.add_argument("--manifest", help="Path to game manifest directory")
+    parser.add_argument("--demo", help="Path to demo manifest directory (uses isolated temp data and synthetic game dir)")
+    parser.add_argument("--data-dir", help="Explicit launcher data directory")
+    parser.add_argument("--game-dir", help="Explicit game directory")
+    parser.add_argument("--std-catalog", help="Optional override path for core/std_controls.json")
+    parser.add_argument("--environment", choices=("native", "flatpak", "steam_deck"), help="Override runtime environment")
+    parser.add_argument("--theme", choices=("system", "light", "dark"), default="system", help="UI theme override")
+    parser.add_argument("--light", action="store_true", help="Force light theme")
+    parser.add_argument("--dark", action="store_true", help="Force dark theme")
+    parser.add_argument("--play", action="store_true", help="Launch headlessly without opening the window")
+    parser.add_argument("--dry-run", action="store_true", help="With --play, emit launch plan JSON without executing")
+    parser.add_argument("--launch-plan-out", help="Write assembled launch plan JSON to this path")
+    parser.add_argument("--dump-ui-tree", metavar="PATH", help="Build UI, dump canonical UI-tree JSON, and exit")
+    parser.add_argument("--snapshot", metavar="DIR", help="Render PNG snapshots and layout report JSON, then exit")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    is_demo = bool(args.demo)
+    manifest_arg = args.demo or args.manifest
+    if manifest_arg:
+        manifest_dir = Path(manifest_arg).resolve()
+    else:
+        manifest_dir = (REPO_ROOT / "demo-game").resolve()
+        is_demo = True
+
+    std_path = Path(args.std_catalog).resolve() if args.std_catalog else DEFAULT_STD_PATH
+    env_name = args.environment or detect_environment()
+    theme = resolve_theme(args)
+
+    manifest = load_manifest(manifest_dir, platform="linux", environment=env_name, std_catalog_path=std_path)
+    runner = build_adapter_runner(manifest)
+
+    temp_holder: list[tempfile.TemporaryDirectory[str]] = []
+    try:
+        data_dir, game_dir = prepare_runtime_dirs(
+            manifest,
+            is_demo=is_demo,
+            data_dir_arg=args.data_dir,
+            game_dir_arg=args.game_dir,
+            temp_holder=temp_holder,
+        )
+        session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir, adapter_runner=runner)
+
+        if args.play:
+            return run_headless_play(
+                session,
+                runner,
+                dry_run=bool(args.dry_run),
+                launch_plan_out=args.launch_plan_out,
+            )
+
+        # Defer GTK import so headless --play works without X11/Wayland or PyGObject
+        from .window import run_gtk_app
+
+        return run_gtk_app(
+            session=session,
+            runner=runner,
+            theme=theme,
+            dump_ui_tree=args.dump_ui_tree,
+            snapshot_dir=args.snapshot,
+        )
+    finally:
+        for td in temp_holder:
+            td.cleanup()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

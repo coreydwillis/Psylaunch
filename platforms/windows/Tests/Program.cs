@@ -569,7 +569,7 @@ namespace PsylaunchTests
                 string localExe = Path.Combine(otherGame, "local-bin.exe");
                 File.WriteAllBytes(localExe, new byte[0]);
                 Assert(GameAdapterRunner.ResolveLaunchExecutable("local-bin.exe", otherGame) == localExe, "ResolveLaunchExecutable failed for relative exe");
-                Assert(GameAdapterRunner.ResolveLaunchExecutable("local-bin", otherGame) == localExe, "ResolveLaunchExecutable failed for .exe fallback");
+                Assert(string.Equals(GameAdapterRunner.ResolveLaunchExecutable("local-bin", otherGame), localExe, StringComparison.OrdinalIgnoreCase), "ResolveLaunchExecutable failed for .exe fallback");
 
                 string joined = GameAdapterRunner.JoinQuotedArgs(new[] { "", "a b", "c\"d\\", "plain" });
                 Assert(joined == "\"\" \"a b\" \"c\\\"d\\\\\" plain", "JoinQuotedArgs mismatch: " + joined);

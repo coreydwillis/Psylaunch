@@ -503,14 +503,16 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             arow.set_sensitive(self._launch_state == "idle" and self.session.is_visible(spec.enabled_when))
 
         if self._launch_state == "idle":
-            self.launch_title_lbl.set_label(self.manifest.home.launch_title)
+            launch_label = self.manifest.home.launch_title
             self.launch_btn.set_sensitive(True)
         elif self._launch_state == "starting":
-            self.launch_title_lbl.set_label(self.ui.get("ui.home.starting", "Starting..."))
+            launch_label = self.ui.get("ui.home.starting", "Starting...")
             self.launch_btn.set_sensitive(False)
         else:
-            self.launch_title_lbl.set_label(self.ui.get("ui.home.running", "Running"))
+            launch_label = self.ui.get("ui.home.running", "Running")
             self.launch_btn.set_sensitive(False)
+        self.launch_title_lbl.set_label(launch_label)
+        self.launch_btn.update_property([Gtk.AccessibleProperty.LABEL], [launch_label])
 
     def _set_status(self, message: str) -> None:
         if self._status_bar_label is not None:
@@ -717,6 +719,17 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         _visit(root)
         return order_map
 
+    @staticmethod
+    def _is_visible_within(widget: Gtk.Widget, stop_at: Gtk.Widget | None) -> bool:
+        cur: Gtk.Widget | None = widget
+        while cur is not None:
+            if not cur.get_visible():
+                return False
+            if cur is stop_at:
+                break
+            cur = cur.get_parent()
+        return True
+
     def build_verified_ui_tree(self) -> dict[str, Any]:
         tree = build_ui_tree(
             self.session,
@@ -733,7 +746,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         for nav in tree["navigation"]:
             row = self._nav_rows.get(nav["id"])
             if row is not None:
-                nav["visible"] = bool(row.get_visible())
+                nav["visible"] = bool(nav["visible"]) and bool(row.get_visible())
                 nav["tabOrder"] = nav_order.get(id(row), -1) if nav["visible"] else -1
 
         home_row_widgets = [self._home_rows[r["id"]][0] for r in tree["home"]["rows"] if r["id"] in self._home_rows]
@@ -748,20 +761,25 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         tree["home"]["gameCopyFooter"]["tabOrder"] = home_order.get(id(self.btn_choose_game), -1)
 
         for tab in tree["tabs"]:
+            tab_root = self.stack.get_child_by_name(tab["id"])
+            tab_vis = bool(tab["visible"])
             tab_targets: list[Gtk.Widget] = []
             for sec in tab["sections"]:
+                sec_vis = tab_vis and bool(sec["visible"])
                 for ctrl in sec["controls"]:
                     rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
-                    if rc is not None:
+                    if rc is not None and sec_vis and bool(ctrl["visible"]) and self._is_visible_within(rc.widget, tab_root):
                         tab_targets.append(rc.focus_widget)
-            tab_order = self._observe_gtk_focus_order(self.stack.get_child_by_name(tab["id"]), tab_targets)
+            tab_order = self._observe_gtk_focus_order(tab_root, tab_targets)
             for sec in tab["sections"]:
+                sec_vis = tab_vis and bool(sec["visible"])
                 for ctrl in sec["controls"]:
                     rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
                     if rc is not None:
-                        ctrl["visible"] = bool(rc.widget.get_visible())
+                        eff_vis = sec_vis and bool(ctrl["visible"]) and self._is_visible_within(rc.widget, tab_root)
+                        ctrl["visible"] = eff_vis
                         ctrl["enabled"] = bool(rc.widget.get_sensitive())
-                        ctrl["tabOrder"] = tab_order.get(id(rc.focus_widget), -1) if ctrl["visible"] else -1
+                        ctrl["tabOrder"] = tab_order.get(id(rc.focus_widget), -1) if eff_vis else -1
                         ctrl["accessibleLabel"] = rc.accessible_label
                         ctrl["accessibleDescription"] = rc.accessible_description
         return tree

@@ -727,9 +727,10 @@ namespace Psylaunch.Shell
                             RowCard rc;
                             if (_renderedControls.TryGetValue(cid, out rc) || _hostingControls.TryGetValue(cid, out rc))
                             {
-                                cd["visible"] = rc.DesiredVisible;
+                                bool effVis = (bool)td["visible"] && (bool)sd["visible"] && rc.DesiredVisible;
+                                cd["visible"] = effVis;
                                 cd["enabled"] = rc.Enabled;
-                                cd["tabOrder"] = (rc.DesiredVisible && rc.FocusTarget.TabStop) ? (object)(long)rc.FocusTarget.TabIndex : -1L;
+                                cd["tabOrder"] = (effVis && rc.FocusTarget.TabStop) ? (object)(long)rc.FocusTarget.TabIndex : -1L;
                                 cd["accessibleLabel"] = rc.VerifiedAccessibleLabel;
                                 cd["accessibleDescription"] = rc.VerifiedAccessibleDescription;
                             }

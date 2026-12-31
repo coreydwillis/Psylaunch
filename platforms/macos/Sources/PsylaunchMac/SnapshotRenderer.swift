@@ -72,8 +72,7 @@ enum SnapshotRenderer {
             if visited.contains(oid) { continue }
             visited.insert(oid)
             if let el = item as? NSAccessibilityProtocol {
-                let ident = el.accessibilityIdentifier()
-                if !ident.isEmpty, frames[ident] == nil {
+                if let ident = el.accessibilityIdentifier(), !ident.isEmpty, frames[ident] == nil {
                     let fr = el.accessibilityFrame()
                     if fr.width > 1 && fr.height > 1 {
                         frames[ident] = fr

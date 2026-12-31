@@ -220,6 +220,7 @@ namespace Psylaunch.Shell
             if (!_manifest.UiStrings.TryGetValue("ui.home.starting", out startLabel)) startLabel = "Starting...";
             if (!_manifest.UiStrings.TryGetValue("ui.home.running", out runLabel)) runLabel = "Running";
             LaunchBtn.TitleText = launchState == "starting" ? startLabel : (launchState == "running" ? runLabel : _manifest.Home.LaunchTitle);
+            LaunchBtn.AccessibleName = LaunchBtn.TitleText;
             LaunchBtn.Enabled = launchState == "idle";
 
             _btnMenu.TabIndex = 0;
@@ -251,8 +252,11 @@ namespace Psylaunch.Shell
             int x = Math.Max(pad, (ClientSize.Width - SystemInformation.VerticalScrollBarWidth - colW) / 2);
             int y = Theme.S(16);
 
-            _rectHero = new Rectangle(x, y, colW, Theme.S(96));
             _btnMenu.Width = Math.Min(_btnMenu.IdealWidth(76), Math.Max(Theme.S(48), colW / 3));
+            int heroTextW = Math.Max(Theme.S(80), colW - _btnMenu.Width - Theme.S(48));
+            int subH = string.IsNullOrEmpty(_manifest.ProductSubtitle) ? 0 : RowCard.MeasureTextHeight(_manifest.ProductSubtitle, Theme.Body, heroTextW);
+            int heroH = Math.Max(Theme.S(96), Theme.S(14) + (!string.IsNullOrEmpty(_manifest.ProductEyebrow) ? Theme.S(18) : 0) + Theme.S(28) + subH + Theme.S(14));
+            _rectHero = new Rectangle(x, y, colW, heroH);
             _btnMenu.SetBounds(_rectHero.Right - _btnMenu.Width - Theme.S(16), _rectHero.Y + (_rectHero.Height - _btnMenu.Height) / 2, _btnMenu.Width, _btnMenu.Height);
             y = _rectHero.Bottom + Theme.S(14);
 
@@ -327,7 +331,7 @@ namespace Psylaunch.Shell
             }
             hy += Theme.S(28);
             if (!string.IsNullOrEmpty(_manifest.ProductSubtitle))
-                TextRenderer.DrawText(g, _manifest.ProductSubtitle, Theme.Body, new Rectangle(hx, hy, hw, Theme.S(22)), Color.FromArgb(220, 248, 250, 252), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(g, _manifest.ProductSubtitle, Theme.Body, new Rectangle(hx, hy, hw, Math.Max(Theme.S(22), _rectHero.Bottom - hy - Theme.S(10))), Color.FromArgb(220, 248, 250, 252), TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
 
             Theme.DrawSurface(g, _rectFooter, Theme.OverlayRadius, Theme.Card, Theme.CardStroke);
             int fx = _rectFooter.X + Theme.S(16);

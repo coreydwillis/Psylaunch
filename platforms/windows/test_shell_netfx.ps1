@@ -1,0 +1,61 @@
+# Builds Psylaunch.exe and runs Gate 2/4 CLI checks (dry-run play, UI-tree dump, Light/Dark snapshots at 100%, 150%, 200% DPI + stress fixture).
+param([string]$OutputDirectory = (Join-Path $PSScriptRoot "out\parity"))
+$ErrorActionPreference = "Stop"
+
+& (Join-Path $PSScriptRoot "build.ps1")
+$exe = Join-Path $PSScriptRoot "out\Psylaunch.exe"
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$demo = Join-Path $root "demo-game"
+$stress = Join-Path $root "tests\fixtures\stress-strings"
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+
+# 1. Headless --play --dry-run
+$planPath = Join-Path $OutputDirectory "launch-plan-windows.json"
+$p = Start-Process $exe -ArgumentList "--demo", "`"$demo`"", "--play", "--dry-run", "--launch-plan-out", "`"$planPath`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "--play --dry-run failed (exit $($p.ExitCode))" }
+$plan = Get-Content $planPath -Raw | ConvertFrom-Json
+if ($plan.executable -ne "skyline-sample-bin") { throw "Unexpected executable: $($plan.executable)" }
+if ($plan.env.SKYLINE_DEMO -ne "1") { throw "Missing SKYLINE_DEMO=1" }
+
+# 2. Gate 2 --dump-ui-tree
+$treePath = Join-Path $OutputDirectory "ui-tree-windows.json"
+$p = Start-Process $exe -ArgumentList "--demo", "`"$demo`"", "--theme", "light", "--dump-ui-tree", "`"$treePath`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "--dump-ui-tree failed (exit $($p.ExitCode))" }
+if (-not (Test-Path $treePath)) { throw "Missing $treePath" }
+
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
+if (-not $pyCmd) { throw "Python interpreter not found" }
+$py = $pyCmd.Source
+
+# 3. Gate 4 --snapshot across Light/Dark and 100%, 150%, 200% DPI
+foreach ($scaleSpec in @(@("dpi-100", "1.0"), @("dpi-150", "1.5"), @("dpi-200", "2.0"))) {
+    $sub = Join-Path $OutputDirectory $scaleSpec[0]
+    New-Item -ItemType Directory -Force -Path $sub | Out-Null
+    foreach ($theme in "light", "dark") {
+        $p = Start-Process $exe -ArgumentList "--demo", "`"$demo`"", "/theme=$theme", "/scale=$($scaleSpec[1])", "--snapshot", "`"$sub`"" -Wait -PassThru
+        if ($p.ExitCode -ne 0) {
+            $layoutFile = Join-Path $sub "windows-layout-$theme.json"
+            if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+            throw "Snapshot failed ($theme @ $($scaleSpec[1])x, exit $($p.ExitCode))"
+        }
+    }
+    & $py (Join-Path $root "tools\check_snapshots.py") --manifest $demo --platform windows --expected-scale $($scaleSpec[1]) --dir $sub
+    if ($LASTEXITCODE -ne 0) { throw "Snapshot validation failed for $($scaleSpec[0])" }
+}
+
+# 4. Long-string stress fixture snapshots (Light/Dark at 100%)
+$stressDir = Join-Path $OutputDirectory "stress"
+New-Item -ItemType Directory -Force -Path $stressDir | Out-Null
+foreach ($theme in "light", "dark") {
+    $p = Start-Process $exe -ArgumentList "--demo", "`"$stress`"", "/theme=$theme", "/scale=1.0", "--snapshot", "`"$stressDir`"" -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        $layoutFile = Join-Path $stressDir "windows-layout-$theme.json"
+        if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+        throw "Stress snapshot failed ($theme, exit $($p.ExitCode))"
+    }
+}
+& $py (Join-Path $root "tools\check_snapshots.py") --manifest $stress --platform windows --expected-scale 1.0 --dir $stressDir
+if ($LASTEXITCODE -ne 0) { throw "Stress snapshot validation failed" }
+
+Write-Host "ALL WINDOWS SHELL CHECKS PASSED"

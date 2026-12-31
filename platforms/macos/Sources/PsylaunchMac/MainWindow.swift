@@ -1,0 +1,425 @@
+import AppKit
+import PsylaunchCore
+import SwiftUI
+
+private func sfSymbol(for key: String) -> String {
+    switch key {
+    case "home": return "house"
+    case "display": return "display"
+    case "controller": return "gamecontroller"
+    case "people": return "person.2"
+    case "settings": return "gearshape"
+    case "globe": return "globe"
+    default: return "square.grid.2x2"
+    }
+}
+
+struct MainLauncherView: View {
+    @ObservedObject var vm: LauncherViewModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 220)
+                .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .frame(minWidth: 820, minHeight: 560)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(vm.manifest.productName)
+                .font(.headline)
+                .padding(.horizontal, 12)
+                .padding(.top, 14)
+
+            TextField(vm.ui("ui.search.placeholder", fallback: "Search settings"), text: $vm.searchQuery)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 10)
+                .accessibilityLabel(vm.ui("ui.search.placeholder", fallback: "Search settings"))
+
+            if !vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchResultsList
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        sidebarButton(id: "home", title: vm.ui("ui.nav.home", fallback: "Home"), icon: "home")
+                        ForEach(vm.visibleTabs, id: \.id) { tab in
+                            sidebarButton(id: tab.id, title: tab.title, icon: tab.icon)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+            }
+            Spacer()
+        }
+    }
+
+    private var searchResultsList: some View {
+        let hits = vm.searchHits
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                if hits.isEmpty {
+                    Text(vm.ui("ui.search.empty", fallback: "No matching settings"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                } else {
+                    ForEach(hits, id: \.controlId) { hit in
+                        Button {
+                            vm.searchQuery = ""
+                            vm.showPage(hit.tabId)
+                        } label: {
+                            HStack {
+                                Text(hit.title)
+                                    .font(.callout)
+                                Spacer()
+                            }
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+    }
+
+    private func sidebarButton(id: String, title: String, icon: String) -> some View {
+        let selected = vm.activePage == id
+        return Button {
+            vm.showPage(id)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: sfSymbol(for: icon))
+                    .frame(width: 18)
+                Text(title)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+            .padding(.vertical, 7)
+            .padding(.horizontal, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("nav_\(id)")
+    }
+
+    private var detailPane: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(vm.activePage == "home" ? vm.ui("ui.nav.home", fallback: "Home") : (vm.activeTab?.title ?? ""))
+                    .font(.headline)
+                Spacer()
+                if let tab = vm.activeTab, tab.restoreDefaults {
+                    Button(vm.ui("ui.tab.restore_defaults", fallback: "Restore Defaults")) {
+                        vm.restoreCurrentTabDefaults()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("restore_defaults")
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            Divider()
+
+            if vm.activePage == "home" {
+                homeView
+            } else if let tab = vm.activeTab {
+                if tab.kind == "hosting" {
+                    hostingTabView
+                } else {
+                    settingsTabView(tab)
+                }
+            }
+
+            if !vm.statusMessage.isEmpty {
+                Divider()
+                HStack {
+                    Text(vm.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private var homeView: some View {
+        let status = vm.editionStatus
+        return ScrollView {
+            VStack(spacing: 16) {
+                heroBanner
+                if vm.updateVisible && !vm.updateMessage.isEmpty {
+                    HStack {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text(vm.updateMessage)
+                            .font(.subheadline)
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                }
+                launchButton
+                VStack(spacing: 0) {
+                    let rows = vm.manifest.home.rows.filter { vm.session.isVisible($0.visibleWhen) }
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                        Button {
+                            vm.handleHomeRow(row)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: sfSymbol(for: row.icon))
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.title)
+                                        .font(.body.weight(.medium))
+                                    if !row.subtitle.isEmpty {
+                                        Text(row.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if !row.badge.isEmpty {
+                                    Text(row.badge)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 3)
+                                        .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.launchState != .idle || !vm.session.isVisible(row.enabledWhen))
+                        .accessibilityLabel(row.title)
+                        .accessibilityHint(row.subtitle)
+                        .accessibilityIdentifier("home_row_\(row.id)")
+                        if idx + 1 < rows.count { Divider().padding(.leading, 50) }
+                    }
+                }
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor).opacity(0.6)))
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(status.title).font(.subheadline.weight(.semibold))
+                        if !status.subtitle.isEmpty {
+                            Text(status.subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button(vm.ui("ui.home.choose_game", fallback: "Choose Game")) {
+                        vm.chooseGameFolder()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("home_choose_game")
+                }
+                .padding(14)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor).opacity(0.6)))
+            }
+            .frame(maxWidth: 660)
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var heroBanner: some View {
+        HStack(spacing: 16) {
+            if let iconURL = vm.manifest.productIconURL, let img = NSImage(contentsOf: iconURL) {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 56, height: 56)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if !vm.manifest.productEyebrow.isEmpty {
+                    Text(vm.manifest.productEyebrow)
+                        .font(.caption)
+                        .opacity(0.8)
+                }
+                HStack(spacing: 8) {
+                    Text(vm.manifest.productName)
+                        .font(.title2.weight(.bold))
+                    if !vm.manifest.productVersion.isEmpty {
+                        Text("v\(vm.manifest.productVersion)")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.28), in: Capsule())
+                    }
+                }
+                if !vm.manifest.productSubtitle.isEmpty {
+                    Text(vm.manifest.productSubtitle)
+                        .font(.subheadline)
+                        .opacity(0.85)
+                }
+            }
+            Spacer()
+            Menu(vm.ui("ui.home.menu", fallback: "Menu")) {
+                Button(vm.ui("ui.home.menu.whats_new", fallback: "What's New")) { vm.openGuideLink() }
+                Button(vm.ui("ui.home.menu.problem_report", fallback: "Report a Problem")) { vm.runAction(builtinAction: "generate_problem_report", actionId: nil) }
+                Button(vm.ui("ui.home.menu.open_game_folder", fallback: "Open Game Folder")) { vm.openGameFolder() }
+                Divider()
+                Button(vm.ui("ui.home.menu.about", fallback: "About")) {
+                    NSApp.orderFrontStandardAboutPanel(nil)
+                }
+            }
+            .menuStyle(.borderedButton)
+            .fixedSize()
+            .accessibilityIdentifier("home_menu")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(
+            LinearGradient(
+                colors: [Color(red: 0.11, green: 0.16, blue: 0.22), Color(red: 0.06, green: 0.09, blue: 0.16)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+    }
+
+    private var launchButton: some View {
+        let title: String = {
+            switch vm.launchState {
+            case .idle: return vm.manifest.home.launchTitle
+            case .starting: return vm.ui("ui.home.starting", fallback: "Starting...")
+            case .running: return vm.ui("ui.home.running", fallback: "Running")
+            }
+        }()
+        return Button {
+            vm.launchGame()
+        } label: {
+            HStack(spacing: 14) {
+                if vm.launchState == .starting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "play.fill").font(.system(size: 20, weight: .bold))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 22, weight: .bold))
+                    if !vm.manifest.home.launchSubtitle.isEmpty {
+                        Text(vm.manifest.home.launchSubtitle).font(.callout).opacity(0.9)
+                    }
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .padding(.horizontal, 20)
+            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.launchState != .idle)
+        .keyboardShortcut(.defaultAction)
+        .accessibilityLabel(title)
+        .accessibilityHint(vm.manifest.home.launchSubtitle)
+        .accessibilityIdentifier("home_launch")
+    }
+
+    private func settingsTabView(_ tab: TabSpec) -> some View {
+        Form {
+            ForEach(tab.sections.filter { vm.session.isVisible($0.visibleWhen) }, id: \.id) { sec in
+                Section {
+                    ForEach(sec.controls.filter { vm.session.isVisible($0.visibleWhen) }, id: \.id) { ctrl in
+                        let desc = GenericControlDescriptor(
+                            id: ctrl.id,
+                            type: ctrl.type,
+                            title: ctrl.title,
+                            subtitle: ctrl.subtitle,
+                            choices: ctrl.choices,
+                            unit: ctrl.unit,
+                            buttonLabel: ctrl.buttonLabel,
+                            placeholder: ctrl.placeholder,
+                            pickerMode: ctrl.pickerMode,
+                            minValue: ctrl.minValue,
+                            maxValue: ctrl.maxValue,
+                            step: ctrl.step,
+                            builtinAction: ctrl.builtinAction,
+                            actionId: ctrl.actionId,
+                            visible: true,
+                            enabled: vm.session.isControlEnabled(ctrl),
+                            getValue: { vm.session.getValue(ctrl.id) },
+                            setValue: { vm.setControlValue(ctrl.id, value: $0) }
+                        )
+                        GenericControlRow(desc: desc, vm: vm)
+                    }
+                } header: {
+                    Text(sec.title)
+                } footer: {
+                    if !sec.subtitle.isEmpty { Text(sec.subtitle) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var hostingTabView: some View {
+        let sections = UITreeBuilder.synthesizeHostingSections(session: vm.session)
+        return Form {
+            ForEach(sections, id: \.id) { sec in
+                Section {
+                    ForEach(sec.controls.filter { $0.visible }, id: \.id) { c in
+                        let desc = GenericControlDescriptor(
+                            id: c.id,
+                            type: c.type,
+                            title: c.title,
+                            subtitle: c.subtitle,
+                            choices: c.choices,
+                            unit: c.unit,
+                            buttonLabel: c.buttonLabel,
+                            placeholder: c.placeholder,
+                            pickerMode: "",
+                            minValue: c.minValue,
+                            maxValue: c.maxValue,
+                            step: c.step,
+                            builtinAction: nil,
+                            actionId: nil,
+                            visible: c.visible,
+                            enabled: c.enabled,
+                            getValue: {
+                                if c.id == "hosting_mode" { return vm.session.getHostingMode() }
+                                if c.id == "hosting_world" { return vm.session.getHostingWorld() }
+                                if let rk = c.ruleKey { return vm.session.getHostingRule(rk) }
+                                return nil
+                            },
+                            setValue: { val in
+                                if c.id == "hosting_mode" { vm.setHostingMode(String(describing: val ?? "")) }
+                                else if c.id == "hosting_world" { vm.setHostingWorld(String(describing: val ?? "")) }
+                                else if let rk = c.ruleKey { vm.setHostingRule(rk, value: val) }
+                            }
+                        )
+                        GenericControlRow(desc: desc, vm: vm)
+                    }
+                } header: {
+                    Text(sec.title)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

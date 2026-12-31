@@ -89,6 +89,9 @@ public struct ControlSpec {
     public let builtinAction: String?
     public let actionId: String?
     public let unit: String
+    public let placeholder: String
+    public let buttonLabel: String
+    public let pickerMode: String
 }
 
 public struct SectionSpec {
@@ -109,6 +112,66 @@ public struct TabSpec {
     public let sections: [SectionSpec]
 }
 
+public struct HomeRowSpec {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let badge: String
+    public let icon: String
+    public let dynamicBadge: String?
+    public let actionKind: String
+    public let actionTarget: String
+    public let visibleWhen: [String: Any]?
+    public let enabledWhen: [String: Any]?
+}
+
+public struct HomeSpec {
+    public let launchTitle: String
+    public let launchSubtitle: String
+    public let rows: [HomeRowSpec]
+}
+
+public struct HostingGroupSpec {
+    public let id: String
+    public let titleKey: String
+    public let title: String
+}
+
+public struct HostingModeSpec {
+    public let id: String
+    public let name: String
+    public let help: String
+    public let picksWorld: Bool
+}
+
+public struct HostingWorldSpec {
+    public let id: String
+    public let name: String
+    public let groupKey: String
+}
+
+public struct HostingRuleSpec {
+    public let key: String
+    public let label: String
+    public let help: String
+    public let groupKey: String
+    public let type: String
+    public let defaultValue: Any?
+    public let minValue: Double?
+    public let maxValue: Double?
+    public let step: Double?
+    public let whole: Bool
+    public let choices: [ChoiceOption]
+    public let modes: [String]
+}
+
+public struct HostingSpec {
+    public let groups: [HostingGroupSpec]
+    public let modes: [HostingModeSpec]
+    public let worlds: [HostingWorldSpec]
+    public let rules: [HostingRuleSpec]
+}
+
 public struct ResolvedManifest {
     public let manifestDir: URL
     public let platform: String
@@ -120,6 +183,15 @@ public struct ResolvedManifest {
     public let hostingOptions: [String: Any]?
     public let tabs: [TabSpec]
     public let controlsById: [String: ControlSpec]
+    public let uiStrings: [String: String]
+    public let productName: String
+    public let productEyebrow: String
+    public let productSubtitle: String
+    public let productVersion: String
+    public let productIconURL: URL?
+    public let editions: [String: String]
+    public let home: HomeSpec
+    public let hosting: HostingSpec?
 
     public func capabilityEnabled(_ name: String) -> Bool {
         guard let entry = capabilities[name] as? [String: Any] else { return false }
@@ -205,17 +277,126 @@ public enum ManifestLoader {
         let stdDoc = try loadJsonObject(url: stdCatalogURL)
         let stdControls = (stdDoc["controls"] as? [String: Any]) ?? [:]
         let stdStrings = (stdDoc["defaultStrings"] as? [String: Any]) ?? [:]
+        let stdUiStrings = (stdDoc["uiStrings"] as? [String: Any]) ?? [:]
+        let stdDynamicChoices = (stdDoc["dynamicChoices"] as? [String: Any]) ?? [:]
+
+        var uiStrings: [String: String] = [:]
+        for (k, v) in stdUiStrings {
+            if let s = v as? String { uiStrings[k] = s }
+        }
+        for k in strings.keys where k.hasPrefix("ui.") {
+            let (txt, _) = stringEntry(k, strings: strings, stdStrings: [:], allowStdFallback: false)
+            if !txt.isEmpty { uiStrings[k] = txt }
+        }
 
         let product = (launcher["product"] as? [String: Any]) ?? [:]
+        var productIconURL: URL? = nil
         if let icon = product["icon"] as? String, !icon.isEmpty {
-            _ = try resolveSafePath(baseDir: root, relPath: icon, fieldName: "product.icon")
+            productIconURL = try resolveSafePath(baseDir: root, relPath: icon, fieldName: "product.icon")
         }
+        let productName = (product["nameKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+        let productEyebrow = (product["eyebrowKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+        let productSubtitle = (product["subtitleKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+        let productVersion = (product["version"] as? String) ?? ""
+
         let capabilities = (launcher["capabilities"] as? [String: Any]) ?? [:]
+        var editions: [String: String] = [:]
+        if let installerCap = capabilities["installer"] as? [String: Any],
+           let rawEds = installerCap["editions"] as? [[String: Any]] {
+            for rawEd in rawEds {
+                if let id = rawEd["id"] as? String, let lk = rawEd["labelKey"] as? String {
+                    editions[id] = stringEntry(lk, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                }
+            }
+        }
+
         let settingsSchema = (launcher["settingsSchema"] as? [String: Any]) ?? ["version": 1, "storeFile": "settings.json"]
         let adapter = launcher["adapter"] as? [String: Any]
+
+        let rawHome = (launcher["home"] as? [String: Any]) ?? [:]
+        let rawLaunch = (rawHome["launchButton"] as? [String: Any]) ?? [:]
+        let launchTitle = (rawLaunch["titleKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+        let launchSubtitle = (rawLaunch["subtitleKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+        var homeRows: [HomeRowSpec] = []
+        for rawRow in (rawHome["rows"] as? [[String: Any]]) ?? [] {
+            guard matchesContext(rawRow, platform: platform, environment: environment) else { continue }
+            let rTitle = stringEntry((rawRow["titleKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+            let rSub = (rawRow["subtitleKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+            let rBadge = (rawRow["badgeKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+            let action = (rawRow["action"] as? [String: Any]) ?? [:]
+            homeRows.append(HomeRowSpec(
+                id: (rawRow["id"] as? String) ?? "",
+                title: rTitle,
+                subtitle: rSub,
+                badge: rBadge,
+                icon: (rawRow["icon"] as? String) ?? "",
+                dynamicBadge: rawRow["dynamicBadge"] as? String,
+                actionKind: (action["kind"] as? String) ?? "",
+                actionTarget: (action["target"] as? String) ?? "",
+                visibleWhen: rawRow["visibleWhen"] as? [String: Any],
+                enabledWhen: rawRow["enabledWhen"] as? [String: Any]
+            ))
+        }
+        let homeSpec = HomeSpec(launchTitle: launchTitle, launchSubtitle: launchSubtitle, rows: homeRows)
+
         var hostingOptions: [String: Any]? = nil
+        var hostingSpec: HostingSpec? = nil
         if let hostingRel = launcher["hostingOptionsFile"] as? String, !hostingRel.isEmpty {
-            hostingOptions = try loadJsonObject(url: try resolveSafePath(baseDir: root, relPath: hostingRel, fieldName: "hostingOptionsFile"))
+            let loaded = try loadJsonObject(url: try resolveSafePath(baseDir: root, relPath: hostingRel, fieldName: "hostingOptionsFile"))
+            hostingOptions = loaded
+            var hGroups: [HostingGroupSpec] = []
+            for g in (loaded["groups"] as? [[String: Any]]) ?? [] {
+                let tk = (g["titleKey"] as? String) ?? ""
+                let gt = stringEntry(tk, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                hGroups.append(HostingGroupSpec(id: (g["id"] as? String) ?? "", titleKey: tk, title: gt))
+            }
+            var hModes: [HostingModeSpec] = []
+            for m in (loaded["modes"] as? [[String: Any]]) ?? [] {
+                let mn = stringEntry((m["nameKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                let mh = (m["helpKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+                hModes.append(HostingModeSpec(
+                    id: (m["id"] as? String) ?? "",
+                    name: mn,
+                    help: mh,
+                    picksWorld: JsonValues.asBool(m["picksWorld"]) == true
+                ))
+            }
+            var hWorlds: [HostingWorldSpec] = []
+            for w in (loaded["worlds"] as? [[String: Any]]) ?? [] {
+                let wn = stringEntry((w["nameKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                hWorlds.append(HostingWorldSpec(
+                    id: (w["id"] as? String) ?? "",
+                    name: wn,
+                    groupKey: (w["groupKey"] as? String) ?? ""
+                ))
+            }
+            var hRules: [HostingRuleSpec] = []
+            for r in (loaded["rules"] as? [[String: Any]]) ?? [] {
+                guard matchesContext(r, platform: platform, environment: environment) else { continue }
+                let rl = stringEntry((r["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                let rh = (r["helpKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+                var rChoices: [ChoiceOption] = []
+                for opt in (r["choices"] as? [[String: Any]]) ?? [] {
+                    guard matchesContext(opt, platform: platform, environment: environment) else { continue }
+                    let ol = stringEntry((opt["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                    rChoices.append(ChoiceOption(value: opt["value"] ?? NSNull(), label: ol))
+                }
+                hRules.append(HostingRuleSpec(
+                    key: (r["key"] as? String) ?? "",
+                    label: rl,
+                    help: rh,
+                    groupKey: (r["groupKey"] as? String) ?? "",
+                    type: (r["type"] as? String) ?? "",
+                    defaultValue: r["default"],
+                    minValue: JsonValues.asNumber(r["min"]),
+                    maxValue: JsonValues.asNumber(r["max"]),
+                    step: JsonValues.asNumber(r["step"]),
+                    whole: JsonValues.asBool(r["whole"]) == true,
+                    choices: rChoices,
+                    modes: (r["modes"] as? [String]) ?? []
+                ))
+            }
+            hostingSpec = HostingSpec(groups: hGroups, modes: hModes, worlds: hWorlds, rules: hRules)
         }
 
         var tabs: [TabSpec] = []
@@ -254,12 +435,25 @@ public enum ManifestLoader {
                     let (subtitle, subKws) = subKey.map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd) } ?? ("", [])
                     let unitKey = merged["unitKey"] as? String
                     let unit = unitKey.map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd).0 } ?? ""
+                    let placeholder = (merged["placeholderKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd).0 } ?? ""
+                    let buttonLabel = (merged["buttonLabelKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd).0 } ?? ""
+                    let ctrlType = (merged["type"] as? String) ?? ""
+                    let pickerMode = (merged["pickerMode"] as? String) ?? (ctrlType == "path_picker" ? "directory" : "")
 
                     var kws = titleKws + subKws + ((merged["keywords"] as? [String])?.filter { !$0.isEmpty } ?? [])
                     var choices: [ChoiceOption] = []
-                    for opt in (merged["choices"] as? [[String: Any]]) ?? [] {
+                    let dynSrc = merged["dynamicSource"] as? String
+                    var rawChoices = (merged["choices"] as? [[String: Any]]) ?? []
+                    let allowChoiceStd: Bool
+                    if rawChoices.isEmpty, let dynSrc, let fallbackChoices = stdDynamicChoices[dynSrc] as? [[String: Any]] {
+                        rawChoices = fallbackChoices
+                        allowChoiceStd = true
+                    } else {
+                        allowChoiceStd = allowStd
+                    }
+                    for opt in rawChoices {
                         guard matchesContext(opt, platform: platform, environment: environment) else { continue }
-                        let (label, optKws) = stringEntry((opt["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd)
+                        let (label, optKws) = stringEntry((opt["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: allowChoiceStd)
                         choices.append(ChoiceOption(value: opt["value"] ?? NSNull(), label: label))
                         kws.append(contentsOf: optKws)
                     }
@@ -267,7 +461,7 @@ public enum ManifestLoader {
                     let hasDefault = merged.keys.contains("default")
                     let spec = ControlSpec(
                         id: (merged["id"] as? String) ?? "",
-                        type: (merged["type"] as? String) ?? "",
+                        type: ctrlType,
                         title: title,
                         subtitle: subtitle,
                         keywords: kws,
@@ -277,13 +471,16 @@ public enum ManifestLoader {
                         maxValue: JsonValues.asNumber(merged["max"]),
                         step: JsonValues.asNumber(merged["step"]),
                         choices: choices,
-                        dynamicSource: merged["dynamicSource"] as? String,
+                        dynamicSource: dynSrc,
                         bind: merged["bind"] as? [String: Any],
                         visibleWhen: merged["visibleWhen"] as? [String: Any],
                         enabledWhen: merged["enabledWhen"] as? [String: Any],
                         builtinAction: merged["builtinAction"] as? String,
                         actionId: merged["actionId"] as? String,
-                        unit: unit
+                        unit: unit,
+                        placeholder: placeholder,
+                        buttonLabel: buttonLabel,
+                        pickerMode: pickerMode
                     )
                     controls.append(spec)
                     controlsById[spec.id] = spec
@@ -319,7 +516,16 @@ public enum ManifestLoader {
             adapter: adapter,
             hostingOptions: hostingOptions,
             tabs: tabs,
-            controlsById: controlsById
+            controlsById: controlsById,
+            uiStrings: uiStrings,
+            productName: productName,
+            productEyebrow: productEyebrow,
+            productSubtitle: productSubtitle,
+            productVersion: productVersion,
+            productIconURL: productIconURL,
+            editions: editions,
+            home: homeSpec,
+            hosting: hostingSpec
         )
     }
 

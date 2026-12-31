@@ -97,6 +97,61 @@ namespace Psylaunch
             return sb.ToString();
         }
 
+        public static string JoinQuotedArgs(IList<string> args)
+        {
+            if (args == null || args.Count == 0) return "";
+            var quoted = new List<string>(args.Count);
+            foreach (var a in args) quoted.Add(QuoteArg(a));
+            return string.Join(" ", quoted.ToArray());
+        }
+
+        public static string ResolveLaunchExecutable(string executable, string cwd)
+        {
+            if (string.IsNullOrEmpty(executable)) return "";
+            if (Path.IsPathRooted(executable)) return executable;
+            bool hasExt = Path.HasExtension(executable);
+            var exts = new List<string> { "" };
+            if (!hasExt)
+            {
+                if (Path.DirectorySeparatorChar == '\\')
+                {
+                    string pathext = Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE;.CMD;.BAT;.COM";
+                    foreach (string rawExt in pathext.Split(';'))
+                    {
+                        string ext = rawExt.Trim();
+                        if (ext.Length > 0) exts.Add(ext);
+                    }
+                }
+                else
+                {
+                    exts.Add(".exe");
+                }
+            }
+            if (!string.IsNullOrEmpty(cwd))
+            {
+                foreach (string ext in exts)
+                {
+                    string local = Path.Combine(cwd, executable + ext);
+                    if (File.Exists(local)) return local;
+                }
+                if (executable.IndexOf('\\') >= 0 || executable.IndexOf('/') >= 0)
+                    return Path.GetFullPath(Path.Combine(cwd, executable));
+            }
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string rawDir in pathEnv.Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrEmpty(rawDir)) continue;
+                string dir = rawDir.Trim().Trim('"');
+                if (string.IsNullOrEmpty(dir)) continue;
+                foreach (string ext in exts)
+                {
+                    string cand = Path.Combine(dir, executable + ext);
+                    if (File.Exists(cand)) return cand;
+                }
+            }
+            return executable;
+        }
+
         string ResolveExecutable(string exe)
         {
             bool isWin = Path.DirectorySeparatorChar == '\\';

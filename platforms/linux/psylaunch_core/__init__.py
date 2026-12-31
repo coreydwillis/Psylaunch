@@ -1,9 +1,16 @@
 """Core non-UI runtime for Psylaunch on Linux (Python 3.12 stdlib only)."""
 from .adapter import AdapterError, AdapterResult, GameAdapterRunner, LaunchPlan, redact_text
-from .drivers import IniDriver, JsonStoreDriver, RuntimeSession, apply_migrations
+from .drivers import IniDriver, JsonStoreDriver, RuntimeSession, apply_migrations, resolve_launch_executable
 from .manifest import (
     ChoiceOption,
     ControlSpec,
+    HomeRowSpec,
+    HomeSpec,
+    HostingGroupSpec,
+    HostingModeSpec,
+    HostingRuleSpec,
+    HostingSpec,
+    HostingWorldSpec,
     ManifestError,
     ResolvedManifest,
     SectionSpec,
@@ -13,6 +20,7 @@ from .manifest import (
     resolve_safe_path,
 )
 from .search import SearchHit, search_settings, words
+from .ui_tree import build_ui_tree, detect_game_edition_status, format_control_value, synthesize_hosting_sections
 
 __all__ = [
     "AdapterError",
@@ -20,6 +28,13 @@ __all__ = [
     "ChoiceOption",
     "ControlSpec",
     "GameAdapterRunner",
+    "HomeRowSpec",
+    "HomeSpec",
+    "HostingGroupSpec",
+    "HostingModeSpec",
+    "HostingRuleSpec",
+    "HostingSpec",
+    "HostingWorldSpec",
     "IniDriver",
     "JsonStoreDriver",
     "LaunchPlan",
@@ -30,10 +45,15 @@ __all__ = [
     "SectionSpec",
     "TabSpec",
     "apply_migrations",
+    "build_ui_tree",
+    "detect_game_edition_status",
     "evaluate_predicate",
+    "format_control_value",
     "load_manifest",
     "redact_text",
+    "resolve_launch_executable",
     "resolve_safe_path",
     "search_settings",
+    "synthesize_hosting_sections",
     "words",
 ]

@@ -1,0 +1,511 @@
+"""Canonical cross-OS UI-tree model and hosting tab synthesizer."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from .drivers import RuntimeSession, format_number
+from .manifest import ChoiceOption, ControlSpec, HostingRuleSpec, _json_equals
+
+
+def normalize_tree_path(raw: Any, data_dir: Path, game_dir: Path) -> str:
+    """Replace exact runtime game/data directory paths with stable parity tokens."""
+    if not isinstance(raw, str) or not raw:
+        return ""
+    cleaned = raw.rstrip("/\\")
+    game_norm = str(game_dir.resolve()).rstrip("/\\")
+    data_norm = str(data_dir.resolve()).rstrip("/\\")
+    if cleaned == game_norm or raw == "<GAME_DIR>":
+        return "<GAME_DIR>"
+    if cleaned == data_norm or raw == "<DATA_DIR>":
+        return "<DATA_DIR>"
+    return raw
+
+
+def _canonical_scalar_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return format_number(float(value))
+    return str(value)
+
+
+def normalize_control_value(
+    ctrl_type: str,
+    raw: Any,
+    *,
+    builtin_action: str | None = None,
+    data_dir: Path,
+    game_dir: Path,
+    game_ready: bool,
+) -> Any:
+    """Normalize a control value for canonical UI-tree serialization (secrets never leaked)."""
+    if ctrl_type == "secret":
+        return "********" if isinstance(raw, str) and raw else ""
+    if ctrl_type == "color":
+        return raw.upper() if isinstance(raw, str) and raw else ""
+    if ctrl_type == "path_picker":
+        if (raw is None or raw == "") and builtin_action == "choose_game_folder":
+            return "<GAME_DIR>" if game_ready else ""
+        return normalize_tree_path(raw, data_dir, game_dir)
+    if ctrl_type == "action_row":
+        return ""
+    if ctrl_type == "toggle":
+        return bool(raw)
+    if ctrl_type == "slider":
+        if isinstance(raw, bool) or raw is None:
+            return 0
+        if isinstance(raw, (int, float)):
+            num = float(raw)
+            if num.is_integer() and abs(num) < 1e15:
+                return int(num)
+            return num
+        return raw
+    if ctrl_type == "text":
+        return "" if raw is None else str(raw)
+    if ctrl_type == "rebind_table":
+        return {} if raw is None else raw
+    if ctrl_type == "ordered_list":
+        return [] if raw is None else list(raw) if isinstance(raw, (list, tuple)) else []
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        num = float(raw)
+        if num.is_integer() and abs(num) < 1e15:
+            return int(num)
+    return raw
+
+
+def format_control_value(
+    ctrl_type: str,
+    value: Any,
+    *,
+    choices: tuple[ChoiceOption, ...] | list[ChoiceOption],
+    unit: str,
+    button_label: str,
+    ui_strings: dict[str, str],
+) -> str:
+    """Format a normalized control value identically across Linux, macOS, and Windows."""
+    if ctrl_type == "toggle":
+        return ui_strings.get("ui.value.on", "On") if value else ui_strings.get("ui.value.off", "Off")
+    if ctrl_type in ("choice", "segmented"):
+        for opt in choices:
+            if _json_equals(value, opt.value):
+                return opt.label
+        return _canonical_scalar_str(value)
+    if ctrl_type == "slider":
+        num_str = format_number(float(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else "0"
+        if not unit:
+            return num_str
+        if unit == "%":
+            return f"{num_str}%"
+        return f"{num_str} {unit}"
+    if ctrl_type == "text":
+        return "" if value is None else str(value)
+    if ctrl_type == "secret":
+        return "********" if isinstance(value, str) and value else ""
+    if ctrl_type == "color":
+        return value.upper() if isinstance(value, str) else ""
+    if ctrl_type == "path_picker":
+        return "" if value is None else str(value)
+    if ctrl_type == "action_row":
+        return button_label
+    if ctrl_type == "rebind_table":
+        if not value:
+            return ui_strings.get("ui.rebind.default_summary", "Default bindings")
+        if isinstance(value, (dict, list)):
+            return f"{len(value)} bindings"
+        return ui_strings.get("ui.rebind.default_summary", "Default bindings")
+    if ctrl_type == "ordered_list":
+        count = len(value) if isinstance(value, (list, tuple)) else 0
+        return f"{count} items"
+    return _canonical_scalar_str(value)
+
+
+def hosting_rule_control_type(rule: HostingRuleSpec) -> str:
+    if rule.type == "number":
+        return "choice" if rule.choices else "slider"
+    if rule.type in ("toggle", "choice", "text"):
+        return rule.type
+    return "text"
+
+
+def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]:
+    """Build normalized section/control descriptors for a hosting tab."""
+    manifest = session.manifest
+    hosting = manifest.hosting
+    if hosting is None:
+        return []
+    ui = manifest.ui_strings
+    active_mode_id = session.get_hosting_mode()
+    active_mode = next((m for m in hosting.modes if m.id == active_mode_id), hosting.modes[0] if hosting.modes else None)
+    active_world_id = session.get_hosting_world()
+
+    session_controls: list[dict[str, Any]] = [
+        {
+            "id": "hosting_mode",
+            "type": "choice",
+            "title": ui.get("ui.hosting.mode", "Game Mode"),
+            "subtitle": active_mode.help if active_mode else "",
+            "visible": True,
+            "enabled": True,
+            "value": active_mode_id,
+            "choices": tuple(ChoiceOption(value=m.id, label=m.name) for m in hosting.modes),
+            "unit": "",
+            "button_label": "",
+            "builtin_action": None,
+            "min": None,
+            "max": None,
+            "step": None,
+            "placeholder": "",
+        },
+        {
+            "id": "hosting_world",
+            "type": "choice",
+            "title": ui.get("ui.hosting.world", "World"),
+            "subtitle": "",
+            "visible": bool(active_mode.picks_world) if active_mode else False,
+            "enabled": True,
+            "value": active_world_id,
+            "choices": tuple(ChoiceOption(value=w.id, label=w.name) for w in hosting.worlds),
+            "unit": "",
+            "button_label": "",
+            "builtin_action": None,
+            "min": None,
+            "max": None,
+            "step": None,
+            "placeholder": "",
+        },
+    ]
+
+    sections: list[dict[str, Any]] = [
+        {
+            "id": "session",
+            "title": ui.get("ui.hosting.section_session", "Session Setup"),
+            "subtitle": "",
+            "visible": True,
+            "controls": session_controls,
+        }
+    ]
+
+    groups_by_key = {g.title_key: g for g in hosting.groups}
+    grouped_rules: dict[str, list[HostingRuleSpec]] = {}
+    group_order: list[str] = []
+    for g in hosting.groups:
+        grouped_rules[g.title_key] = []
+        group_order.append(g.title_key)
+    for rule in hosting.rules:
+        gk = rule.group_key if rule.group_key in groups_by_key else "general"
+        if gk not in grouped_rules:
+            grouped_rules[gk] = []
+            group_order.append(gk)
+        grouped_rules[gk].append(rule)
+
+    for gk in group_order:
+        rules = grouped_rules[gk]
+        if not rules:
+            continue
+        if gk in groups_by_key:
+            sec_id = groups_by_key[gk].id
+            sec_title = groups_by_key[gk].title
+        else:
+            sec_id = "general"
+            sec_title = ui.get("ui.hosting.section_session", "Session Setup")
+        ctrls: list[dict[str, Any]] = []
+        for rule in rules:
+            ctype = hosting_rule_control_type(rule)
+            vis = (not rule.modes) or (active_mode_id in rule.modes)
+            ctrls.append(
+                {
+                    "id": f"hosting_rule_{rule.key}",
+                    "rule_key": rule.key,
+                    "type": ctype,
+                    "title": rule.label,
+                    "subtitle": rule.help,
+                    "visible": vis,
+                    "enabled": True,
+                    "value": session.get_hosting_rule(rule.key),
+                    "choices": rule.choices,
+                    "unit": "",
+                    "button_label": "",
+                    "builtin_action": None,
+                    "min": rule.min_value,
+                    "max": rule.max_value,
+                    "step": rule.step,
+                    "placeholder": "",
+                }
+            )
+        sections.append(
+            {
+                "id": sec_id,
+                "title": sec_title,
+                "subtitle": "",
+                "visible": True,
+                "controls": ctrls,
+            }
+        )
+    return sections
+
+
+def detect_game_edition_status(session: RuntimeSession) -> tuple[bool, str, str]:
+    """Return (game_ready, status_title, status_subtitle) from file markers and edition labels."""
+    manifest = session.manifest
+    ui = manifest.ui_strings
+    installer_cap = manifest.capabilities.get("installer") or {}
+    markers = installer_cap.get("fileMarkers") or []
+    ready = session.game_dir.is_dir() and all((session.game_dir / str(m)).exists() for m in markers)
+    if not ready:
+        return False, ui.get("ui.home.status.missing_game", "No game folder selected"), ""
+    edition_label = ""
+    if manifest.editions:
+        # Use first supported edition label for clean-room deterministic display when marker check passes
+        for raw_ed in installer_cap.get("editions") or []:
+            if isinstance(raw_ed, dict) and raw_ed.get("status") == "supported":
+                ed_id = str(raw_ed.get("id") or "")
+                if ed_id in manifest.editions:
+                    edition_label = manifest.editions[ed_id]
+                    break
+    return True, ui.get("ui.home.status.ready", "Ready to launch"), edition_label or "<GAME_DIR>"
+
+
+def build_ui_tree(
+    session: RuntimeSession,
+    *,
+    theme: str = "light",
+    game_ready: bool | None = None,
+    edition_subtitle: str | None = None,
+    launch_state: str = "idle",
+    update_visible: bool = False,
+    update_message: str = "",
+) -> dict[str, Any]:
+    """Build the canonical cross-OS UI-tree JSON document for Gate 2 parity verification."""
+    manifest = session.manifest
+    ui = manifest.ui_strings
+    det_ready, det_title, det_sub = detect_game_edition_status(session)
+    ready = det_ready if game_ready is None else game_ready
+    status_title = ui.get("ui.home.status.ready", "Ready to launch") if ready else ui.get("ui.home.status.missing_game", "No game folder selected")
+    status_sub = (det_sub if edition_subtitle is None else edition_subtitle) if ready else ""
+
+    nav_items: list[dict[str, Any]] = [
+        {
+            "id": "home",
+            "title": ui.get("ui.nav.home", "Home"),
+            "kind": "home",
+            "visible": True,
+            "tabOrder": 0,
+            "accessibleLabel": ui.get("ui.nav.home", "Home"),
+        }
+    ]
+    nav_order = 1
+
+    tabs_out: list[dict[str, Any]] = []
+    for tab in manifest.tabs:
+        tab_vis = session.is_visible(tab.visible_when)
+        nav_items.append(
+            {
+                "id": tab.id,
+                "title": tab.title,
+                "kind": tab.kind,
+                "visible": tab_vis,
+                "tabOrder": nav_order if tab_vis else -1,
+                "accessibleLabel": tab.title,
+            }
+        )
+        if tab_vis:
+            nav_order += 1
+
+        tab_order = 0
+        sections_out: list[dict[str, Any]] = []
+        if tab.kind == "hosting":
+            for sec in synthesize_hosting_sections(session):
+                ctrls_out: list[dict[str, Any]] = []
+                for c in sec["controls"]:
+                    val = normalize_control_value(
+                        c["type"],
+                        c["value"],
+                        builtin_action=c["builtin_action"],
+                        data_dir=session.data_dir,
+                        game_dir=session.game_dir,
+                        game_ready=ready,
+                    )
+                    fmt = format_control_value(
+                        c["type"],
+                        val,
+                        choices=c["choices"],
+                        unit=c["unit"],
+                        button_label=c["button_label"],
+                        ui_strings=ui,
+                    )
+                    vis = bool(tab_vis and sec["visible"] and c["visible"])
+                    ctrls_out.append(
+                        {
+                            "id": c["id"],
+                            "type": c["type"],
+                            "title": c["title"],
+                            "subtitle": c["subtitle"],
+                            "visible": vis,
+                            "enabled": bool(c["enabled"]),
+                            "value": val,
+                            "formattedValue": fmt,
+                            "choices": [{"value": opt.value, "label": opt.label} for opt in c["choices"]],
+                            "tabOrder": tab_order if vis else -1,
+                            "accessibleLabel": c["title"],
+                            "accessibleDescription": c["subtitle"] if c["subtitle"] else fmt,
+                        }
+                    )
+                    if vis:
+                        tab_order += 1
+                sections_out.append(
+                    {
+                        "id": sec["id"],
+                        "title": sec["title"],
+                        "subtitle": sec["subtitle"],
+                        "visible": bool(tab_vis and sec["visible"]),
+                        "controls": ctrls_out,
+                    }
+                )
+        else:
+            for sec in tab.sections:
+                sec_vis = bool(tab_vis and session.is_visible(sec.visible_when))
+                ctrls_out = []
+                for ctrl in sec.controls:
+                    ctrl_vis = bool(sec_vis and session.is_visible(ctrl.visible_when))
+                    enabled = bool(session.is_control_enabled(ctrl))
+                    val = normalize_control_value(
+                        ctrl.type,
+                        session.get_value(ctrl.id),
+                        builtin_action=ctrl.builtin_action,
+                        data_dir=session.data_dir,
+                        game_dir=session.game_dir,
+                        game_ready=ready,
+                    )
+                    fmt = format_control_value(
+                        ctrl.type,
+                        val,
+                        choices=ctrl.choices,
+                        unit=ctrl.unit,
+                        button_label=ctrl.button_label,
+                        ui_strings=ui,
+                    )
+                    ctrls_out.append(
+                        {
+                            "id": ctrl.id,
+                            "type": ctrl.type,
+                            "title": ctrl.title,
+                            "subtitle": ctrl.subtitle,
+                            "visible": ctrl_vis,
+                            "enabled": enabled,
+                            "value": val,
+                            "formattedValue": fmt,
+                            "choices": [{"value": opt.value, "label": opt.label} for opt in ctrl.choices],
+                            "tabOrder": tab_order if ctrl_vis else -1,
+                            "accessibleLabel": ctrl.title,
+                            "accessibleDescription": ctrl.subtitle if ctrl.subtitle else fmt,
+                        }
+                    )
+                    if ctrl_vis:
+                        tab_order += 1
+                sections_out.append(
+                    {
+                        "id": sec.id,
+                        "title": sec.title,
+                        "subtitle": sec.subtitle,
+                        "visible": sec_vis,
+                        "controls": ctrls_out,
+                    }
+                )
+
+        tabs_out.append(
+            {
+                "id": tab.id,
+                "title": tab.title,
+                "kind": tab.kind,
+                "visible": tab_vis,
+                "restoreDefaults": tab.restore_defaults,
+                "sections": sections_out,
+            }
+        )
+
+    home_rows_out: list[dict[str, Any]] = []
+    home_order = 2
+    for row in manifest.home.rows:
+        r_vis = session.is_visible(row.visible_when)
+        r_enabled = session.evaluate_predicate(row.enabled_when) if hasattr(session, "evaluate_predicate") else (
+            True if row.enabled_when is None else _eval_pred(session, row.enabled_when)
+        )
+        home_rows_out.append(
+            {
+                "id": row.id,
+                "title": row.title,
+                "subtitle": row.subtitle,
+                "badge": row.badge,
+                "icon": row.icon,
+                "visible": r_vis,
+                "enabled": r_enabled,
+                "actionKind": row.action_kind,
+                "actionTarget": row.action_target,
+                "tabOrder": home_order if r_vis else -1,
+                "accessibleLabel": row.title,
+                "accessibleDescription": row.subtitle,
+            }
+        )
+        if r_vis:
+            home_order += 1
+
+    return {
+        "schemaVersion": 1,
+        "platform": manifest.platform,
+        "environment": manifest.environment,
+        "theme": theme,
+        "product": {
+            "id": str(manifest.product.get("id") or ""),
+            "name": manifest.product_name,
+            "eyebrow": manifest.product_eyebrow,
+            "subtitle": manifest.product_subtitle,
+            "version": manifest.product_version,
+        },
+        "navigation": nav_items,
+        "search": {
+            "visible": True,
+            "placeholder": ui.get("ui.search.placeholder", "Search settings"),
+            "accessibleLabel": ui.get("ui.search.placeholder", "Search settings"),
+        },
+        "home": {
+            "hero": {
+                "title": manifest.product_name,
+                "eyebrow": manifest.product_eyebrow,
+                "subtitle": manifest.product_subtitle,
+                "version": manifest.product_version,
+                "menuLabel": ui.get("ui.home.menu", "Menu"),
+                "tabOrder": 0,
+                "accessibleLabel": f"{manifest.product_name} v{manifest.product_version}".strip(),
+            },
+            "updateBar": {
+                "visible": update_visible,
+                "message": update_message,
+            },
+            "launchButton": {
+                "title": manifest.home.launch_title,
+                "subtitle": manifest.home.launch_subtitle,
+                "enabled": launch_state == "idle",
+                "state": launch_state,
+                "tabOrder": 1,
+                "accessibleLabel": manifest.home.launch_title,
+                "accessibleDescription": manifest.home.launch_subtitle,
+            },
+            "rows": home_rows_out,
+            "gameCopyFooter": {
+                "statusTitle": status_title,
+                "statusSubtitle": status_sub,
+                "buttonLabel": ui.get("ui.home.choose_game", "Choose Game"),
+                "tabOrder": home_order,
+                "accessibleLabel": ui.get("ui.home.choose_game", "Choose Game"),
+                "accessibleDescription": status_sub,
+            },
+        },
+        "tabs": tabs_out,
+    }
+
+
+def _eval_pred(session: RuntimeSession, pred: dict[str, Any] | None) -> bool:
+    return session.is_visible(pred)

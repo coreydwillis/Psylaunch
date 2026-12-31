@@ -244,6 +244,7 @@
             {
               "id": "rebind_table",
               "use": "std.controls.rebind_table",
+              "default": { "jump": "Space", "interact": "E", "sprint": "Shift", "pause": "Tab" },
               "bind": { "driver": "adapter", "settingKey": "controls.bindings", "storage": "adapter_managed" }
             },
             {

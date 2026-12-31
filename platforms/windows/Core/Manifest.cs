@@ -38,6 +38,9 @@ namespace Psylaunch
         public string BuiltinAction { get; set; }
         public string ActionId { get; set; }
         public string Unit { get; set; }
+        public string Placeholder { get; set; }
+        public string ButtonLabel { get; set; }
+        public string PickerMode { get; set; }
     }
 
     public sealed class SectionSpec
@@ -60,6 +63,73 @@ namespace Psylaunch
         public List<SectionSpec> Sections { get; set; }
     }
 
+    public sealed class HomeRowSpec
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string Subtitle { get; set; }
+        public string Badge { get; set; }
+        public string Icon { get; set; }
+        public string DynamicBadge { get; set; }
+        public string ActionKind { get; set; }
+        public string ActionTarget { get; set; }
+        public IDictionary<string, object> VisibleWhen { get; set; }
+        public IDictionary<string, object> EnabledWhen { get; set; }
+    }
+
+    public sealed class HomeSpec
+    {
+        public string LaunchTitle { get; set; }
+        public string LaunchSubtitle { get; set; }
+        public List<HomeRowSpec> Rows { get; set; }
+    }
+
+    public sealed class HostingGroupSpec
+    {
+        public string Id { get; set; }
+        public string TitleKey { get; set; }
+        public string Title { get; set; }
+    }
+
+    public sealed class HostingModeSpec
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string Help { get; set; }
+        public bool PicksWorld { get; set; }
+    }
+
+    public sealed class HostingWorldSpec
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string GroupKey { get; set; }
+    }
+
+    public sealed class HostingRuleSpec
+    {
+        public string Key { get; set; }
+        public string Label { get; set; }
+        public string Help { get; set; }
+        public string GroupKey { get; set; }
+        public string Type { get; set; }
+        public object DefaultValue { get; set; }
+        public double? MinValue { get; set; }
+        public double? MaxValue { get; set; }
+        public double? Step { get; set; }
+        public bool Whole { get; set; }
+        public List<ChoiceOption> Choices { get; set; }
+        public List<string> Modes { get; set; }
+    }
+
+    public sealed class HostingSpec
+    {
+        public List<HostingGroupSpec> Groups { get; set; }
+        public List<HostingModeSpec> Modes { get; set; }
+        public List<HostingWorldSpec> Worlds { get; set; }
+        public List<HostingRuleSpec> Rules { get; set; }
+    }
+
     public sealed class ResolvedManifest
     {
         public string ManifestDir { get; set; }
@@ -72,6 +142,15 @@ namespace Psylaunch
         public IDictionary<string, object> HostingOptions { get; set; }
         public List<TabSpec> Tabs { get; set; }
         public Dictionary<string, ControlSpec> ControlsById { get; set; }
+        public Dictionary<string, string> UiStrings { get; set; }
+        public string ProductName { get; set; }
+        public string ProductEyebrow { get; set; }
+        public string ProductSubtitle { get; set; }
+        public string ProductVersion { get; set; }
+        public string ProductIconPath { get; set; }
+        public Dictionary<string, string> Editions { get; set; }
+        public HomeSpec Home { get; set; }
+        public HostingSpec Hosting { get; set; }
 
         public bool CapabilityEnabled(string name)
         {
@@ -236,12 +315,50 @@ namespace Psylaunch
             var stdDoc = LoadJsonObject(stdCatalogPath);
             var stdControls = GetDict(stdDoc, "controls") ?? new Dictionary<string, object>(StringComparer.Ordinal);
             var stdStrings = GetDict(stdDoc, "defaultStrings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var stdUiStrings = GetDict(stdDoc, "uiStrings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var stdDynamicChoices = GetDict(stdDoc, "dynamicChoices") ?? new Dictionary<string, object>(StringComparer.Ordinal);
 
+            var uiStrings = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var kv in stdUiStrings)
+                if (kv.Value is string) uiStrings[kv.Key] = (string)kv.Value;
+            foreach (var kv in strings)
+            {
+                if (kv.Key.StartsWith("ui.", StringComparison.Ordinal))
+                {
+                    List<string> uiKws;
+                    string txt = StringEntry(kv.Key, strings, new Dictionary<string, object>(StringComparer.Ordinal), false, out uiKws);
+                    if (!string.IsNullOrEmpty(txt)) uiStrings[kv.Key] = txt;
+                }
+            }
+
+            List<string> unused;
             var product = GetDict(launcher, "product") ?? new Dictionary<string, object>(StringComparer.Ordinal);
             string icon = GetString(product, "icon", null);
-            if (!string.IsNullOrEmpty(icon)) ResolveSafePath(root, icon, "product.icon");
+            string productIconPath = !string.IsNullOrEmpty(icon) ? ResolveSafePath(root, icon, "product.icon") : null;
+            string nameKey = GetString(product, "nameKey", null);
+            string eyeKey = GetString(product, "eyebrowKey", null);
+            string subProdKey = GetString(product, "subtitleKey", null);
+            string productName = !string.IsNullOrEmpty(nameKey) ? StringEntry(nameKey, strings, stdStrings, false, out unused) : "";
+            string productEyebrow = !string.IsNullOrEmpty(eyeKey) ? StringEntry(eyeKey, strings, stdStrings, false, out unused) : "";
+            string productSubtitle = !string.IsNullOrEmpty(subProdKey) ? StringEntry(subProdKey, strings, stdStrings, false, out unused) : "";
+            string productVersion = GetString(product, "version", "");
 
             var capabilities = GetDict(launcher, "capabilities") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var editions = new Dictionary<string, string>(StringComparer.Ordinal);
+            var instCap = GetDict(capabilities, "installer");
+            var rawEds = instCap != null ? GetList(instCap, "editions") : null;
+            if (rawEds != null)
+            {
+                foreach (var edObj in rawEds)
+                {
+                    var rawEd = edObj as IDictionary<string, object>;
+                    string edId = GetString(rawEd, "id", null);
+                    string edKey = GetString(rawEd, "labelKey", null);
+                    if (!string.IsNullOrEmpty(edId) && !string.IsNullOrEmpty(edKey))
+                        editions[edId] = StringEntry(edKey, strings, stdStrings, false, out unused);
+                }
+            }
+
             var settingsSchema = GetDict(launcher, "settingsSchema");
             if (settingsSchema == null)
             {
@@ -250,10 +367,163 @@ namespace Psylaunch
                 settingsSchema["storeFile"] = "settings.json";
             }
             var adapter = GetDict(launcher, "adapter");
+
+            var rawHome = GetDict(launcher, "home") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var rawLaunch = GetDict(rawHome, "launchButton") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            string launchTitleKey = GetString(rawLaunch, "titleKey", null);
+            string launchSubKey = GetString(rawLaunch, "subtitleKey", null);
+            var homeRows = new List<HomeRowSpec>();
+            var rawHomeRows = GetList(rawHome, "rows");
+            if (rawHomeRows != null)
+            {
+                foreach (var rObj in rawHomeRows)
+                {
+                    var rawRow = rObj as IDictionary<string, object>;
+                    if (rawRow == null || !MatchesContext(rawRow, platform, environment)) continue;
+                    string rtk = GetString(rawRow, "titleKey", "");
+                    string rsk = GetString(rawRow, "subtitleKey", null);
+                    string rbk = GetString(rawRow, "badgeKey", null);
+                    var act = GetDict(rawRow, "action") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+                    homeRows.Add(new HomeRowSpec
+                    {
+                        Id = GetString(rawRow, "id", ""),
+                        Title = StringEntry(rtk, strings, stdStrings, false, out unused),
+                        Subtitle = !string.IsNullOrEmpty(rsk) ? StringEntry(rsk, strings, stdStrings, false, out unused) : "",
+                        Badge = !string.IsNullOrEmpty(rbk) ? StringEntry(rbk, strings, stdStrings, false, out unused) : "",
+                        Icon = GetString(rawRow, "icon", ""),
+                        DynamicBadge = GetString(rawRow, "dynamicBadge", null),
+                        ActionKind = GetString(act, "kind", ""),
+                        ActionTarget = GetString(act, "target", ""),
+                        VisibleWhen = GetDict(rawRow, "visibleWhen"),
+                        EnabledWhen = GetDict(rawRow, "enabledWhen"),
+                    });
+                }
+            }
+            var homeSpec = new HomeSpec
+            {
+                LaunchTitle = !string.IsNullOrEmpty(launchTitleKey) ? StringEntry(launchTitleKey, strings, stdStrings, false, out unused) : "",
+                LaunchSubtitle = !string.IsNullOrEmpty(launchSubKey) ? StringEntry(launchSubKey, strings, stdStrings, false, out unused) : "",
+                Rows = homeRows,
+            };
+
             IDictionary<string, object> hostingOptions = null;
+            HostingSpec hostingSpec = null;
             string hostingRel = GetString(launcher, "hostingOptionsFile", null);
             if (!string.IsNullOrEmpty(hostingRel))
+            {
                 hostingOptions = LoadJsonObject(ResolveSafePath(root, hostingRel, "hostingOptionsFile"));
+                var hGroups = new List<HostingGroupSpec>();
+                var rawHG = GetList(hostingOptions, "groups");
+                if (rawHG != null)
+                {
+                    foreach (var gObj in rawHG)
+                    {
+                        var g = gObj as IDictionary<string, object>;
+                        if (g == null) continue;
+                        string tk = GetString(g, "titleKey", "");
+                        hGroups.Add(new HostingGroupSpec
+                        {
+                            Id = GetString(g, "id", ""),
+                            TitleKey = tk,
+                            Title = StringEntry(tk, strings, stdStrings, false, out unused),
+                        });
+                    }
+                }
+                var hModes = new List<HostingModeSpec>();
+                var rawHM = GetList(hostingOptions, "modes");
+                if (rawHM != null)
+                {
+                    foreach (var mObj in rawHM)
+                    {
+                        var m = mObj as IDictionary<string, object>;
+                        if (m == null) continue;
+                        string hk = GetString(m, "helpKey", null);
+                        object pw;
+                        bool picksWorld = m.TryGetValue("picksWorld", out pw) && pw is bool && (bool)pw;
+                        hModes.Add(new HostingModeSpec
+                        {
+                            Id = GetString(m, "id", ""),
+                            Name = StringEntry(GetString(m, "nameKey", ""), strings, stdStrings, false, out unused),
+                            Help = !string.IsNullOrEmpty(hk) ? StringEntry(hk, strings, stdStrings, false, out unused) : "",
+                            PicksWorld = picksWorld,
+                        });
+                    }
+                }
+                var hWorlds = new List<HostingWorldSpec>();
+                var rawHW = GetList(hostingOptions, "worlds");
+                if (rawHW != null)
+                {
+                    foreach (var wObj in rawHW)
+                    {
+                        var w = wObj as IDictionary<string, object>;
+                        if (w == null) continue;
+                        hWorlds.Add(new HostingWorldSpec
+                        {
+                            Id = GetString(w, "id", ""),
+                            Name = StringEntry(GetString(w, "nameKey", ""), strings, stdStrings, false, out unused),
+                            GroupKey = GetString(w, "groupKey", ""),
+                        });
+                    }
+                }
+                var hRules = new List<HostingRuleSpec>();
+                var rawHR = GetList(hostingOptions, "rules");
+                if (rawHR != null)
+                {
+                    foreach (var rObj in rawHR)
+                    {
+                        var r = rObj as IDictionary<string, object>;
+                        if (r == null || !MatchesContext(r, platform, environment)) continue;
+                        string hk = GetString(r, "helpKey", null);
+                        var rChoices = new List<ChoiceOption>();
+                        var rcList = GetList(r, "choices");
+                        if (rcList != null)
+                        {
+                            foreach (var optObj in rcList)
+                            {
+                                var opt = optObj as IDictionary<string, object>;
+                                if (opt == null || !MatchesContext(opt, platform, environment)) continue;
+                                object ov;
+                                opt.TryGetValue("value", out ov);
+                                rChoices.Add(new ChoiceOption
+                                {
+                                    Value = MiniJson.DeepClone(ov),
+                                    Label = StringEntry(GetString(opt, "labelKey", ""), strings, stdStrings, false, out unused),
+                                });
+                            }
+                        }
+                        var rModes = new List<string>();
+                        var rmList = GetList(r, "modes");
+                        if (rmList != null)
+                            foreach (var mid in rmList)
+                                if (mid is string) rModes.Add((string)mid);
+                        object wholeObj, defObj;
+                        bool whole = r.TryGetValue("whole", out wholeObj) && wholeObj is bool && (bool)wholeObj;
+                        r.TryGetValue("default", out defObj);
+                        hRules.Add(new HostingRuleSpec
+                        {
+                            Key = GetString(r, "key", ""),
+                            Label = StringEntry(GetString(r, "labelKey", ""), strings, stdStrings, false, out unused),
+                            Help = !string.IsNullOrEmpty(hk) ? StringEntry(hk, strings, stdStrings, false, out unused) : "",
+                            GroupKey = GetString(r, "groupKey", ""),
+                            Type = GetString(r, "type", ""),
+                            DefaultValue = MiniJson.DeepClone(defObj),
+                            MinValue = GetDouble(r, "min"),
+                            MaxValue = GetDouble(r, "max"),
+                            Step = GetDouble(r, "step"),
+                            Whole = whole,
+                            Choices = rChoices,
+                            Modes = rModes,
+                        });
+                    }
+                }
+                hostingSpec = new HostingSpec
+                {
+                    Groups = hGroups,
+                    Modes = hModes,
+                    Worlds = hWorlds,
+                    Rules = hRules,
+                };
+            }
 
             var tabs = new List<TabSpec>();
             var controlsById = new Dictionary<string, ControlSpec>(StringComparer.Ordinal);
@@ -263,7 +533,6 @@ namespace Psylaunch
             {
                 var rawTab = tabObj as IDictionary<string, object>;
                 if (rawTab == null || !MatchesContext(rawTab, platform, environment)) continue;
-                List<string> unused;
                 string tabTitle = StringEntry(GetString(rawTab, "titleKey"), strings, stdStrings, false, out unused);
                 object restoreRaw;
                 bool restoreDefaults = !rawTab.TryGetValue("restoreDefaults", out restoreRaw) || !(restoreRaw is bool) || (bool)restoreRaw;
@@ -312,6 +581,12 @@ namespace Psylaunch
                             string subtitle = string.IsNullOrEmpty(subKey) ? "" : StringEntry(subKey, strings, stdStrings, allowStd, out subKws);
                             string unitKey = GetString(merged, "unitKey", null);
                             string unit = string.IsNullOrEmpty(unitKey) ? "" : StringEntry(unitKey, strings, stdStrings, allowStd, out unused);
+                            string phKey = GetString(merged, "placeholderKey", null);
+                            string placeholder = string.IsNullOrEmpty(phKey) ? "" : StringEntry(phKey, strings, stdStrings, allowStd, out unused);
+                            string btnKey = GetString(merged, "buttonLabelKey", null);
+                            string buttonLabel = string.IsNullOrEmpty(btnKey) ? "" : StringEntry(btnKey, strings, stdStrings, allowStd, out unused);
+                            string ctrlType = GetString(merged, "type");
+                            string pickerMode = GetString(merged, "pickerMode", ctrlType == "path_picker" ? "directory" : "");
 
                             var allKws = new List<string>();
                             allKws.AddRange(titleKws);
@@ -324,7 +599,18 @@ namespace Psylaunch
                             }
 
                             var choices = new List<ChoiceOption>();
+                            string dynSrc = GetString(merged, "dynamicSource", null);
                             var rawChoices = GetList(merged, "choices");
+                            bool allowChoiceStd = allowStd;
+                            if ((rawChoices == null || rawChoices.Count == 0) && !string.IsNullOrEmpty(dynSrc))
+                            {
+                                var dynList = GetList(stdDynamicChoices, dynSrc);
+                                if (dynList != null)
+                                {
+                                    rawChoices = dynList;
+                                    allowChoiceStd = true;
+                                }
+                            }
                             if (rawChoices != null)
                             {
                                 foreach (var optObj in rawChoices)
@@ -332,7 +618,7 @@ namespace Psylaunch
                                     var opt = optObj as IDictionary<string, object>;
                                     if (opt == null || !MatchesContext(opt, platform, environment)) continue;
                                     List<string> optKws;
-                                    string label = StringEntry(GetString(opt, "labelKey"), strings, stdStrings, allowStd, out optKws);
+                                    string label = StringEntry(GetString(opt, "labelKey"), strings, stdStrings, allowChoiceStd, out optKws);
                                     object optVal;
                                     opt.TryGetValue("value", out optVal);
                                     choices.Add(new ChoiceOption { Value = optVal, Label = label });
@@ -345,7 +631,7 @@ namespace Psylaunch
                             var spec = new ControlSpec
                             {
                                 Id = GetString(merged, "id"),
-                                Type = GetString(merged, "type"),
+                                Type = ctrlType,
                                 Title = title,
                                 Subtitle = subtitle,
                                 Keywords = allKws,
@@ -355,13 +641,16 @@ namespace Psylaunch
                                 MaxValue = GetDouble(merged, "max"),
                                 Step = GetDouble(merged, "step"),
                                 Choices = choices,
-                                DynamicSource = GetString(merged, "dynamicSource", null),
+                                DynamicSource = dynSrc,
                                 Bind = GetDict(merged, "bind"),
                                 VisibleWhen = GetDict(merged, "visibleWhen"),
                                 EnabledWhen = GetDict(merged, "enabledWhen"),
                                 BuiltinAction = GetString(merged, "builtinAction", null),
                                 ActionId = GetString(merged, "actionId", null),
                                 Unit = unit,
+                                Placeholder = placeholder,
+                                ButtonLabel = buttonLabel,
+                                PickerMode = pickerMode,
                             };
                             controls.Add(spec);
                             controlsById[spec.Id] = spec;
@@ -402,6 +691,15 @@ namespace Psylaunch
                 HostingOptions = hostingOptions,
                 Tabs = tabs,
                 ControlsById = controlsById,
+                UiStrings = uiStrings,
+                ProductName = productName,
+                ProductEyebrow = productEyebrow,
+                ProductSubtitle = productSubtitle,
+                ProductVersion = productVersion,
+                ProductIconPath = productIconPath,
+                Editions = editions,
+                Home = homeSpec,
+                Hosting = hostingSpec,
             };
         }
 

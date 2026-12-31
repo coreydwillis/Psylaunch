@@ -41,6 +41,9 @@ Consuming games pin an immutable Psylaunch release tag in `psylaunch.lock.json` 
 ## Documentation & Roadmap
 
 - [Architecture & Specification](docs/architecture.md)
+- [Manifest Schemas & Compatibility](docs/schemas.md)
+- [Standard Control Library (`std.*`)](docs/std-controls.md)
+- [Game Adapter Protocol & Config Drivers](docs/game-adapter.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
@@ -49,7 +52,7 @@ Consuming games pin an immutable Psylaunch release tag in `psylaunch.lock.json` 
 
 ## Status
 
-Early bootstrap: architecture and roadmap are finalized, and Phase 1 (schemas, `std.*` catalog, Game Adapter spec, `demo-game` fixture and Gate 1 linter) is next.
+Phase 1 complete: Draft 2020-12 JSON Schemas, the `std.*` Standard Control Library, the JSON-over-stdio Game Adapter protocol, the synthetic `demo-game/` fixture, and the Gate 1 offline manifest linter (`tools/lint_manifest.py`). Phase 2 (Config Drivers, Settings Search, 3-OS native shells and Gates 2-4 CI) is next.
 
 ## License
 

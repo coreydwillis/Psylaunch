@@ -1,0 +1,146 @@
+"""Unit tests for Gate 1 offline manifest linter (tools/lint_manifest.py)."""
+from __future__ import annotations
+
+import copy
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import lint_manifest  # noqa: E402
+
+DEMO_DIR = ROOT / "demo-game"
+
+
+def _copy_demo(tmp: Path) -> Path:
+    dest = tmp / "game"
+    dest.mkdir()
+    for name in ("launcher.json", "strings.json", "hosting-options.json", "psylaunch.lock.json"):
+        (dest / name).write_text((DEMO_DIR / name).read_text(encoding="utf-8"), encoding="utf-8")
+    return dest
+
+
+class LintManifestTests(unittest.TestCase):
+    def test_demo_game_passes(self) -> None:
+        errors, diffs, name = lint_manifest.lint_game_dir(DEMO_DIR)
+        self.assertEqual(errors, [])
+        self.assertEqual(name, "Skyline Sample")
+        self.assertGreaterEqual(len(diffs), 4)
+
+    def test_platform_docs_generation_matches_committed_file(self) -> None:
+        errors, diffs, name = lint_manifest.lint_game_dir(DEMO_DIR)
+        self.assertEqual(errors, [])
+        rendered = lint_manifest.render_platform_docs(name, diffs)
+        committed = (DEMO_DIR / "PLATFORMS.md").read_text(encoding="utf-8")
+        self.assertEqual(rendered, committed)
+        self.assertNotIn("\u2014", rendered)
+
+    def test_missing_string_key_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            s = json.loads((game / "strings.json").read_text(encoding="utf-8"))
+            del s["strings"]["control.profile_name.title"]
+            (game / "strings.json").write_text(json.dumps(s), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("control.profile_name.title" in e for e in errors), errors)
+
+    def test_inline_raw_string_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["tabs"][0]["title"] = "Inline Hardcoded Title"
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("inline copy field 'title'" in e for e in errors), errors)
+
+    def test_out_of_bounds_slider_default_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for ctrl in m["tabs"][0]["sections"][0]["controls"]:
+                if ctrl["id"] == "frame_rate_cap":
+                    ctrl["default"] = 500
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("outside [30, 180]" in e for e in errors), errors)
+
+    def test_unknown_std_control_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["tabs"][0]["sections"][0]["controls"].append({"id": "bad", "use": "std.display.does_not_exist"})
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("unknown std.* control" in e for e in errors), errors)
+
+    def test_overriding_std_type_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for ctrl in m["tabs"][0]["sections"][0]["controls"]:
+                if ctrl["id"] == "vsync":
+                    ctrl["type"] = "slider"
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("cannot override type" in e for e in errors), errors)
+
+    def test_missing_platform_reason_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for ctrl in m["tabs"][0]["sections"][0]["controls"]:
+                if ctrl["id"] == "gamescope_mode":
+                    del ctrl["platformReason"]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("platformReason" in e for e in errors), errors)
+
+    def test_broken_enabled_when_ref_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["tabs"][1]["sections"][0]["controls"][1]["enabledWhen"] = {"setting": "ghost_setting", "equals": True}
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("unknown setting 'ghost_setting'" in e for e in errors), errors)
+
+    def test_secret_bound_to_ini_or_persistent_json_fails(self) -> None:
+        for bad_bind in (
+            {"driver": "ini", "file": "game.ini", "section": "Auth", "key": "Token"},
+            {"driver": "launcher_json", "key": "session.token"},
+        ):
+            with self.subTest(bind=bad_bind), tempfile.TemporaryDirectory() as td:
+                game = _copy_demo(Path(td))
+                m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+                for ctrl in m["tabs"][1]["sections"][0]["controls"]:
+                    if ctrl["id"] == "access_token":
+                        ctrl["bind"] = copy.deepcopy(bad_bind)
+                (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+                errors, _, _ = lint_manifest.lint_game_dir(game)
+                self.assertTrue(any("secret control cannot bind" in e for e in errors), errors)
+
+    def test_broken_migration_chain_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["settingsSchema"]["version"] = 3
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("ends at v2, expected v3" in e for e in errors), errors)
+
+    def test_bad_lockfile_sha256_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            lock = json.loads((game / "psylaunch.lock.json").read_text(encoding="utf-8"))
+            lock["sha256"] = "not-a-sha256"
+            (game / "psylaunch.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("sha256" in e for e in errors), errors)
+
+
+if __name__ == "__main__":
+    unittest.main()

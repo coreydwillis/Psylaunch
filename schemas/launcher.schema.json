@@ -1,0 +1,1185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/coreydwillis/Psylaunch/schemas/launcher.schema.json",
+  "title": "Psylaunch Game Manifest",
+  "description": "Declarative manifest defining a consuming game's branding, capabilities, navigation tabs, controls, bindings, and platform rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "product",
+    "capabilities",
+    "home",
+    "tabs"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "stringsFile": {
+      "type": "string",
+      "minLength": 1,
+      "default": "strings.json"
+    },
+    "hostingOptionsFile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "product": {
+      "$ref": "#/$defs/product"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilities"
+    },
+    "settingsSchema": {
+      "$ref": "#/$defs/settingsSchema"
+    },
+    "adapter": {
+      "$ref": "#/$defs/adapter"
+    },
+    "home": {
+      "$ref": "#/$defs/home"
+    },
+    "tabs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/tab"
+      }
+    }
+  },
+  "$defs": {
+    "stringKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.]*$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$"
+    },
+    "platformList": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "windows",
+          "macos",
+          "linux"
+        ]
+      }
+    },
+    "environmentList": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "native",
+          "flatpak",
+          "steam_deck"
+        ]
+      }
+    },
+    "scalar": {
+      "type": [
+        "boolean",
+        "number",
+        "string"
+      ]
+    },
+    "predicate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "setting"
+          ],
+          "properties": {
+            "setting": {
+              "$ref": "#/$defs/identifier"
+            },
+            "equals": {
+              "$ref": "#/$defs/scalar"
+            },
+            "notEquals": {
+              "$ref": "#/$defs/scalar"
+            },
+            "in": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/scalar"
+              }
+            }
+          },
+          "anyOf": [
+            {
+              "required": [
+                "equals"
+              ]
+            },
+            {
+              "required": [
+                "notEquals"
+              ]
+            },
+            {
+              "required": [
+                "in"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "capability",
+            "equals"
+          ],
+          "properties": {
+            "capability": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_]*$"
+            },
+            "equals": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "all"
+          ],
+          "properties": {
+            "all": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/predicate"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "any"
+          ],
+          "properties": {
+            "any": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/predicate"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "product": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "nameKey",
+        "appId",
+        "version",
+        "repository",
+        "license"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "nameKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "eyebrowKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "subtitleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "appId": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*){2,}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(?:-(?:alpha|beta|rc)\\.\\d+)?$"
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uriScheme": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9+.-]*$"
+        },
+        "discordAppId": {
+          "type": "string",
+          "pattern": "^\\d+$"
+        },
+        "links": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^https://"
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "multiplayer",
+        "mods",
+        "updater",
+        "installer",
+        "recomp",
+        "problemReport"
+      ],
+      "properties": {
+        "multiplayer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "uiMode": {
+              "enum": [
+                "in_game_lobby",
+                "launcher_room_browser"
+              ]
+            },
+            "psynetGameId": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,16}$"
+            },
+            "defaultServer": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9.-]{1,253}:[0-9]{1,5}$"
+            },
+            "serverListUrl": {
+              "type": "string",
+              "pattern": "^https://"
+            },
+            "serverEnvVar": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            }
+          },
+          "if": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "uiMode",
+              "psynetGameId"
+            ]
+          }
+        },
+        "mods": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "supportsLoadOrder": {
+              "type": "boolean"
+            }
+          }
+        },
+        "updater": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "assetPrefix": {
+              "type": "string",
+              "minLength": 1
+            },
+            "supportsPrerelease": {
+              "type": "boolean"
+            }
+          }
+        },
+        "installer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "gogInstallerPrefix": {
+              "type": "string",
+              "minLength": 1
+            },
+            "gogBinParts": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "steamAppId": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            },
+            "fileMarkers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "editions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "labelKey",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/identifier"
+                  },
+                  "labelKey": {
+                    "$ref": "#/$defs/stringKey"
+                  },
+                  "status": {
+                    "enum": [
+                      "supported",
+                      "compatible",
+                      "unsupported"
+                    ]
+                  },
+                  "sha256": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "recomp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "supportsCancel": {
+              "type": "boolean"
+            },
+            "supportsHide": {
+              "type": "boolean"
+            }
+          }
+        },
+        "problemReport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "redactPatterns": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "migrationOp": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "op": {
+              "const": "renameKey"
+            },
+            "from": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "key",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "setDefault"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/scalar"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "key"
+          ],
+          "properties": {
+            "op": {
+              "const": "deleteKey"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "key",
+            "mapping"
+          ],
+          "properties": {
+            "op": {
+              "const": "mapValues"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mapping": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    },
+    "settingsSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "storeFile"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "storeFile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "migrations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fromVersion",
+              "toVersion",
+              "operations"
+            ],
+            "properties": {
+              "fromVersion": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "toVersion": {
+                "type": "integer",
+                "minimum": 2
+              },
+              "operations": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/migrationOp"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "protocolVersion"
+      ],
+      "properties": {
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "protocolVersion": {
+          "const": 1
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 3600000,
+          "default": 15000
+        }
+      }
+    },
+    "homeRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "titleKey",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "titleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "subtitleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "badgeKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "open_tab",
+                "launch_mode",
+                "adapter_action",
+                "open_link"
+              ]
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "dynamicBadge": {
+          "enum": [
+            "psynet_online_players"
+          ]
+        },
+        "platforms": {
+          "$ref": "#/$defs/platformList"
+        },
+        "environments": {
+          "$ref": "#/$defs/environmentList"
+        },
+        "platformReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/predicate"
+        },
+        "enabledWhen": {
+          "$ref": "#/$defs/predicate"
+        }
+      },
+      "if": {
+        "required": [
+          "platforms"
+        ],
+        "properties": {
+          "platforms": {
+            "maxItems": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "platformReason"
+        ]
+      }
+    },
+    "home": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "launchButton",
+        "rows"
+      ],
+      "properties": {
+        "launchButton": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "titleKey"
+          ],
+          "properties": {
+            "titleKey": {
+              "$ref": "#/$defs/stringKey"
+            },
+            "subtitleKey": {
+              "$ref": "#/$defs/stringKey"
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/homeRow"
+          }
+        }
+      }
+    },
+    "binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "key"
+          ],
+          "properties": {
+            "driver": {
+              "const": "launcher_json"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]*$"
+            },
+            "ephemeral": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "file",
+            "section",
+            "key"
+          ],
+          "properties": {
+            "driver": {
+              "const": "ini"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "section": {
+              "type": "string",
+              "minLength": 1
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "format": {
+              "enum": [
+                "bool_01",
+                "bool_true_false",
+                "int",
+                "float",
+                "scaled_int",
+                "string"
+              ]
+            },
+            "scale": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "reloadOnExternalEdit": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver"
+          ],
+          "properties": {
+            "driver": {
+              "const": "launch_plan"
+            },
+            "arg": {
+              "type": "string",
+              "minLength": 1
+            },
+            "argTemplate": {
+              "type": "string",
+              "minLength": 1
+            },
+            "envVar": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            }
+          },
+          "anyOf": [
+            {
+              "required": [
+                "arg"
+              ]
+            },
+            {
+              "required": [
+                "argTemplate"
+              ]
+            },
+            {
+              "required": [
+                "envVar"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "settingKey"
+          ],
+          "properties": {
+            "driver": {
+              "const": "adapter"
+            },
+            "settingKey": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]*$"
+            },
+            "storage": {
+              "enum": [
+                "memory",
+                "keychain",
+                "adapter_managed"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "choiceOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "labelKey"
+      ],
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/scalar"
+        },
+        "labelKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "platforms": {
+          "$ref": "#/$defs/platformList"
+        },
+        "environments": {
+          "$ref": "#/$defs/environmentList"
+        },
+        "platformReason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "required": [
+          "platforms"
+        ],
+        "properties": {
+          "platforms": {
+            "maxItems": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "platformReason"
+        ]
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "use": {
+          "type": "string",
+          "pattern": "^std\\.[a-z_]+\\.[a-z0-9_]+$"
+        },
+        "type": {
+          "enum": [
+            "toggle",
+            "choice",
+            "segmented",
+            "slider",
+            "text",
+            "secret",
+            "color",
+            "path_picker",
+            "action_row",
+            "rebind_table",
+            "ordered_list"
+          ]
+        },
+        "titleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "subtitleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "unitKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "placeholderKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "buttonLabelKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "default": {},
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "choices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/choiceOption"
+          }
+        },
+        "dynamicSource": {
+          "enum": [
+            "display_modes",
+            "controller_prompts"
+          ]
+        },
+        "pickerMode": {
+          "enum": [
+            "file",
+            "directory"
+          ]
+        },
+        "actionId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$"
+        },
+        "builtinAction": {
+          "enum": [
+            "open_saves_folder",
+            "open_game_folder",
+            "choose_game_folder",
+            "generate_problem_report",
+            "check_for_updates"
+          ]
+        },
+        "bind": {
+          "$ref": "#/$defs/binding"
+        },
+        "platforms": {
+          "$ref": "#/$defs/platformList"
+        },
+        "environments": {
+          "$ref": "#/$defs/environmentList"
+        },
+        "platformReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/predicate"
+        },
+        "enabledWhen": {
+          "$ref": "#/$defs/predicate"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "use"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "type",
+              "titleKey"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "platforms"
+            ],
+            "properties": {
+              "platforms": {
+                "maxItems": 2
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "platformReason"
+            ]
+          }
+        }
+      ]
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "titleKey",
+        "controls"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "titleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "subtitleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "platforms": {
+          "$ref": "#/$defs/platformList"
+        },
+        "environments": {
+          "$ref": "#/$defs/environmentList"
+        },
+        "platformReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/predicate"
+        },
+        "controls": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/control"
+          }
+        }
+      },
+      "if": {
+        "required": [
+          "platforms"
+        ],
+        "properties": {
+          "platforms": {
+            "maxItems": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "platformReason"
+        ]
+      }
+    },
+    "tab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "titleKey",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "titleKey": {
+          "$ref": "#/$defs/stringKey"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "settings",
+            "hosting",
+            "room_browser"
+          ]
+        },
+        "restoreDefaults": {
+          "type": "boolean",
+          "default": true
+        },
+        "platforms": {
+          "$ref": "#/$defs/platformList"
+        },
+        "environments": {
+          "$ref": "#/$defs/environmentList"
+        },
+        "platformReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/predicate"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/section"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "settings"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sections"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "platforms"
+            ],
+            "properties": {
+              "platforms": {
+                "maxItems": 2
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "platformReason"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,35 @@
+name: Gate 1 - Schema and manifest lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate1-manifest-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check Python syntax and stdlib-only Gate 1 tests
+        run: |
+          python3 -m compileall -q tools demo-game tests
+          python3 tools/lint_manifest.py demo-game --check-platform-docs demo-game/PLATFORMS.md
+          python3 -m unittest discover -s tests -v
+      - name: Run full Draft 2020-12 validation with jsonschema
+        run: |
+          python3 -m pip install --disable-pip-version-check jsonschema
+          python3 -m unittest discover -s tests -v
+      - name: Check docs and manifests have no em dashes
+        run: |
+          ! grep -rn $'\u2014' README.md AGENTS.md CLAUDE.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md docs schemas core demo-game tools tests

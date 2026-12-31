@@ -1,0 +1,297 @@
+{
+  "schemaVersion": 1,
+  "stringsFile": "strings.json",
+  "hostingOptionsFile": "hosting-options.json",
+  "product": {
+    "id": "skyline_sample",
+    "nameKey": "product.name",
+    "eyebrowKey": "product.eyebrow",
+    "subtitleKey": "product.subtitle",
+    "appId": "io.github.coreydwillis.SkylineSample",
+    "version": "0.1.0",
+    "repository": "coreydwillis/Psylaunch",
+    "license": "MIT",
+    "icon": "assets/icon.svg",
+    "uriScheme": "skylinesample",
+    "links": {
+      "guide": "https://github.com/coreydwillis/Psylaunch/blob/main/docs/architecture.md",
+      "issues": "https://github.com/coreydwillis/Psylaunch/issues"
+    }
+  },
+  "capabilities": {
+    "multiplayer": {
+      "enabled": true,
+      "uiMode": "in_game_lobby",
+      "psynetGameId": "skyline_demo",
+      "defaultServer": "127.0.0.1:27779",
+      "serverEnvVar": "SKYLINE_PSYNET_SERVER"
+    },
+    "mods": {
+      "enabled": true,
+      "supportsLoadOrder": true
+    },
+    "updater": {
+      "enabled": true,
+      "assetPrefix": "skyline_sample_",
+      "supportsPrerelease": true
+    },
+    "installer": {
+      "enabled": true,
+      "gogInstallerPrefix": "setup_skyline_sample",
+      "gogBinParts": 1,
+      "fileMarkers": ["skyline_data.pak"],
+      "editions": [
+        {
+          "id": "reference_demo",
+          "labelKey": "edition.reference_demo",
+          "status": "supported"
+        }
+      ]
+    },
+    "recomp": {
+      "enabled": true,
+      "supportsCancel": true,
+      "supportsHide": true
+    },
+    "problemReport": {
+      "enabled": true,
+      "redactPatterns": ["SKYLINE_TOKEN=[^\\s]+"]
+    }
+  },
+  "settingsSchema": {
+    "version": 2,
+    "storeFile": "settings.json",
+    "migrations": [
+      {
+        "fromVersion": 1,
+        "toVersion": 2,
+        "operations": [
+          { "op": "renameKey", "from": "display.fpsCap", "to": "display.frameRateCap" },
+          { "op": "setDefault", "key": "display.showFps", "value": false }
+        ]
+      }
+    ]
+  },
+  "adapter": {
+    "command": ["python3", "adapter.py"],
+    "protocolVersion": 1,
+    "timeoutMs": 10000
+  },
+  "home": {
+    "launchButton": {
+      "titleKey": "home.launch.title",
+      "subtitleKey": "home.launch.subtitle"
+    },
+    "rows": [
+      {
+        "id": "join_game",
+        "titleKey": "home.join.title",
+        "subtitleKey": "home.join.subtitle",
+        "badgeKey": "home.join.badge",
+        "icon": "globe",
+        "dynamicBadge": "psynet_online_players",
+        "action": { "kind": "launch_mode", "target": "multiplayer_join" },
+        "visibleWhen": { "capability": "multiplayer", "equals": true }
+      },
+      {
+        "id": "host_game",
+        "titleKey": "home.host.title",
+        "subtitleKey": "home.host.subtitle",
+        "icon": "people",
+        "action": { "kind": "open_tab", "target": "hosting" },
+        "visibleWhen": { "capability": "multiplayer", "equals": true }
+      },
+      {
+        "id": "open_settings",
+        "titleKey": "home.settings.title",
+        "subtitleKey": "home.settings.subtitle",
+        "icon": "settings",
+        "action": { "kind": "open_tab", "target": "display" }
+      }
+    ]
+  },
+  "tabs": [
+    {
+      "id": "display",
+      "titleKey": "tab.display",
+      "icon": "display",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "screen",
+          "titleKey": "section.screen",
+          "controls": [
+            {
+              "id": "resolution",
+              "use": "std.display.resolution",
+              "bind": { "driver": "launcher_json", "key": "display.resolution" }
+            },
+            {
+              "id": "window_mode",
+              "use": "std.display.window_mode",
+              "bind": { "driver": "ini", "file": "game.ini", "section": "Display", "key": "WindowMode", "format": "string" }
+            },
+            {
+              "id": "vsync",
+              "use": "std.display.vsync",
+              "bind": { "driver": "ini", "file": "game.ini", "section": "Display", "key": "VSync", "format": "bool_01" }
+            },
+            {
+              "id": "frame_rate_cap",
+              "use": "std.display.frame_rate_cap",
+              "min": 30,
+              "max": 180,
+              "default": 60,
+              "bind": { "driver": "launcher_json", "key": "display.frameRateCap" }
+            },
+            {
+              "id": "show_fps",
+              "use": "std.display.show_fps",
+              "bind": { "driver": "launch_plan", "envVar": "SKYLINE_SHOW_FPS" }
+            },
+            {
+              "id": "gamescope_mode",
+              "type": "toggle",
+              "titleKey": "control.gamescope.title",
+              "subtitleKey": "control.gamescope.subtitle",
+              "default": false,
+              "platforms": ["linux"],
+              "environments": ["native", "flatpak", "steam_deck"],
+              "platformReason": "Uses the Linux Gamescope micro-compositor.",
+              "bind": { "driver": "launcher_json", "key": "display.gamescope" }
+            }
+          ]
+        },
+        {
+          "id": "graphics",
+          "titleKey": "section.graphics",
+          "controls": [
+            {
+              "id": "anti_aliasing",
+              "use": "std.graphics.anti_aliasing",
+              "choices": [
+                { "value": 0, "labelKey": "opt.aa.off" },
+                {
+                  "value": 4,
+                  "labelKey": "opt.aa.msaa_4x",
+                  "platforms": ["windows", "linux"],
+                  "platformReason": "Uses MSAA on Direct3D and Vulkan backends."
+                },
+                {
+                  "value": 8,
+                  "labelKey": "opt.aa.metalfx",
+                  "platforms": ["macos"],
+                  "platformReason": "Uses Apple Silicon MetalFX upscaling."
+                }
+              ],
+              "default": 0,
+              "bind": { "driver": "launcher_json", "key": "graphics.aa" }
+            },
+            {
+              "id": "fov",
+              "use": "std.display.fov",
+              "default": 95,
+              "bind": { "driver": "ini", "file": "game.ini", "section": "Camera", "key": "FovPercent", "format": "int" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "controls",
+      "titleKey": "tab.controls",
+      "icon": "controller",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "accessibility",
+          "titleKey": "section.accessibility",
+          "controls": [
+            {
+              "id": "subtitles",
+              "use": "std.accessibility.subtitles",
+              "bind": { "driver": "launcher_json", "key": "accessibility.subtitles" }
+            },
+            {
+              "id": "subtitle_color",
+              "use": "std.accessibility.subtitle_color",
+              "enabledWhen": { "setting": "subtitles", "equals": true },
+              "bind": { "driver": "launcher_json", "key": "accessibility.subtitleColor" }
+            },
+            {
+              "id": "profile_name",
+              "type": "text",
+              "titleKey": "control.profile_name.title",
+              "placeholderKey": "control.profile_name.placeholder",
+              "default": "Pilot",
+              "bind": { "driver": "launcher_json", "key": "profile.name" }
+            },
+            {
+              "id": "access_token",
+              "type": "secret",
+              "titleKey": "control.access_token.title",
+              "placeholderKey": "control.access_token.placeholder",
+              "bind": { "driver": "adapter", "settingKey": "session.accessToken", "storage": "memory" }
+            }
+          ]
+        },
+        {
+          "id": "input",
+          "titleKey": "section.input",
+          "controls": [
+            {
+              "id": "rebind_table",
+              "use": "std.controls.rebind_table",
+              "bind": { "driver": "adapter", "settingKey": "controls.bindings", "storage": "adapter_managed" }
+            },
+            {
+              "id": "mod_order",
+              "type": "ordered_list",
+              "titleKey": "control.mod_order.title",
+              "subtitleKey": "control.mod_order.subtitle",
+              "bind": { "driver": "launcher_json", "key": "mods.order" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hosting",
+      "titleKey": "tab.hosting",
+      "icon": "people",
+      "kind": "hosting",
+      "restoreDefaults": true,
+      "visibleWhen": { "capability": "multiplayer", "equals": true }
+    },
+    {
+      "id": "launcher",
+      "titleKey": "tab.launcher",
+      "icon": "settings",
+      "kind": "settings",
+      "restoreDefaults": false,
+      "sections": [
+        {
+          "id": "preferences",
+          "titleKey": "section.preferences",
+          "controls": [
+            { "id": "appearance", "use": "std.launcher.appearance" },
+            { "id": "update_channel", "use": "std.launcher.update_channel" },
+            { "id": "game_folder", "use": "std.game.install_location" },
+            { "id": "saves_folder", "use": "std.game.saves_folder" },
+            { "id": "problem_report", "use": "std.launcher.problem_report" },
+            {
+              "id": "verify_files",
+              "type": "action_row",
+              "titleKey": "control.verify_files.title",
+              "subtitleKey": "control.verify_files.subtitle",
+              "buttonLabelKey": "control.verify_files.button",
+              "actionId": "verify_files"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

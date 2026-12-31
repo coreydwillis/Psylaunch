@@ -1,0 +1,421 @@
+{
+  "schemaVersion": 1,
+  "overridableFields": [
+    "titleKey",
+    "subtitleKey",
+    "unitKey",
+    "placeholderKey",
+    "buttonLabelKey",
+    "keywords",
+    "default",
+    "min",
+    "max",
+    "step",
+    "choices",
+    "platforms",
+    "environments",
+    "platformReason",
+    "visibleWhen",
+    "enabledWhen"
+  ],
+  "defaultStrings": {
+    "std.display.resolution.title": {
+      "text": "Resolution",
+      "keywords": ["screen", "size", "width", "height", "1080p", "1440p", "4k", "steam deck"]
+    },
+    "std.display.resolution.subtitle": "Display output resolution. Defaults to the native screen size on launch.",
+    "std.display.window_mode.title": {
+      "text": "Window Mode",
+      "keywords": ["fullscreen", "windowed", "borderless", "display mode"]
+    },
+    "std.display.window_mode.fullscreen": "Fullscreen",
+    "std.display.window_mode.windowed": "Windowed",
+    "std.display.window_mode.borderless": "Borderless Window",
+    "std.display.vsync.title": {
+      "text": "VSync",
+      "keywords": ["vertical sync", "screen tearing", "refresh rate"]
+    },
+    "std.display.vsync.subtitle": "Synchronize frames with the display refresh rate to reduce tearing.",
+    "std.display.frame_rate_cap.title": {
+      "text": "Frame Rate Limit",
+      "keywords": ["fps", "cap", "framerate", "hz"]
+    },
+    "std.display.frame_rate_cap.unit": "FPS",
+    "std.display.fov.title": {
+      "text": "Field of View",
+      "keywords": ["fov", "camera angle", "widescreen"]
+    },
+    "std.display.fov.unit": "%",
+    "std.display.gamma.title": {
+      "text": "Gamma / Brightness",
+      "keywords": ["brightness", "exposure", "dark", "gamma"]
+    },
+    "std.display.show_fps.title": {
+      "text": "Show Framerate",
+      "keywords": ["fps counter", "overlay", "performance"]
+    },
+    "std.graphics.anti_aliasing.title": {
+      "text": "Anti-Aliasing",
+      "keywords": ["msaa", "metalfx", "jaggies", "smoothing", "upscaling"]
+    },
+    "std.graphics.anti_aliasing.off": "Off",
+    "std.graphics.anti_aliasing.msaa_2x": "2x MSAA",
+    "std.graphics.anti_aliasing.msaa_4x": "4x MSAA",
+    "std.graphics.anisotropic_filtering.title": {
+      "text": "Anisotropic Filtering",
+      "keywords": ["texture filtering", "af", "sharpness"]
+    },
+    "std.graphics.anisotropic_filtering.off": "Off",
+    "std.graphics.anisotropic_filtering.x4": "4x",
+    "std.graphics.anisotropic_filtering.x8": "8x",
+    "std.graphics.anisotropic_filtering.x16": "16x",
+    "std.audio.master_volume.title": {
+      "text": "Master Volume",
+      "keywords": ["sound", "audio", "loudness"]
+    },
+    "std.audio.music_volume.title": {
+      "text": "Music Volume",
+      "keywords": ["soundtrack", "bgm", "audio"]
+    },
+    "std.audio.sfx_volume.title": {
+      "text": "Effects Volume",
+      "keywords": ["sfx", "sound effects", "audio"]
+    },
+    "std.audio.volume.unit": "%",
+    "std.audio.speaker_mode.title": {
+      "text": "Audio Output",
+      "keywords": ["stereo", "headphones", "surround", "spatial", "5.1"]
+    },
+    "std.audio.speaker_mode.stereo": "Stereo",
+    "std.audio.speaker_mode.headphones": "Headphones / Spatial",
+    "std.audio.speaker_mode.surround": "5.1 Surround",
+    "std.accessibility.subtitles.title": {
+      "text": "Subtitles",
+      "keywords": ["captions", "dialogue", "text"]
+    },
+    "std.accessibility.subtitle_size.title": {
+      "text": "Subtitle Size",
+      "keywords": ["captions", "font size", "text scale"]
+    },
+    "std.accessibility.subtitle_size.unit": "%",
+    "std.accessibility.subtitle_color.title": {
+      "text": "Subtitle Color",
+      "keywords": ["captions", "contrast", "text color"]
+    },
+    "std.accessibility.camera_shake.title": {
+      "text": "Screen Shake",
+      "keywords": ["motion", "sickness", "camera shake"]
+    },
+    "std.accessibility.camera_shake.unit": "%",
+    "std.accessibility.flashes.title": {
+      "text": "Flash Intensity",
+      "keywords": ["photosensitivity", "strobe", "flicker", "flashes"]
+    },
+    "std.accessibility.flashes.unit": "%",
+    "std.controls.mouse_sensitivity.title": {
+      "text": "Mouse Sensitivity",
+      "keywords": ["look speed", "aim", "mouse"]
+    },
+    "std.controls.mouse_sensitivity.unit": "%",
+    "std.controls.invert_y.title": {
+      "text": "Invert Vertical Look",
+      "keywords": ["invert y", "pitch", "camera", "flight"]
+    },
+    "std.controls.controller_enabled.title": {
+      "text": "Enable Controller",
+      "keywords": ["gamepad", "xbox", "playstation", "steam deck"]
+    },
+    "std.controls.prompt_icons.title": {
+      "text": "Button Prompt Icons",
+      "keywords": ["glyphs", "xbox", "playstation", "nintendo", "controller icons"]
+    },
+    "std.controls.prompt_icons.auto": "Automatic",
+    "std.controls.rebind_table.title": {
+      "text": "Key & Controller Bindings",
+      "keywords": ["remap", "keybinds", "hotkeys", "buttons"]
+    },
+    "std.launcher.appearance.title": {
+      "text": "Appearance",
+      "keywords": ["theme", "dark mode", "light mode"]
+    },
+    "std.launcher.appearance.system": "System",
+    "std.launcher.appearance.light": "Light",
+    "std.launcher.appearance.dark": "Dark",
+    "std.launcher.update_channel.title": {
+      "text": "Update Channel",
+      "keywords": ["updates", "beta", "prerelease", "stable"]
+    },
+    "std.launcher.update_channel.stable": "Stable",
+    "std.launcher.update_channel.prerelease": "Pre-release",
+    "std.launcher.problem_report.title": {
+      "text": "Make a Problem Report",
+      "keywords": ["bug report", "logs", "diagnostics", "redacted"]
+    },
+    "std.launcher.problem_report.subtitle": "Creates a redacted diagnostic summary with local paths and secrets removed.",
+    "std.launcher.problem_report.button": "Create Report",
+    "std.game.install_location.title": {
+      "text": "Game Folder",
+      "keywords": ["install path", "directory", "location"]
+    },
+    "std.game.saves_folder.title": {
+      "text": "Saved Games",
+      "keywords": ["save files", "backups", "folder"]
+    },
+    "std.game.saves_folder.button": "Open Folder"
+  },
+  "controls": {
+    "std.display.resolution": {
+      "type": "choice",
+      "titleKey": "std.display.resolution.title",
+      "subtitleKey": "std.display.resolution.subtitle",
+      "dynamicSource": "display_modes",
+      "default": "auto",
+      "requiresBind": true,
+      "hardwareNotes": "Populated from monitor display modes; detects Steam Deck 1280x800 and gamescope dimensions."
+    },
+    "std.display.window_mode": {
+      "type": "segmented",
+      "titleKey": "std.display.window_mode.title",
+      "default": "fullscreen",
+      "requiresBind": true,
+      "choices": [
+        { "value": "fullscreen", "labelKey": "std.display.window_mode.fullscreen" },
+        { "value": "windowed", "labelKey": "std.display.window_mode.windowed" },
+        {
+          "value": "borderless",
+          "labelKey": "std.display.window_mode.borderless",
+          "platforms": ["windows"],
+          "platformReason": "macOS and Linux native fullscreen modes already behave as borderless windows."
+        }
+      ]
+    },
+    "std.display.vsync": {
+      "type": "toggle",
+      "titleKey": "std.display.vsync.title",
+      "subtitleKey": "std.display.vsync.subtitle",
+      "default": true,
+      "requiresBind": true
+    },
+    "std.display.frame_rate_cap": {
+      "type": "slider",
+      "titleKey": "std.display.frame_rate_cap.title",
+      "unitKey": "std.display.frame_rate_cap.unit",
+      "min": 30,
+      "max": 240,
+      "step": 1,
+      "default": 60,
+      "requiresBind": true
+    },
+    "std.display.fov": {
+      "type": "slider",
+      "titleKey": "std.display.fov.title",
+      "unitKey": "std.display.fov.unit",
+      "min": 70,
+      "max": 140,
+      "step": 1,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.display.gamma": {
+      "type": "slider",
+      "titleKey": "std.display.gamma.title",
+      "min": 0.5,
+      "max": 2.0,
+      "step": 0.05,
+      "default": 1.0,
+      "requiresBind": true
+    },
+    "std.display.show_fps": {
+      "type": "toggle",
+      "titleKey": "std.display.show_fps.title",
+      "default": false,
+      "requiresBind": true
+    },
+    "std.graphics.anti_aliasing": {
+      "type": "choice",
+      "titleKey": "std.graphics.anti_aliasing.title",
+      "default": 0,
+      "requiresBind": true,
+      "choices": [
+        { "value": 0, "labelKey": "std.graphics.anti_aliasing.off" },
+        { "value": 2, "labelKey": "std.graphics.anti_aliasing.msaa_2x" },
+        { "value": 4, "labelKey": "std.graphics.anti_aliasing.msaa_4x" }
+      ]
+    },
+    "std.graphics.anisotropic_filtering": {
+      "type": "choice",
+      "titleKey": "std.graphics.anisotropic_filtering.title",
+      "default": 16,
+      "requiresBind": true,
+      "choices": [
+        { "value": 0, "labelKey": "std.graphics.anisotropic_filtering.off" },
+        { "value": 4, "labelKey": "std.graphics.anisotropic_filtering.x4" },
+        { "value": 8, "labelKey": "std.graphics.anisotropic_filtering.x8" },
+        { "value": 16, "labelKey": "std.graphics.anisotropic_filtering.x16" }
+      ]
+    },
+    "std.audio.master_volume": {
+      "type": "slider",
+      "titleKey": "std.audio.master_volume.title",
+      "unitKey": "std.audio.volume.unit",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.audio.music_volume": {
+      "type": "slider",
+      "titleKey": "std.audio.music_volume.title",
+      "unitKey": "std.audio.volume.unit",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.audio.sfx_volume": {
+      "type": "slider",
+      "titleKey": "std.audio.sfx_volume.title",
+      "unitKey": "std.audio.volume.unit",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.audio.speaker_mode": {
+      "type": "segmented",
+      "titleKey": "std.audio.speaker_mode.title",
+      "default": "stereo",
+      "requiresBind": true,
+      "choices": [
+        { "value": "stereo", "labelKey": "std.audio.speaker_mode.stereo" },
+        { "value": "headphones", "labelKey": "std.audio.speaker_mode.headphones" },
+        { "value": "surround", "labelKey": "std.audio.speaker_mode.surround" }
+      ]
+    },
+    "std.accessibility.subtitles": {
+      "type": "toggle",
+      "titleKey": "std.accessibility.subtitles.title",
+      "default": true,
+      "requiresBind": true
+    },
+    "std.accessibility.subtitle_size": {
+      "type": "slider",
+      "titleKey": "std.accessibility.subtitle_size.title",
+      "unitKey": "std.accessibility.subtitle_size.unit",
+      "min": 50,
+      "max": 200,
+      "step": 5,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.accessibility.subtitle_color": {
+      "type": "color",
+      "titleKey": "std.accessibility.subtitle_color.title",
+      "default": "#FFFFFF",
+      "requiresBind": true
+    },
+    "std.accessibility.camera_shake": {
+      "type": "slider",
+      "titleKey": "std.accessibility.camera_shake.title",
+      "unitKey": "std.accessibility.camera_shake.unit",
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.accessibility.flashes": {
+      "type": "slider",
+      "titleKey": "std.accessibility.flashes.title",
+      "unitKey": "std.accessibility.flashes.unit",
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.controls.mouse_sensitivity": {
+      "type": "slider",
+      "titleKey": "std.controls.mouse_sensitivity.title",
+      "unitKey": "std.controls.mouse_sensitivity.unit",
+      "min": 10,
+      "max": 500,
+      "step": 5,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.controls.invert_y": {
+      "type": "toggle",
+      "titleKey": "std.controls.invert_y.title",
+      "default": false,
+      "requiresBind": true
+    },
+    "std.controls.controller_enabled": {
+      "type": "toggle",
+      "titleKey": "std.controls.controller_enabled.title",
+      "default": true,
+      "requiresBind": true
+    },
+    "std.controls.prompt_icons": {
+      "type": "choice",
+      "titleKey": "std.controls.prompt_icons.title",
+      "dynamicSource": "controller_prompts",
+      "default": "auto",
+      "requiresBind": true,
+      "choices": [
+        { "value": "auto", "labelKey": "std.controls.prompt_icons.auto" }
+      ]
+    },
+    "std.controls.rebind_table": {
+      "type": "rebind_table",
+      "titleKey": "std.controls.rebind_table.title",
+      "requiresBind": true
+    },
+    "std.launcher.appearance": {
+      "type": "segmented",
+      "titleKey": "std.launcher.appearance.title",
+      "default": "system",
+      "requiresBind": false,
+      "choices": [
+        { "value": "system", "labelKey": "std.launcher.appearance.system" },
+        { "value": "light", "labelKey": "std.launcher.appearance.light" },
+        { "value": "dark", "labelKey": "std.launcher.appearance.dark" }
+      ]
+    },
+    "std.launcher.update_channel": {
+      "type": "segmented",
+      "titleKey": "std.launcher.update_channel.title",
+      "default": "stable",
+      "requiresBind": false,
+      "choices": [
+        { "value": "stable", "labelKey": "std.launcher.update_channel.stable" },
+        { "value": "prerelease", "labelKey": "std.launcher.update_channel.prerelease" }
+      ]
+    },
+    "std.launcher.problem_report": {
+      "type": "action_row",
+      "titleKey": "std.launcher.problem_report.title",
+      "subtitleKey": "std.launcher.problem_report.subtitle",
+      "buttonLabelKey": "std.launcher.problem_report.button",
+      "builtinAction": "generate_problem_report",
+      "requiresBind": false
+    },
+    "std.game.install_location": {
+      "type": "path_picker",
+      "titleKey": "std.game.install_location.title",
+      "pickerMode": "directory",
+      "builtinAction": "choose_game_folder",
+      "requiresBind": false
+    },
+    "std.game.saves_folder": {
+      "type": "action_row",
+      "titleKey": "std.game.saves_folder.title",
+      "buttonLabelKey": "std.game.saves_folder.button",
+      "builtinAction": "open_saves_folder",
+      "requiresBind": false
+    }
+  }
+}

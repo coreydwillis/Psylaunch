@@ -25,3 +25,14 @@ Run the Linux GTK 4 + `libadwaita` shell against this manifest:
 ```sh
 /usr/bin/python3 platforms/linux/psylaunch-linux --demo examples/starlight-odyssey --theme dark
 ```
+
+## Rendered 3-OS Screenshots
+
+Captured directly by Parity CI (Gates 1-4) from the exact manifest files in this folder:
+
+| View | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| **Home (Dark)** | ![Windows Home Dark](../../docs/screenshots/windows-home-dark.png) | ![macOS Home Dark](../../docs/screenshots/macos-home-dark.png) | ![Linux Home Dark](../../docs/screenshots/linux-home-dark.png) |
+| **Display (Light)** | ![Windows Display Light](../../docs/screenshots/windows-display-light.png) | ![macOS Display Light](../../docs/screenshots/macos-display-light.png) | ![Linux Display Light](../../docs/screenshots/linux-display-light.png) |
+| **Mods & Fixes (Dark)** | ![Windows Mods Dark](../../docs/screenshots/windows-mods-dark.png) | ![macOS Mods Dark](../../docs/screenshots/macos-mods-dark.png) | ![Linux Mods Dark](../../docs/screenshots/linux-mods-dark.png) |
+| **Hosting (Dark)** | ![Windows Hosting Dark](../../docs/screenshots/windows-hosting-dark.png) | ![macOS Hosting Dark](../../docs/screenshots/macos-hosting-dark.png) | ![Linux Hosting Dark](../../docs/screenshots/linux-hosting-dark.png) |

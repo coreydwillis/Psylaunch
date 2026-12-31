@@ -38,8 +38,20 @@ Consuming games pin an immutable Psylaunch release tag in `psylaunch.lock.json` 
 - Tagged Psylaunch releases can open reviewable draft PRs in consumer repositories to update `psylaunch.lock.json` with changelogs and 3-OS UI diffs.
 - Offline checksum-verified tarballs avoid runtime remote code loading and satisfy Flathub reproducible-build rules.
 
+## Rendered 3-OS UI Showcase
+
+All 3 native shells below render the exact same clean-room manifest ([`examples/starlight-odyssey/`](examples/starlight-odyssey/README.md)) directly from CI with zero game-specific UI code in any OS shell. Platform-filtered items automatically differ where declared (for example, *Borderless Window* on Windows and *Gamescope Compositor* on Linux).
+
+| View | Windows (WinForms, Fluent 2) | macOS (SwiftUI / AppKit) | Linux (GTK 4 + libadwaita) |
+| --- | --- | --- | --- |
+| **Home (Dark)** | ![Windows Home Dark](docs/screenshots/windows-home-dark.png) | ![macOS Home Dark](docs/screenshots/macos-home-dark.png) | ![Linux Home Dark](docs/screenshots/linux-home-dark.png) |
+| **Display (Light)** | ![Windows Display Light](docs/screenshots/windows-display-light.png) | ![macOS Display Light](docs/screenshots/macos-display-light.png) | ![Linux Display Light](docs/screenshots/linux-display-light.png) |
+| **Mods & Fixes (Dark)** | ![Windows Mods Dark](docs/screenshots/windows-mods-dark.png) | ![macOS Mods Dark](docs/screenshots/macos-mods-dark.png) | ![Linux Mods Dark](docs/screenshots/linux-mods-dark.png) |
+| **Hosting (Dark)** | ![Windows Hosting Dark](docs/screenshots/windows-hosting-dark.png) | ![macOS Hosting Dark](docs/screenshots/macos-hosting-dark.png) | ![Linux Hosting Dark](docs/screenshots/linux-hosting-dark.png) |
+
 ## Documentation & Roadmap
 
+- [Starlight Odyssey Showcase Example](examples/starlight-odyssey/README.md)
 - [Architecture & Specification](docs/architecture.md)
 - [Manifest Schemas & Compatibility](docs/schemas.md)
 - [Standard Control Library (`std.*`)](docs/std-controls.md)
@@ -52,7 +64,7 @@ Consuming games pin an immutable Psylaunch release tag in `psylaunch.lock.json` 
 
 ## Status
 
-Phase 1 complete (Draft 2020-12 JSON Schemas, `std.*` Standard Control Library, Game Adapter protocol, synthetic `demo-game/` fixture, and Gate 1 manifest linter). Phase 2 core runtime (`PsylaunchCore` Config Drivers, automatic Settings Search, Game Adapter runner, and 3-OS Gate 3 golden contract CI across Python, Swift and C# 7.3) is implemented; native GUI shells (`#6`, `#7`, `#8`) and Gates 2/4 visual parity CI (`#9`) are next.
+Phases 1, 2, and 3 are complete: Draft 2020-12 JSON Schemas, `std.*` Standard Control Library, Game Adapter protocol, 3-OS native GUI shells (Windows C# 7.3 Fluent 2 WinForms, macOS SwiftUI/AppKit, Linux GTK 4 + `libadwaita`), 5-gate cross-OS parity CI, multi-store Game Finder and GOG offline installer extraction (`#10`), streaming First-Run Preparation modal and redacted Problem Reports (`#11`), transactional GitHub Releases Self-Updater with rollback (`#12`), and the `examples/starlight-odyssey/` showcase with real 3-OS screenshots (`#19`). Phase 4 (PsyNet multiplayer integration, `#13`) and Phase 5 (packaging and consumer migrations, `#14`, `#15`) are next.
 
 ## License
 

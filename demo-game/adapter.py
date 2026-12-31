@@ -163,9 +163,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        raw = sys.stdin.read()
+        if hasattr(sys.stdin, "buffer"):
+            raw = sys.stdin.buffer.read().decode("utf-8-sig")
+        else:
+            raw = sys.stdin.read().lstrip("\ufeff")
         req = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         _emit(_err("invalid_json", f"Could not parse request JSON: {exc}", recoverable=False))
         return 0
 

@@ -66,6 +66,31 @@
         "session.accessToken",
         "session.tempFlag"
       ]
+    },
+    {
+      "id": "canonical_scalar_map_values",
+      "mode": "inline_migrations",
+      "targetVersion": 2,
+      "migrations": [
+        {
+          "fromVersion": 1,
+          "toVersion": 2,
+          "operations": [
+            { "op": "mapValues", "key": "mode", "mapping": { "1": "single", "2": "coop" } },
+            { "op": "mapValues", "key": "enabled", "mapping": { "true": "on", "false": "off" } }
+          ]
+        }
+      ],
+      "input": {
+        "schemaVersion": 1,
+        "mode": 1.0,
+        "enabled": true
+      },
+      "expected": {
+        "schemaVersion": 2,
+        "mode": "single",
+        "enabled": "on"
+      }
     }
   ]
 }

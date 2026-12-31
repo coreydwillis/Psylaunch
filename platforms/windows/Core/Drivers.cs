@@ -7,6 +7,49 @@ using System.Text;
 
 namespace Psylaunch
 {
+    public static class CanonicalFormat
+    {
+        public static string FormatNumber(double value)
+        {
+            double num = value == 0.0 ? 0.0 : value;
+            if (!double.IsNaN(num) && !double.IsInfinity(num) && Math.Truncate(num) == num && Math.Abs(num) < 1e15)
+                return Convert.ToInt64(num, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            return num.ToString("g15", CultureInfo.InvariantCulture);
+        }
+
+        public static string MapKey(object value)
+        {
+            if (value == null) return "null";
+            if (value is bool) return (bool)value ? "true" : "false";
+            if (value is string) return (string)value;
+            if (MiniJson.IsNumber(value)) return FormatNumber(Convert.ToDouble(value, CultureInfo.InvariantCulture));
+            return null;
+        }
+
+        public static void SplitIniValueAndComment(string afterEq, out string value, out string commentSuffix)
+        {
+            bool inQuotes = false;
+            for (int i = 0; i < afterEq.Length; i++)
+            {
+                char ch = afterEq[i];
+                if (ch == '"' && (i == 0 || afterEq[i - 1] != '\\'))
+                {
+                    inQuotes = !inQuotes;
+                }
+                else if (!inQuotes && i > 0 && (ch == ';' || ch == '#') && (afterEq[i - 1] == ' ' || afterEq[i - 1] == '\t'))
+                {
+                    int ws = i - 1;
+                    while (ws > 0 && (afterEq[ws - 1] == ' ' || afterEq[ws - 1] == '\t')) ws--;
+                    value = afterEq.Substring(0, ws).Trim();
+                    commentSuffix = afterEq.Substring(ws);
+                    return;
+                }
+            }
+            value = afterEq.Trim();
+            commentSuffix = "";
+        }
+    }
+
     public static class AtomicFiles
     {
         public static void WriteText(string path, string text)
@@ -17,8 +60,15 @@ namespace Psylaunch
             try
             {
                 File.WriteAllText(tmp, text, new UTF8Encoding(false));
-                if (File.Exists(path)) File.Delete(path);
-                File.Move(tmp, path);
+                if (File.Exists(path))
+                {
+                    File.SetAttributes(path, FileAttributes.Normal);
+                    File.Replace(tmp, path, null);
+                }
+                else
+                {
+                    File.Move(tmp, path);
+                }
             }
             catch
             {
@@ -53,16 +103,27 @@ namespace Psylaunch
             Load();
         }
 
+        static long ParseSchemaVersion(IDictionary<string, object> input)
+        {
+            object verObj;
+            if (!input.TryGetValue("schemaVersion", out verObj)) return 1;
+            if (verObj is long || verObj is int || verObj is short || verObj is byte)
+            {
+                long v = Convert.ToInt64(verObj, CultureInfo.InvariantCulture);
+                if (v >= 1) return v;
+            }
+            throw new ManifestException("Settings store schemaVersion must be an integer >= 1");
+        }
+
         public static Dictionary<string, object> ApplyMigrations(
             IDictionary<string, object> input,
             long targetVersion,
             IList<IDictionary<string, object>> migrations)
         {
             var output = (Dictionary<string, object>)MiniJson.DeepClone(new Dictionary<string, object>(input, StringComparer.Ordinal));
-            object verObj;
-            long cur = 1;
-            if (output.TryGetValue("schemaVersion", out verObj) && MiniJson.IsNumber(verObj))
-                cur = Convert.ToInt64(verObj, CultureInfo.InvariantCulture);
+            long cur = ParseSchemaVersion(output);
+            if (cur > targetVersion)
+                throw new ManifestException("Settings store schemaVersion " + cur + " is newer than supported version " + targetVersion);
 
             var bySrc = new Dictionary<long, IDictionary<string, object>>();
             if (migrations != null)
@@ -70,7 +131,7 @@ namespace Psylaunch
                 foreach (var m in migrations)
                 {
                     object srcObj;
-                    if (m.TryGetValue("fromVersion", out srcObj) && MiniJson.IsNumber(srcObj))
+                    if (m.TryGetValue("fromVersion", out srcObj) && (srcObj is long || srcObj is int || srcObj is short || srcObj is byte))
                         bySrc[Convert.ToInt64(srcObj, CultureInfo.InvariantCulture)] = m;
                 }
             }
@@ -117,9 +178,9 @@ namespace Psylaunch
                             object curVal;
                             if (k != null && mapping != null && output.TryGetValue(k, out curVal))
                             {
-                                string lookup = curVal == null ? "" : Convert.ToString(curVal, CultureInfo.InvariantCulture);
+                                string lookup = CanonicalFormat.MapKey(curVal);
                                 object mapped;
-                                if (mapping.TryGetValue(lookup, out mapped))
+                                if (lookup != null && mapping.TryGetValue(lookup, out mapped))
                                     output[k] = MiniJson.DeepClone(mapped);
                             }
                         }
@@ -130,7 +191,9 @@ namespace Psylaunch
                     ? Convert.ToInt64(toObj, CultureInfo.InvariantCulture)
                     : targetVersion;
             }
-            output["schemaVersion"] = cur >= targetVersion ? targetVersion : cur;
+            if (cur != targetVersion)
+                throw new ManifestException("Incomplete migration from schemaVersion " + cur + " to " + targetVersion);
+            output["schemaVersion"] = targetVersion;
             return output;
         }
 
@@ -142,14 +205,21 @@ namespace Psylaunch
                 Data["schemaVersion"] = TargetVersion;
                 return;
             }
-            var raw = MiniJson.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) as IDictionary<string, object>;
-            if (raw == null)
+            IDictionary<string, object> raw;
+            try
             {
-                Data = new Dictionary<string, object>(StringComparer.Ordinal);
-                Data["schemaVersion"] = TargetVersion;
-                return;
+                raw = MiniJson.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) as IDictionary<string, object>;
             }
+            catch (Exception ex)
+            {
+                throw new ManifestException(FilePath + ": failed to load settings store (" + ex.Message + ")");
+            }
+            if (raw == null)
+                throw new ManifestException(FilePath + ": settings store root must be a JSON object");
+            long origVersion = ParseSchemaVersion(raw);
             Data = ApplyMigrations(raw, TargetVersion, Migrations);
+            if (origVersion < TargetVersion)
+                Save();
         }
 
         public object Get(string key, object fallback)
@@ -273,7 +343,10 @@ namespace Psylaunch
             int idx = FindLine(section, key, out end, out found);
             if (idx < 0) return fallback;
             int eq = _lines[idx].IndexOf('=');
-            return eq >= 0 ? _lines[idx].Substring(eq + 1).Trim() : fallback;
+            if (eq < 0) return fallback;
+            string value, comment;
+            CanonicalFormat.SplitIniValueAndComment(_lines[idx].Substring(eq + 1), out value, out comment);
+            return value;
         }
 
         public void SetRaw(string section, string key, string value)
@@ -282,7 +355,18 @@ namespace Psylaunch
             bool found;
             int idx = FindLine(section, key, out end, out found);
             string entry = key + "=" + (value ?? "");
-            if (idx >= 0) { _lines[idx] = entry; return; }
+            if (idx >= 0)
+            {
+                int eq = _lines[idx].IndexOf('=');
+                string comment = "";
+                if (eq >= 0)
+                {
+                    string unusedVal;
+                    CanonicalFormat.SplitIniValueAndComment(_lines[idx].Substring(eq + 1), out unusedVal, out comment);
+                }
+                _lines[idx] = entry + comment;
+                return;
+            }
             if (!found && !string.IsNullOrEmpty(section))
             {
                 if (_lines.Count > 0 && _lines[_lines.Count - 1].Trim().Length > 0)
@@ -301,7 +385,7 @@ namespace Psylaunch
             if (fmt == "bool_01") return (value is bool && (bool)value) ? "1" : "0";
             if (fmt == "bool_true_false") return (value is bool && (bool)value) ? "true" : "false";
             if (fmt == "int") return Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-            if (fmt == "float") return Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("G", CultureInfo.InvariantCulture);
+            if (fmt == "float") return CanonicalFormat.FormatNumber(Convert.ToDouble(value, CultureInfo.InvariantCulture));
             if (fmt == "scaled_int")
             {
                 double scaled = Convert.ToDouble(value, CultureInfo.InvariantCulture) * scale;
@@ -402,11 +486,35 @@ namespace Psylaunch
             return drv;
         }
 
+        HashSet<string> ExternalReloadDisabledPaths()
+        {
+            var disabled = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var ctrl in Manifest.ControlsById.Values)
+            {
+                if (ctrl.Bind == null || StrProp(ctrl.Bind, "driver") != "ini") continue;
+                object rawFlag;
+                if (ctrl.Bind.TryGetValue("reloadOnExternalEdit", out rawFlag) && rawFlag is bool && !(bool)rawFlag)
+                {
+                    string file = StrProp(ctrl.Bind, "file", null);
+                    if (!string.IsNullOrEmpty(file))
+                    {
+                        try { disabled.Add(ManifestLoader.ResolveSafePath(GameDir, file, "bind.file")); }
+                        catch (ManifestException) { }
+                    }
+                }
+            }
+            return disabled;
+        }
+
         public bool ReloadExternalEdits()
         {
+            var disabled = ExternalReloadDisabledPaths();
             bool changed = false;
-            foreach (var drv in _iniDrivers.Values)
-                if (drv.ReloadIfModified()) changed = true;
+            foreach (var kv in _iniDrivers)
+            {
+                if (disabled.Contains(kv.Key)) continue;
+                if (kv.Value.ReloadIfModified()) changed = true;
+            }
             return changed;
         }
 

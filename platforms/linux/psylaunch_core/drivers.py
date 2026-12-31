@@ -3,13 +3,57 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from .adapter import GameAdapterRunner, LaunchPlan
-from .manifest import ControlSpec, ResolvedManifest, evaluate_predicate, resolve_safe_path
+from .manifest import ControlSpec, ManifestError, ResolvedManifest, evaluate_predicate, resolve_safe_path
+
+
+def format_number(value: float) -> str:
+    """Format a JSON/INI number identically across Python, Swift, and C#."""
+    num = 0.0 if value == 0.0 else float(value)
+    if math.isfinite(num) and num.is_integer() and abs(num) < 1e15:
+        return str(int(num))
+    return f"{num:.15g}"
+
+
+def _canonical_map_key(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return format_number(float(value))
+    return None
+
+
+def split_ini_value_and_comment(after_eq: str) -> tuple[str, str]:
+    """Split an INI RHS into (trimmed value, trailing inline comment suffix including leading spaces)."""
+    in_quotes = False
+    for idx, ch in enumerate(after_eq):
+        if ch == '"' and (idx == 0 or after_eq[idx - 1] != "\\"):
+            in_quotes = not in_quotes
+        elif not in_quotes and idx > 0 and ch in (";", "#") and after_eq[idx - 1] in (" ", "\t"):
+            ws = idx - 1
+            while ws > 0 and after_eq[ws - 1] in (" ", "\t"):
+                ws -= 1
+            return after_eq[:ws].strip(), after_eq[ws:]
+    return after_eq.strip(), ""
+
+
+def _parse_schema_version(data: dict[str, Any]) -> int:
+    if "schemaVersion" not in data:
+        return 1
+    raw = data["schemaVersion"]
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise ManifestError(f"Settings store schemaVersion must be an integer >= 1, got {raw!r}")
+    return raw
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -36,12 +80,14 @@ def apply_migrations(
 ) -> dict[str, Any]:
     """Apply declarative migrations in order until schemaVersion reaches target_version."""
     out = copy.deepcopy(data)
-    cur = out.get("schemaVersion", 1)
-    if not isinstance(cur, int) or isinstance(cur, bool):
-        cur = 1
+    cur = _parse_schema_version(out)
+    if cur > target_version:
+        raise ManifestError(
+            f"Settings store schemaVersion {cur} is newer than supported version {target_version}"
+        )
     by_src: dict[int, dict[str, Any]] = {}
     for mig in migrations:
-        if isinstance(mig, dict) and isinstance(mig.get("fromVersion"), int):
+        if isinstance(mig, dict) and isinstance(mig.get("fromVersion"), int) and not isinstance(mig.get("fromVersion"), bool):
             by_src[mig["fromVersion"]] = mig
     seen: set[int] = set()
     while cur < target_version and cur in by_src and cur not in seen:
@@ -61,11 +107,15 @@ def apply_migrations(
                 key = op["key"]
                 mapping = op.get("mapping") or {}
                 if key in out:
-                    lookup = str(out[key])
-                    if lookup in mapping:
+                    lookup = _canonical_map_key(out[key])
+                    if lookup is not None and lookup in mapping:
                         out[key] = copy.deepcopy(mapping[lookup])
         cur = int(mig["toVersion"])
-    out["schemaVersion"] = target_version if cur >= target_version else cur
+    if cur != target_version:
+        raise ManifestError(
+            f"Incomplete migration from schemaVersion {cur} to {target_version}"
+        )
+    out["schemaVersion"] = target_version
     return out
 
 
@@ -89,11 +139,17 @@ class JsonStoreDriver:
         if not self.path.is_file():
             self.data = {"schemaVersion": self.target_version}
             return
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ManifestError(f"{self.path}: failed to load settings store ({exc})") from exc
         if not isinstance(raw, dict):
-            raw = {"schemaVersion": self.target_version}
+            raise ManifestError(f"{self.path}: settings store root must be a JSON object")
+        orig_version = _parse_schema_version(raw)
         migrated = apply_migrations(raw, self.target_version, self.migrations)
         self.data = migrated
+        if orig_version < self.target_version:
+            self.save()
 
     def get(self, key: str, default: Any = None) -> Any:
         if key in self._ephemeral:
@@ -187,13 +243,18 @@ class IniDriver:
         if idx < 0:
             return default
         eq = self.lines[idx].find("=")
-        return self.lines[idx][eq + 1 :].strip() if eq >= 0 else default
+        if eq < 0:
+            return default
+        value, _ = split_ini_value_and_comment(self.lines[idx][eq + 1 :])
+        return value
 
     def set_raw(self, section: str, key: str, value: str) -> None:
         idx, section_end, section_found = self._find_line(section, key)
         entry = f"{key}={value}"
         if idx >= 0:
-            self.lines[idx] = entry
+            eq = self.lines[idx].find("=")
+            comment = split_ini_value_and_comment(self.lines[idx][eq + 1 :])[1] if eq >= 0 else ""
+            self.lines[idx] = f"{entry}{comment}"
             return
         if not section_found and section:
             if self.lines and self.lines[-1].strip():
@@ -258,8 +319,7 @@ def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0) -> str
     if fmt == "int":
         return str(int(value))
     if fmt == "float":
-        num = float(value)
-        return str(int(num)) if num.is_integer() else f"{num:g}"
+        return format_number(float(value))
     if fmt == "scaled_int":
         return str(round(float(value) * scale))
     return "" if value is None else str(value)
@@ -289,9 +349,26 @@ class RuntimeSession:
             self._ini_drivers[path] = IniDriver(path)
         return self._ini_drivers[path]
 
+    def _external_reload_disabled_paths(self) -> set[Path]:
+        disabled: set[Path] = set()
+        for ctrl in self.manifest.controls_by_id.values():
+            bind = ctrl.bind
+            if not bind or bind.get("driver") != "ini":
+                continue
+            flag = bind.get("reloadOnExternalEdit")
+            if isinstance(flag, bool) and not flag:
+                try:
+                    disabled.add(resolve_safe_path(self.game_dir, str(bind["file"]), "bind.file"))
+                except (KeyError, ManifestError):
+                    continue
+        return disabled
+
     def reload_external_edits(self) -> bool:
+        disabled = self._external_reload_disabled_paths()
         changed = False
-        for driver in self._ini_drivers.values():
+        for path, driver in self._ini_drivers.items():
+            if path in disabled:
+                continue
             if driver.reload_if_modified():
                 changed = True
         return changed

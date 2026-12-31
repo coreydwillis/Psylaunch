@@ -96,11 +96,34 @@ namespace Psylaunch
             @"^(?!/)(?![A-Za-z]:)(?!.*\\)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+$",
             RegexOptions.Compiled);
 
+        static void RejectReparsePoint(string path, string fieldName, string relPath)
+        {
+            FileAttributes attrs;
+            try
+            {
+                attrs = File.GetAttributes(path);
+            }
+            catch (FileNotFoundException) { return; }
+            catch (DirectoryNotFoundException) { return; }
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new ManifestException(fieldName + ": path '" + relPath + "' traverses a symbolic link or reparse point");
+            }
+        }
+
         public static string ResolveSafePath(string baseDir, string relPath, string fieldName)
         {
             if (string.IsNullOrEmpty(relPath) || !RelativePathRegex.IsMatch(relPath))
                 throw new ManifestException(fieldName + ": path '" + (relPath ?? "") + "' must be a safe relative path");
             string root = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            RejectReparsePoint(root, fieldName, relPath);
+            string cur = root;
+            foreach (var part in relPath.Split('/'))
+            {
+                if (string.IsNullOrEmpty(part) || part == ".") continue;
+                cur = Path.Combine(cur, part);
+                RejectReparsePoint(cur, fieldName, relPath);
+            }
             string combined = Path.GetFullPath(Path.Combine(root, relPath.Replace('/', Path.DirectorySeparatorChar)));
             string prefix = root + Path.DirectorySeparatorChar;
             if (!combined.StartsWith(prefix, StringComparison.Ordinal))

@@ -11,9 +11,15 @@
     { "format": "bool_true_false", "value": false, "raw": "false", "readAliases": ["false", "0", "no"] },
     { "format": "int", "value": 95, "raw": "95", "readAliases": ["95"] },
     { "format": "float", "value": 1.25, "raw": "1.25", "readAliases": ["1.25"] },
+    { "format": "float", "value": 1.23456789, "raw": "1.23456789", "readAliases": ["1.23456789"] },
     { "format": "scaled_int", "scale": 100, "value": 1.5, "raw": "150", "readAliases": ["150"] },
+    { "format": "scaled_int", "scale": 10, "value": 0.25, "raw": "2", "readAliases": ["2.5"] },
     { "format": "string", "value": "windowed", "raw": "windowed", "readAliases": ["windowed"] }
   ],
+  "inlineComment": {
+    "initial": "[Display]\nVSync=1 ; keep this note\nSubtitleColor=#FFAA00\n",
+    "expectedAfterVsyncFalse": "[Display]\nVSync=0 ; keep this note\nSubtitleColor=#FFAA00\n"
+  },
   "insertExistingSection": {
     "section": "Display",
     "key": "RefreshRate",

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public struct AdapterError: Error, LocalizedError, Equatable {
     public let message: String
@@ -103,48 +108,76 @@ public final class GameAdapterRunner {
             throw AdapterError("Failed to start game adapter for '\(hook)': \(Self.redactText(error.localizedDescription, secrets: secrets))")
         }
 
+        let lock = NSLock()
         let group = DispatchGroup()
         var stdoutData = Data()
         var stderrData = Data()
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            lock.lock()
+            stdoutData = data
+            lock.unlock()
             group.leave()
         }
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            lock.lock()
+            stderrData = data
+            lock.unlock()
             group.leave()
         }
 
         try? stdinPipe.fileHandleForWriting.write(contentsOf: reqData)
         try? stdinPipe.fileHandleForWriting.close()
 
-        let lock = NSLock()
         var timedOut = false
+        var forceKill: DispatchWorkItem? = nil
         let killer = DispatchWorkItem {
+            let pid = proc.processIdentifier
             lock.lock()
             timedOut = true
             lock.unlock()
-            if proc.isRunning { proc.terminate() }
+            if proc.isRunning {
+                proc.terminate()
+                let item = DispatchWorkItem {
+                    if proc.isRunning && pid > 0 {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+                lock.lock()
+                forceKill = item
+                lock.unlock()
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(200), execute: item)
+            }
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(limitMs), execute: killer)
         proc.waitUntilExit()
         killer.cancel()
-        group.wait()
 
         lock.lock()
         let didTimeout = timedOut
+        let pendingKill = forceKill
         lock.unlock()
+        pendingKill?.cancel()
+
         if didTimeout {
+            _ = group.wait(timeout: .now() + .milliseconds(500))
             throw AdapterError("Game adapter hook '\(hook)' timed out after \(limitMs)ms")
         }
+        group.wait()
 
-        let stderr = Self.redactText(String(decoding: stderrData, as: UTF8.self), secrets: secrets)
+        lock.lock()
+        let finalStdout = stdoutData
+        let finalStderr = stderrData
+        lock.unlock()
+
+        let stderr = Self.redactText(String(decoding: finalStderr, as: UTF8.self), secrets: secrets)
         guard proc.terminationStatus == 0 else {
             throw AdapterError("Game adapter hook '\(hook)' exited with code \(proc.terminationStatus): \(stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
-        guard let envelope = (try? JSONSerialization.jsonObject(with: stdoutData)) as? [String: Any] else {
+        guard let envelope = (try? JSONSerialization.jsonObject(with: finalStdout)) as? [String: Any] else {
             throw AdapterError("Game adapter hook '\(hook)' returned invalid JSON")
         }
         return try Self.parseEnvelope(envelope, secrets: secrets, stderr: stderr)
@@ -169,11 +202,15 @@ public final class GameAdapterRunner {
             throw AdapterError("Failed to start game adapter for 'prepare_install': \(Self.redactText(error.localizedDescription, secrets: secrets))")
         }
 
+        let lock = NSLock()
         let group = DispatchGroup()
         var stderrData = Data()
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            lock.lock()
+            stderrData = data
+            lock.unlock()
             group.leave()
         }
 
@@ -201,13 +238,17 @@ public final class GameAdapterRunner {
                         if kind == "progress", let onProgress {
                             let frac = JsonValues.asNumber(ev["fraction"]) ?? 0.0
                             let msg = Self.redactText((ev["message"] as? String) ?? "", secrets: secrets)
-                            let step = (ev["step"] as? String) ?? ""
+                            let step = Self.redactText((ev["step"] as? String) ?? "", secrets: secrets)
                             onProgress(frac, msg, step)
                         } else if kind == "done" {
+                            lock.lock()
                             doneEvent = ev
+                            lock.unlock()
                         }
                     } catch {
+                        lock.lock()
                         parseError = error
+                        lock.unlock()
                         if proc.isRunning { proc.terminate() }
                         return
                     }
@@ -218,36 +259,59 @@ public final class GameAdapterRunner {
         try? stdinPipe.fileHandleForWriting.write(contentsOf: reqData)
         try? stdinPipe.fileHandleForWriting.close()
 
-        let lock = NSLock()
         var timedOut = false
+        var forceKill: DispatchWorkItem? = nil
         let killer = DispatchWorkItem {
+            let pid = proc.processIdentifier
             lock.lock()
             timedOut = true
             lock.unlock()
-            if proc.isRunning { proc.terminate() }
+            if proc.isRunning {
+                proc.terminate()
+                let item = DispatchWorkItem {
+                    if proc.isRunning && pid > 0 {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+                lock.lock()
+                forceKill = item
+                lock.unlock()
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(200), execute: item)
+            }
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(limitMs), execute: killer)
         proc.waitUntilExit()
         killer.cancel()
-        group.wait()
 
         lock.lock()
         let didTimeout = timedOut
+        let pendingKill = forceKill
         lock.unlock()
+        pendingKill?.cancel()
+
         if didTimeout {
+            _ = group.wait(timeout: .now() + .milliseconds(500))
             throw AdapterError("Game adapter hook 'prepare_install' timed out after \(limitMs)ms")
         }
-        if let parseError {
-            throw AdapterError("prepare_install emitted invalid NDJSON: \(parseError.localizedDescription)")
+        group.wait()
+
+        lock.lock()
+        let finalParseError = parseError
+        let finalDoneEvent = doneEvent
+        let finalStderr = stderrData
+        lock.unlock()
+
+        if let finalParseError {
+            throw AdapterError("prepare_install emitted invalid NDJSON: \(Self.redactText(finalParseError.localizedDescription, secrets: secrets))")
         }
-        let stderr = Self.redactText(String(decoding: stderrData, as: UTF8.self), secrets: secrets)
+        let stderr = Self.redactText(String(decoding: finalStderr, as: UTF8.self), secrets: secrets)
         guard proc.terminationStatus == 0 else {
             throw AdapterError("prepare_install exited with code \(proc.terminationStatus): \(stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
-        guard let doneEvent else {
+        guard let finalDoneEvent else {
             throw AdapterError("prepare_install ended without a terminal 'done' event")
         }
-        return try Self.parseEnvelope(doneEvent, secrets: secrets, stderr: stderr)
+        return try Self.parseEnvelope(finalDoneEvent, secrets: secrets, stderr: stderr)
     }
 
     private static func parseEnvelope(_ envelope: [String: Any], secrets: [String], stderr: String) throws -> AdapterResult {
@@ -255,9 +319,13 @@ public final class GameAdapterRunner {
             throw AdapterError("Unsupported adapter protocolVersion")
         }
         if JsonValues.asBool(envelope["ok"]) == true {
+            var res = (envelope["result"] as? [String: Any]) ?? [:]
+            if let warns = res["preflightWarnings"] as? [Any] {
+                res["preflightWarnings"] = warns.map { redactText(String(describing: $0), secrets: secrets) }
+            }
             return AdapterResult(
                 ok: true,
-                result: (envelope["result"] as? [String: Any]) ?? [:],
+                result: res,
                 errorCode: nil,
                 errorMessage: nil,
                 recoverable: true,

@@ -285,8 +285,29 @@ namespace PsylaunchTests
                 Assert(secRes.Ok && !MiniJson.Write(secRes.Result, false).Contains(secret), "secret leaked in adapter response");
                 Assert(GameAdapterRunner.RedactText("err=" + secret, new[] { secret }) == "err=[REDACTED]", "redact mismatch");
 
+                string leaky = Path.Combine(td, "leaky.py");
+                File.WriteAllText(
+                    leaky,
+                    "import json, sys\n" +
+                    "hook = sys.argv[sys.argv.index('--json') + 1]\n" +
+                    "s = '" + secret + "'\n" +
+                    "if hook == 'prepare_install':\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'step': 'tok-' + s, 'message': 'msg-' + s}), flush=True)\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'prepared': True}}), flush=True)\n" +
+                    "elif hook == 'build_launch_plan':\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'preflightWarnings': ['warn-' + s]}}), flush=True)\n",
+                    new UTF8Encoding(false));
+                var leakyRunner = new GameAdapterRunner(new[] { "python3", leaky }, td, "windows", "native", 10000);
+                var seenSteps = new List<string>();
+                var seenMsgs = new List<string>();
+                var leakyDone = leakyRunner.StreamPrepareInstall(null, td, null, null, new[] { secret }, null, (f, m, st) => { seenMsgs.Add(m); seenSteps.Add(st); });
+                Assert(leakyDone.Ok && seenSteps.Count == 1 && seenSteps[0] == "tok-[REDACTED]" && seenMsgs[0] == "msg-[REDACTED]", "progress redaction failed");
+                var lpRes = leakyRunner.Invoke("build_launch_plan", null, td, null, null, new[] { secret }, null);
+                var warns = (IList<object>)lpRes.Result["preflightWarnings"];
+                Assert(lpRes.Ok && warns.Count == 1 && (string)warns[0] == "warn-[REDACTED]", "preflightWarnings redaction failed");
+
                 string slow = Path.Combine(td, "slow_adapter.py");
-                File.WriteAllText(slow, "import time\ntime.sleep(5)\n", Encoding.UTF8);
+                File.WriteAllText(slow, "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(5)\n", new UTF8Encoding(false));
                 var slowRunner = new GameAdapterRunner(new[] { "python3", slow }, td, "windows", "native", 250);
                 bool timedOut = false;
                 try { slowRunner.Invoke("detect_game", null, td, null, null, null, 250); }
@@ -300,8 +321,129 @@ namespace PsylaunchTests
                     catch (ManifestException) { rejected = true; }
                     Assert(rejected, "path traversal was not rejected: " + bad);
                 }
+
+                string outside = td + "-outside.ini";
+                File.WriteAllText(outside, "secret=1\n", new UTF8Encoding(false));
+                string linkPath = Path.Combine(td, "escape.ini");
+                try
+                {
+                    bool created = false;
+                    if (Path.DirectorySeparatorChar == '/')
+                    {
+                        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = "ln",
+                            Arguments = "-s \"" + outside + "\" \"" + linkPath + "\"",
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                        });
+                        p.WaitForExit();
+                        created = p.ExitCode == 0;
+                    }
+                    else
+                    {
+                        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = "cmd.exe",
+                            Arguments = "/c mklink \"" + linkPath + "\" \"" + outside + "\"",
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                        });
+                        p.WaitForExit();
+                        created = p.ExitCode == 0;
+                    }
+                    if (created)
+                    {
+                        bool linkRejected = false;
+                        try { ManifestLoader.ResolveSafePath(td, "escape.ini", "test"); }
+                        catch (ManifestException) { linkRejected = true; }
+                        Assert(linkRejected, "symlink escape was not rejected");
+                    }
+                }
+                finally
+                {
+                    try { if (File.Exists(linkPath)) File.Delete(linkPath); } catch { }
+                    try { if (File.Exists(outside)) File.Delete(outside); } catch { }
+                }
             });
             Console.WriteLine("PASS adapter_and_safe_paths");
+        }
+
+        static void TestStrictStoreInlineAndReload(string root, string demoDir, string stdPath)
+        {
+            var iniFixture = LoadGolden(root, "ini_driver.json");
+            var ic = (IDictionary<string, object>)iniFixture["inlineComment"];
+            var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+            var migList = new List<object>();
+            object migObj;
+            if (manifest.SettingsSchema.TryGetValue("migrations", out migObj) && migObj is IList<object>)
+                foreach (var m in (IList<object>)migObj) migList.Add(m);
+
+            WithTempDir(td =>
+            {
+                string inlinePath = Path.Combine(td, "inline.ini");
+                File.WriteAllText(inlinePath, (string)ic["initial"], new UTF8Encoding(false));
+                var idrv = new IniDriver(inlinePath);
+                Assert(idrv.GetRaw("Display", "VSync") == "1", "inline comment stripped from VSync");
+                Assert(idrv.GetRaw("Display", "SubtitleColor") == "#FFAA00", "hex color truncated as comment");
+                idrv.SetTyped("Display", "VSync", false, "bool_01", 1.0);
+                idrv.Save();
+                Assert(File.ReadAllText(inlinePath, Encoding.UTF8) == (string)ic["expectedAfterVsyncFalse"], "inline comment lost on save");
+
+                string storePath = Path.Combine(td, "settings.json");
+                File.WriteAllText(storePath, "{\"schemaVersion\":1,\"display.fpsCap\":144}\n", new UTF8Encoding(false));
+                var sdrv = new JsonStoreDriver(storePath, 2, migList);
+                var persisted = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(storePath, Encoding.UTF8));
+                Assert(Convert.ToInt64(persisted["schemaVersion"]) == 2L, "migration not committed to disk");
+                Assert(Convert.ToInt64(persisted["display.frameRateCap"]) == 144L, "migrated value not committed");
+                Assert(MiniJson.ValuesEqual(sdrv.Get("display.showFps", null), false), "migrated default missing");
+
+                string futurePath = Path.Combine(td, "future.json");
+                File.WriteAllText(futurePath, "{\"schemaVersion\":99}\n", new UTF8Encoding(false));
+                bool futureRejected = false;
+                try { new JsonStoreDriver(futurePath, 2, migList); }
+                catch (ManifestException) { futureRejected = true; }
+                Assert(futureRejected, "newer schemaVersion was not rejected");
+
+                string badPath = Path.Combine(td, "bad.json");
+                File.WriteAllText(badPath, "{bad", new UTF8Encoding(false));
+                bool badRejected = false;
+                try { new JsonStoreDriver(badPath, 2, migList); }
+                catch (ManifestException) { badRejected = true; }
+                Assert(badRejected, "malformed settings.json was not rejected");
+                Assert(File.ReadAllText(badPath, Encoding.UTF8) == "{bad", "malformed settings.json was overwritten");
+
+                string mDir = Path.Combine(td, "manifest");
+                Directory.CreateDirectory(mDir);
+                File.WriteAllText(Path.Combine(mDir, "strings.json"), "{\"strings\":{\"t\":\"Tab\",\"s\":\"Sec\",\"c\":\"Ctrl\"}}\n", new UTF8Encoding(false));
+                File.WriteAllText(
+                    Path.Combine(mDir, "launcher.json"),
+                    "{\"schemaVersion\":1,\"stringsFile\":\"strings.json\",\"tabs\":[{\"id\":\"main\",\"titleKey\":\"t\",\"kind\":\"settings\",\"sections\":[{\"id\":\"sec\",\"titleKey\":\"s\",\"controls\":[{\"id\":\"fov\",\"type\":\"slider\",\"titleKey\":\"c\",\"default\":90,\"bind\":{\"driver\":\"ini\",\"file\":\"game.ini\",\"section\":\"Camera\",\"key\":\"Fov\",\"format\":\"int\",\"reloadOnExternalEdit\":false}}]}]}]}\n",
+                    new UTF8Encoding(false));
+                var noReloadManifest = ManifestLoader.Load(mDir, "windows", "native", stdPath);
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                string iniPath = Path.Combine(gameDir, "game.ini");
+                File.WriteAllText(iniPath, "[Camera]\nFov=95\n", new UTF8Encoding(false));
+                var sess = new RuntimeSession(noReloadManifest, dataDir, gameDir);
+                Assert(MiniJson.ValuesEqual(sess.GetValue("fov"), 95L), "initial INI read mismatch");
+                sess.SetValue("fov", 110L, false);
+                DateTime bumped = File.GetLastWriteTimeUtc(iniPath).AddSeconds(3);
+                File.WriteAllText(iniPath, "[Camera]\nFov=70\n", new UTF8Encoding(false));
+                File.SetLastWriteTimeUtc(iniPath, bumped);
+                Assert(!sess.ReloadExternalEdits(), "reloadOnExternalEdit: false was ignored");
+                Assert(MiniJson.ValuesEqual(sess.GetValue("fov"), 110L), "in-memory edit lost despite reloadOnExternalEdit: false");
+
+                var eqPred = new Dictionary<string, object>(StringComparer.Ordinal) { { "setting", "flag" }, { "equals", 1L } };
+                var neqPred = new Dictionary<string, object>(StringComparer.Ordinal) { { "setting", "flag" }, { "notEquals", 1L } };
+                Assert(!ManifestLoader.EvaluatePredicate(eqPred, _ => true, _ => false), "bool true matched int 1");
+                Assert(ManifestLoader.EvaluatePredicate(neqPred, _ => true, _ => false), "bool true failed notEquals int 1");
+            });
+            Console.WriteLine("PASS strict_store_inline_and_reload");
         }
 
         static int Main()
@@ -315,6 +457,7 @@ namespace PsylaunchTests
                 TestIniDriver(root);
                 TestSettingsSearch(root, demoDir, stdPath);
                 TestVisibilityDefaultsAndLaunchPlan(root, demoDir, stdPath);
+                TestStrictStoreInlineAndReload(root, demoDir, stdPath);
                 TestAdapterAndSafePaths(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;

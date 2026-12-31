@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
-using System.Threading.Tasks;
+using System.Threading;
 
 namespace Psylaunch
 {
@@ -96,15 +96,50 @@ namespace Psylaunch
             return sb.ToString();
         }
 
-        static string ResolveExecutable(string exe)
+        string ResolveExecutable(string exe)
         {
+            bool isWin = Path.DirectorySeparatorChar == '\\';
+            if (isWin)
+            {
+                if (string.Equals(exe, "python3", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(exe, "python", StringComparison.OrdinalIgnoreCase))
+                {
+                    string chocoFallback = null;
+                    string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+                    foreach (var rawDir in pathEnv.Split(Path.PathSeparator))
+                    {
+                        string dir = rawDir.Trim().Trim('"');
+                        if (string.IsNullOrEmpty(dir)) continue;
+                        if (dir.IndexOf("\\WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        string[] names = { "python.exe", "python3.exe" };
+                        foreach (var name in names)
+                        {
+                            string cand = Path.Combine(dir, name);
+                            if (!File.Exists(cand) || IsWindowsAppsStub(cand)) continue;
+                            if (cand.IndexOf("\\chocolatey\\bin\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                if (chocoFallback == null) chocoFallback = cand;
+                                continue;
+                            }
+                            return cand;
+                        }
+                    }
+                    return chocoFallback ?? exe;
+                }
+                if (Path.IsPathRooted(exe) || exe.IndexOf('/') >= 0 || exe.IndexOf('\\') >= 0)
+                {
+                    return Path.IsPathRooted(exe) ? exe : Path.GetFullPath(Path.Combine(_manifestDir, exe));
+                }
+                string foundWin = FindOnPath(exe, new[] { ".exe" });
+                return foundWin ?? exe;
+            }
             if (exe != "python3" && exe != "python") return exe;
-            string found = FindOnPath(exe);
-            if (found != null && !IsWindowsAppsStub(found)) return found;
+            string found = FindOnPath(exe, new[] { "" });
+            if (found != null) return found;
             if (exe == "python3")
             {
-                string py = FindOnPath("python");
-                if (py != null && !IsWindowsAppsStub(py)) return py;
+                string py = FindOnPath("python", new[] { "" });
+                if (py != null) return py;
             }
             return exe;
         }
@@ -114,21 +149,36 @@ namespace Psylaunch
             return path.IndexOf("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        static string FindOnPath(string name)
+        static string FindOnPath(string name, string[] exts)
         {
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-            bool isWin = Path.DirectorySeparatorChar == '\\';
-            string[] exts = isWin ? new[] { ".exe", ".cmd", ".bat", "" } : new[] { "" };
             foreach (var dir in pathEnv.Split(Path.PathSeparator))
             {
-                if (string.IsNullOrEmpty(dir)) continue;
+                string clean = dir.Trim().Trim('"');
+                if (string.IsNullOrEmpty(clean)) continue;
                 foreach (var ext in exts)
                 {
-                    string cand = Path.Combine(dir.Trim('"'), name + ext);
-                    if (File.Exists(cand)) return cand;
+                    string cand = Path.Combine(clean, name + ext);
+                    if (File.Exists(cand) && !IsWindowsAppsStub(cand)) return cand;
                 }
             }
             return null;
+        }
+
+        static void WriteStdinUtf8NoBom(Process proc, string body)
+        {
+            byte[] reqBytes = new UTF8Encoding(false).GetBytes(body);
+            Stream stdin = proc.StandardInput.BaseStream;
+            try
+            {
+                stdin.Write(reqBytes, 0, reqBytes.Length);
+                stdin.Flush();
+            }
+            catch (IOException) { }
+            finally
+            {
+                try { stdin.Close(); } catch (IOException) { }
+            }
         }
 
         string BuildRequestJson(string hook, string gameDir, string dataDir, IDictionary<string, object> settings, IDictionary<string, object> payload)
@@ -152,7 +202,7 @@ namespace Psylaunch
             for (int i = 1; i < _command.Count; i++) args.Add(QuoteArg(_command[i]));
             args.Add("--json");
             args.Add(QuoteArg(hook));
-            return new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
                 FileName = file,
                 Arguments = string.Join(" ", args.ToArray()),
@@ -165,6 +215,9 @@ namespace Psylaunch
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8,
             };
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            return psi;
         }
 
         public AdapterResult Invoke(
@@ -183,22 +236,33 @@ namespace Psylaunch
                 try { proc.Start(); }
                 catch (Exception ex) { throw new AdapterException("Failed to start game adapter for '" + hook + "': " + RedactText(ex.Message, secrets)); }
 
-                Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync();
-                Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
-                byte[] reqBytes = new UTF8Encoding(false).GetBytes(body);
-                proc.StandardInput.BaseStream.Write(reqBytes, 0, reqBytes.Length);
-                proc.StandardInput.BaseStream.Flush();
-                proc.StandardInput.Close();
+                string stdout = "";
+                string stderrRaw = "";
+                var stdoutThread = new Thread(() =>
+                {
+                    try { stdout = proc.StandardOutput.ReadToEnd(); } catch { }
+                }) { IsBackground = true };
+                var stderrThread = new Thread(() =>
+                {
+                    try { stderrRaw = proc.StandardError.ReadToEnd(); } catch { }
+                }) { IsBackground = true };
+                stdoutThread.Start();
+                stderrThread.Start();
+
+                WriteStdinUtf8NoBom(proc, body);
 
                 if (!proc.WaitForExit(limit))
                 {
                     try { proc.Kill(); } catch { }
                     proc.WaitForExit();
+                    stdoutThread.Join(500);
+                    stderrThread.Join(500);
                     throw new AdapterException("Game adapter hook '" + hook + "' timed out after " + limit + "ms");
                 }
                 proc.WaitForExit();
-                string stdout = stdoutTask.GetAwaiter().GetResult();
-                string stderr = RedactText(stderrTask.GetAwaiter().GetResult(), secrets);
+                stdoutThread.Join(2000);
+                stderrThread.Join(2000);
+                string stderr = RedactText(stderrRaw, secrets);
 
                 if (proc.ExitCode != 0)
                     throw new AdapterException("Game adapter hook '" + hook + "' exited with code " + proc.ExitCode + ": " + stderr.Trim());
@@ -235,48 +299,64 @@ namespace Psylaunch
                 catch (Exception ex) { throw new AdapterException("Failed to start game adapter for 'prepare_install': " + RedactText(ex.Message, secrets)); }
 
                 IDictionary<string, object> doneEvent = null;
-                var stderrTask = proc.StandardError.ReadToEndAsync();
-                var stdoutTask = Task.Run(() =>
+                string stderrRaw = "";
+                Exception parseError = null;
+                var stderrThread = new Thread(() =>
                 {
-                    string line;
-                    while ((line = proc.StandardOutput.ReadLine()) != null)
+                    try { stderrRaw = proc.StandardError.ReadToEnd(); } catch { }
+                }) { IsBackground = true };
+                var stdoutThread = new Thread(() =>
+                {
+                    try
                     {
-                        line = line.Trim();
-                        if (line.Length == 0) continue;
-                        var ev = MiniJson.Parse(line) as IDictionary<string, object>;
-                        if (ev == null) throw new AdapterException("prepare_install emitted non-object NDJSON");
-                        object evTypeObj;
-                        string evType = ev.TryGetValue("event", out evTypeObj) ? evTypeObj as string : null;
-                        if (evType == "progress" && onProgress != null)
+                        string line;
+                        while ((line = proc.StandardOutput.ReadLine()) != null)
                         {
-                            object fracObj, msgObj, stepObj;
-                            double frac = ev.TryGetValue("fraction", out fracObj) && MiniJson.IsNumber(fracObj)
-                                ? Convert.ToDouble(fracObj, System.Globalization.CultureInfo.InvariantCulture) : 0.0;
-                            string msg = RedactText(ev.TryGetValue("message", out msgObj) ? msgObj as string : "", secrets);
-                            string step = ev.TryGetValue("step", out stepObj) ? stepObj as string : "";
-                            onProgress(frac, msg, step);
-                        }
-                        else if (evType == "done")
-                        {
-                            doneEvent = ev;
+                            line = line.Trim();
+                            if (line.Length == 0) continue;
+                            var ev = MiniJson.Parse(line) as IDictionary<string, object>;
+                            if (ev == null) throw new AdapterException("prepare_install emitted non-object NDJSON");
+                            object evTypeObj;
+                            string evType = ev.TryGetValue("event", out evTypeObj) ? evTypeObj as string : null;
+                            if (evType == "progress" && onProgress != null)
+                            {
+                                object fracObj, msgObj, stepObj;
+                                double frac = ev.TryGetValue("fraction", out fracObj) && MiniJson.IsNumber(fracObj)
+                                    ? Convert.ToDouble(fracObj, System.Globalization.CultureInfo.InvariantCulture) : 0.0;
+                                string msg = RedactText(ev.TryGetValue("message", out msgObj) ? msgObj as string : "", secrets);
+                                string step = RedactText(ev.TryGetValue("step", out stepObj) ? stepObj as string : "", secrets);
+                                onProgress(frac, msg, step);
+                            }
+                            else if (evType == "done")
+                            {
+                                doneEvent = ev;
+                            }
                         }
                     }
-                });
+                    catch (Exception ex)
+                    {
+                        parseError = ex;
+                    }
+                }) { IsBackground = true };
+                stderrThread.Start();
+                stdoutThread.Start();
 
-                byte[] reqBytes = new UTF8Encoding(false).GetBytes(body);
-                proc.StandardInput.BaseStream.Write(reqBytes, 0, reqBytes.Length);
-                proc.StandardInput.BaseStream.Flush();
-                proc.StandardInput.Close();
+                WriteStdinUtf8NoBom(proc, body);
 
                 if (!proc.WaitForExit(limit))
                 {
                     try { proc.Kill(); } catch { }
                     proc.WaitForExit();
+                    stdoutThread.Join(500);
+                    stderrThread.Join(500);
                     throw new AdapterException("Game adapter hook 'prepare_install' timed out after " + limit + "ms");
                 }
                 proc.WaitForExit();
-                stdoutTask.GetAwaiter().GetResult();
-                string stderr = RedactText(stderrTask.GetAwaiter().GetResult(), secrets);
+                stdoutThread.Join(2000);
+                stderrThread.Join(2000);
+                if (parseError != null)
+                    throw new AdapterException("prepare_install emitted invalid NDJSON: " + RedactText(parseError.Message, secrets));
+                string stderr = RedactText(stderrRaw, secrets);
 
                 if (proc.ExitCode != 0)
                     throw new AdapterException("prepare_install exited with code " + proc.ExitCode + ": " + stderr.Trim());
@@ -299,11 +379,25 @@ namespace Psylaunch
             if (ok)
             {
                 object resObj;
-                var res = envelope.TryGetValue("result", out resObj) ? resObj as IDictionary<string, object> : null;
+                var rawRes = envelope.TryGetValue("result", out resObj) ? resObj as IDictionary<string, object> : null;
+                var res = new Dictionary<string, object>(StringComparer.Ordinal);
+                if (rawRes != null)
+                {
+                    foreach (var kv in rawRes) res[kv.Key] = kv.Value;
+                }
+                object warnObj;
+                if (res.TryGetValue("preflightWarnings", out warnObj) && warnObj is IList<object>)
+                {
+                    var rawWarns = (IList<object>)warnObj;
+                    var cleanWarns = new List<object>(rawWarns.Count);
+                    foreach (var w in rawWarns)
+                        cleanWarns.Add(RedactText(Convert.ToString(w, System.Globalization.CultureInfo.InvariantCulture), secrets));
+                    res["preflightWarnings"] = cleanWarns;
+                }
                 return new AdapterResult
                 {
                     Ok = true,
-                    Result = res ?? new Dictionary<string, object>(StringComparer.Ordinal),
+                    Result = res,
                     Recoverable = true,
                     Stderr = stderr,
                 };

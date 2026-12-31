@@ -231,12 +231,178 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(AdapterError):
                 slow_runner.invoke("detect_game", data_dir=data_dir)
 
+    def test_strict_store_migrations_and_reload_flag(self) -> None:
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Auto-persist v1 migration immediately on load
+            store = root / "settings.json"
+            store.write_text(json.dumps({"schemaVersion": 1, "display.fpsCap": 144}), encoding="utf-8")
+            migs = list(manifest.settings_schema.get("migrations") or [])
+            drv = JsonStoreDriver(store, target_version=2, migrations=migs)
+            persisted = json.loads(store.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["schemaVersion"], 2)
+            self.assertEqual(persisted["display.frameRateCap"], 144)
+            self.assertEqual(drv.get("display.showFps"), False)
+
+            # Reject newer schemaVersion
+            future = root / "future.json"
+            future.write_text(json.dumps({"schemaVersion": 99}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                JsonStoreDriver(future, target_version=2, migrations=migs)
+
+            # Reject malformed JSON without overwriting file
+            bad = root / "bad.json"
+            bad.write_text("{bad", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                JsonStoreDriver(bad, target_version=2, migrations=migs)
+            self.assertEqual(bad.read_text(encoding="utf-8"), "{bad")
+
+            # Honor reloadOnExternalEdit: false
+            m_dir = root / "manifest"
+            m_dir.mkdir()
+            (m_dir / "strings.json").write_text(
+                json.dumps({"strings": {"t": "Tab", "s": "Sec", "c": "Ctrl"}}), encoding="utf-8"
+            )
+            (m_dir / "launcher.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "stringsFile": "strings.json",
+                        "tabs": [
+                            {
+                                "id": "main",
+                                "titleKey": "t",
+                                "kind": "settings",
+                                "sections": [
+                                    {
+                                        "id": "sec",
+                                        "titleKey": "s",
+                                        "controls": [
+                                            {
+                                                "id": "fov",
+                                                "type": "slider",
+                                                "titleKey": "c",
+                                                "default": 90,
+                                                "bind": {
+                                                    "driver": "ini",
+                                                    "file": "game.ini",
+                                                    "section": "Camera",
+                                                    "key": "Fov",
+                                                    "format": "int",
+                                                    "reloadOnExternalEdit": False,
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            no_reload_manifest = load_manifest(m_dir, platform="linux", environment="native")
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            ini_path = game_dir / "game.ini"
+            ini_path.write_text("[Camera]\nFov=95\n", encoding="utf-8")
+            sess = RuntimeSession(no_reload_manifest, data_dir, game_dir)
+            self.assertEqual(sess.get_value("fov"), 95)
+            sess.set_value("fov", 110, save=False)
+            future_ns = ini_path.stat().st_mtime_ns + 3_000_000_000
+            ini_path.write_text("[Camera]\nFov=70\n", encoding="utf-8")
+            os.utime(ini_path, ns=(future_ns, future_ns))
+            self.assertFalse(sess.reload_external_edits())
+            self.assertEqual(sess.get_value("fov"), 110)
+
+            # Boolean vs integer predicate strictness
+            from psylaunch_core.manifest import evaluate_predicate
+
+            self.assertFalse(
+                evaluate_predicate({"setting": "flag", "equals": 1}, lambda _: True, lambda _: False)
+            )
+            self.assertTrue(
+                evaluate_predicate({"setting": "flag", "notEquals": 1}, lambda _: True, lambda _: False)
+            )
+            self.assertFalse(
+                evaluate_predicate({"setting": "flag", "in": [1, 2]}, lambda _: True, lambda _: False)
+            )
+
+    def test_ini_inline_comments(self) -> None:
+        fixture = _load_golden("ini_driver.json")
+        ic = fixture["inlineComment"]
+        with tempfile.TemporaryDirectory() as td:
+            ini_path = Path(td) / "inline.ini"
+            ini_path.write_bytes(ic["initial"].encode("utf-8"))
+            drv = IniDriver(ini_path)
+            self.assertEqual(drv.get_raw("Display", "VSync"), "1")
+            self.assertEqual(drv.get_raw("Display", "SubtitleColor"), "#FFAA00")
+            drv.set_typed("Display", "VSync", False, fmt="bool_01")
+            drv.save()
+            self.assertEqual(ini_path.read_bytes().decode("utf-8"), ic["expectedAfterVsyncFalse"])
+
+    def test_adapter_redaction_and_sigterm_ignore_timeout(self) -> None:
+        secret = "ultra-secret-xyz987"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            leaky = root / "leaky.py"
+            leaky.write_text(
+                "import json, sys\n"
+                "hook = sys.argv[sys.argv.index('--json') + 1]\n"
+                f"s = {secret!r}\n"
+                "if hook == 'prepare_install':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'step': 'tok-' + s, 'message': 'msg-' + s}), flush=True)\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'prepared': True}}), flush=True)\n"
+                "elif hook == 'build_launch_plan':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'preflightWarnings': ['warn-' + s]}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            runner = GameAdapterRunner([sys.executable, str(leaky)], root)
+            seen_steps: list[str] = []
+            seen_msgs: list[str] = []
+            done = runner.stream_prepare_install(
+                data_dir=td,
+                secrets=[secret],
+                on_progress=lambda _f, m, st: (seen_msgs.append(m), seen_steps.append(st)),
+            )
+            self.assertTrue(done.ok)
+            self.assertEqual(seen_steps, ["tok-[REDACTED]"])
+            self.assertEqual(seen_msgs, ["msg-[REDACTED]"])
+
+            lp_res = runner.invoke("build_launch_plan", data_dir=td, secrets=[secret])
+            self.assertTrue(lp_res.ok)
+            self.assertEqual(lp_res.result["preflightWarnings"], ["warn-[REDACTED]"])
+
+            stubborn = root / "stubborn.py"
+            stubborn.write_text(
+                "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(5)\n",
+                encoding="utf-8",
+            )
+            stubborn_runner = GameAdapterRunner([sys.executable, str(stubborn)], root, timeout_ms=250)
+            with self.assertRaises(AdapterError):
+                stubborn_runner.invoke("detect_game", data_dir=td)
+
     def test_safe_path_rejects_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for bad in ("../secret.json", "/etc/passwd", "sub\\file.json", "C:/foo.json"):
                 with self.assertRaises(ManifestError):
                     resolve_safe_path(root, bad, "test")
+            outside = root.parent / f"{root.name}-outside.ini"
+            outside.write_text("secret=1\n", encoding="utf-8")
+            link = root / "escape.ini"
+            try:
+                os.symlink(outside, link)
+                with self.assertRaises(ManifestError):
+                    resolve_safe_path(root, "escape.ini", "test")
+            finally:
+                if link.is_symlink():
+                    link.unlink()
+                if outside.exists():
+                    outside.unlink()
 
 
 if __name__ == "__main__":

@@ -15,6 +15,44 @@ public enum AtomicFiles {
     }
 }
 
+public enum CanonicalFormat {
+    public static func formatNumber(_ value: Double) -> String {
+        let num = value == 0.0 ? 0.0 : value
+        if num.isFinite && num.rounded(.towardZero) == num && abs(num) < 1e15 {
+            return String(Int64(num))
+        }
+        return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), num)
+    }
+
+    public static func mapKey(_ value: Any) -> String? {
+        if let b = JsonValues.asBool(value) { return b ? "true" : "false" }
+        if value is NSNull { return "null" }
+        if let s = value as? String { return s }
+        if let n = JsonValues.asNumber(value) { return formatNumber(n) }
+        return nil
+    }
+
+    public static func splitIniValueAndComment(_ afterEq: String) -> (value: String, commentSuffix: String) {
+        let chars = Array(afterEq)
+        var inQuotes = false
+        for idx in chars.indices {
+            let ch = chars[idx]
+            if ch == "\"" && (idx == 0 || chars[idx - 1] != "\\") {
+                inQuotes.toggle()
+            } else if !inQuotes && idx > 0 && (ch == ";" || ch == "#") && (chars[idx - 1] == " " || chars[idx - 1] == "\t") {
+                var ws = idx - 1
+                while ws > 0 && (chars[ws - 1] == " " || chars[ws - 1] == "\t") {
+                    ws -= 1
+                }
+                let val = String(chars[..<ws]).trimmingCharacters(in: .whitespaces)
+                let suffix = String(chars[ws...])
+                return (val, suffix)
+            }
+        }
+        return (afterEq.trimmingCharacters(in: .whitespaces), "")
+    }
+}
+
 public final class JsonStoreDriver {
     public let url: URL
     public let targetVersion: Int
@@ -22,24 +60,35 @@ public final class JsonStoreDriver {
     public private(set) var data: [String: Any]
     private var ephemeral: [String: Any] = [:]
 
-    public init(url: URL, targetVersion: Int = 1, migrations: [[String: Any]] = []) {
+    public init(url: URL, targetVersion: Int = 1, migrations: [[String: Any]] = []) throws {
         self.url = url
         self.targetVersion = max(1, targetVersion)
         self.migrations = migrations
         self.data = ["schemaVersion": max(1, targetVersion)]
-        try? load()
+        try load()
+    }
+
+    private static func parseSchemaVersion(_ input: [String: Any]) throws -> Int {
+        guard let raw = input["schemaVersion"] else { return 1 }
+        guard let num = JsonValues.asNumber(raw), num.isFinite, num.rounded(.towardZero) == num, num >= 1 else {
+            throw ManifestError("Settings store schemaVersion must be an integer >= 1")
+        }
+        return Int(num)
     }
 
     public static func applyMigrations(
         _ input: [String: Any],
         targetVersion: Int,
         migrations: [[String: Any]]
-    ) -> [String: Any] {
+    ) throws -> [String: Any] {
         var out = input
-        var cur = JsonValues.asInt(out["schemaVersion"]) ?? 1
+        var cur = try parseSchemaVersion(out)
+        if cur > targetVersion {
+            throw ManifestError("Settings store schemaVersion \(cur) is newer than supported version \(targetVersion)")
+        }
         var bySrc: [Int: [String: Any]] = [:]
         for mig in migrations {
-            if let src = JsonValues.asInt(mig["fromVersion"]) {
+            if let rawFrom = mig["fromVersion"], !JsonValues.isBool(rawFrom), let src = JsonValues.asInt(rawFrom) {
                 bySrc[src] = mig
             }
         }
@@ -61,11 +110,12 @@ public final class JsonStoreDriver {
                         out.removeValue(forKey: key)
                     }
                 case "mapValues":
-                    if let key = op["key"] as? String, let mapping = op["mapping"] as? [String: Any], let curVal = out[key] {
-                        let lookup = String(describing: curVal)
-                        if let mapped = mapping[lookup] {
-                            out[key] = mapped
-                        }
+                    if let key = op["key"] as? String,
+                       let mapping = op["mapping"] as? [String: Any],
+                       let curVal = out[key],
+                       let lookup = CanonicalFormat.mapKey(curVal),
+                       let mapped = mapping[lookup] {
+                        out[key] = mapped
                     }
                 default:
                     break
@@ -73,7 +123,10 @@ public final class JsonStoreDriver {
             }
             cur = JsonValues.asInt(mig["toVersion"]) ?? targetVersion
         }
-        out["schemaVersion"] = cur >= targetVersion ? targetVersion : cur
+        guard cur == targetVersion else {
+            throw ManifestError("Incomplete migration from schemaVersion \(cur) to \(targetVersion)")
+        }
+        out["schemaVersion"] = targetVersion
         return out
     }
 
@@ -84,10 +137,13 @@ public final class JsonStoreDriver {
         }
         let raw = try Data(contentsOf: url)
         guard let obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-            data = ["schemaVersion": targetVersion]
-            return
+            throw ManifestError("\(url.path): settings store root must be a JSON object")
         }
-        data = Self.applyMigrations(obj, targetVersion: targetVersion, migrations: migrations)
+        let origVersion = try Self.parseSchemaVersion(obj)
+        data = try Self.applyMigrations(obj, targetVersion: targetVersion, migrations: migrations)
+        if origVersion < targetVersion {
+            try save()
+        }
     }
 
     public func get(_ key: String, fallback: Any? = nil) -> Any? {
@@ -198,14 +254,21 @@ public final class IniDriver {
         guard let idx = findLine(section: section, key: key).index else { return nil }
         let line = lines[idx]
         guard let eq = line.firstIndex(of: "=") else { return nil }
-        return line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        return CanonicalFormat.splitIniValueAndComment(String(line[line.index(after: eq)...])).value
     }
 
     public func setRaw(section: String, key: String, value: String) {
         let found = findLine(section: section, key: key)
         let entry = "\(key)=\(value)"
         if let idx = found.index {
-            lines[idx] = entry
+            let line = lines[idx]
+            let comment: String
+            if let eq = line.firstIndex(of: "=") {
+                comment = CanonicalFormat.splitIniValueAndComment(String(line[line.index(after: eq)...])).commentSuffix
+            } else {
+                comment = ""
+            }
+            lines[idx] = "\(entry)\(comment)"
             return
         }
         if !found.sectionFound && !section.isEmpty {
@@ -232,12 +295,10 @@ public final class IniDriver {
         case "int":
             return String(Int(JsonValues.asNumber(value) ?? 0))
         case "float":
-            let num = JsonValues.asNumber(value) ?? 0
-            if num.rounded() == num { return String(Int(num)) }
-            return String(format: "%g", num)
+            return CanonicalFormat.formatNumber(JsonValues.asNumber(value) ?? 0)
         case "scaled_int":
             let num = JsonValues.asNumber(value) ?? 0
-            return String(Int((num * scale).rounded()))
+            return String(Int64((num * scale).rounded(.toNearestOrEven)))
         default:
             return value.map { String(describing: $0) } ?? ""
         }
@@ -304,7 +365,7 @@ public final class RuntimeSession {
         let storeURL = try ManifestLoader.resolveSafePath(baseDir: self.dataDir, relPath: storeRel, fieldName: "settingsSchema.storeFile")
         let version = JsonValues.asInt(schema["version"]) ?? 1
         let migrations = (schema["migrations"] as? [[String: Any]]) ?? []
-        self.jsonStore = JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
+        self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
     }
 
     private func iniFor(_ relFile: String) throws -> IniDriver {
@@ -315,10 +376,27 @@ public final class RuntimeSession {
         return created
     }
 
+    private func externalReloadDisabledURLs() -> Set<URL> {
+        var disabled = Set<URL>()
+        for ctrl in manifest.controlsById.values {
+            guard let bind = ctrl.bind,
+                  (bind["driver"] as? String) == "ini",
+                  let file = bind["file"] as? String,
+                  JsonValues.asBool(bind["reloadOnExternalEdit"]) == false,
+                  let url = try? ManifestLoader.resolveSafePath(baseDir: gameDir, relPath: file, fieldName: "bind.file") else {
+                continue
+            }
+            disabled.insert(url)
+        }
+        return disabled
+    }
+
     public func reloadExternalEdits() -> Bool {
+        let disabled = externalReloadDisabledURLs()
         var changed = false
-        for drv in iniDrivers.values where drv.reloadIfModified() {
-            changed = true
+        for (url, drv) in iniDrivers {
+            if disabled.contains(url) { continue }
+            if drv.reloadIfModified() { changed = true }
         }
         return changed
     }

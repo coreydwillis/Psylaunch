@@ -193,7 +193,7 @@ class GameAdapterRunner:
                         on_progress(
                             float(event.get("fraction") or 0.0),
                             redact_text(str(event.get("message") or ""), secrets),
-                            str(event.get("step") or ""),
+                            redact_text(str(event.get("step") or ""), secrets),
                         )
                     elif ev_type == "done":
                         done_event = event
@@ -224,7 +224,10 @@ def _parse_envelope(envelope: dict[str, Any], secrets: list[str] | None, safe_st
     if envelope.get("protocolVersion") != PROTOCOL_VERSION:
         raise AdapterError(f"Unsupported adapter protocolVersion: {envelope.get('protocolVersion')!r}")
     if envelope.get("ok"):
-        return AdapterResult(ok=True, result=envelope.get("result") or {}, stderr=safe_stderr)
+        result = dict(envelope.get("result") or {})
+        if isinstance(result.get("preflightWarnings"), list):
+            result["preflightWarnings"] = [redact_text(str(w), secrets) for w in result["preflightWarnings"]]
+        return AdapterResult(ok=True, result=result, stderr=safe_stderr)
     err = envelope.get("error") or {}
     return AdapterResult(
         ok=False,

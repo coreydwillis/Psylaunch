@@ -125,6 +125,18 @@ class ResolvedManifest:
         return None
 
 
+def _json_equals(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(float(a) - float(b)) < 1e-9
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equals(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equals(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+
 def evaluate_predicate(
     pred: dict[str, Any] | None,
     get_setting: Callable[[str], Any],
@@ -135,11 +147,11 @@ def evaluate_predicate(
         return True
     if "setting" in pred:
         actual = get_setting(str(pred["setting"]))
-        if "equals" in pred and actual != pred["equals"]:
+        if "equals" in pred and not _json_equals(actual, pred["equals"]):
             return False
-        if "notEquals" in pred and actual == pred["notEquals"]:
+        if "notEquals" in pred and _json_equals(actual, pred["notEquals"]):
             return False
-        if "in" in pred and actual not in pred["in"]:
+        if "in" in pred and not any(_json_equals(actual, item) for item in pred["in"]):
             return False
         return True
     if "capability" in pred:

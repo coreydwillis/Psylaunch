@@ -515,7 +515,7 @@ namespace Psylaunch
             }
 
             var homeRowsOut = new List<object>();
-            long homeOrder = 1;
+            long homeOrder = 2;
             if (manifest.Home != null && manifest.Home.Rows != null)
             {
                 foreach (var row in manifest.Home.Rows)
@@ -577,6 +577,7 @@ namespace Psylaunch
                                 { "subtitle", manifest.ProductSubtitle },
                                 { "version", manifest.ProductVersion },
                                 { "menuLabel", UiStr(manifest, "ui.home.menu", "Menu") },
+                                { "tabOrder", 0L },
                                 { "accessibleLabel", (manifest.ProductName + " v" + manifest.ProductVersion).Trim() },
                             }
                         },
@@ -592,7 +593,7 @@ namespace Psylaunch
                                 { "subtitle", manifest.Home != null ? manifest.Home.LaunchSubtitle : "" },
                                 { "enabled", launchState == "idle" },
                                 { "state", launchState },
-                                { "tabOrder", 0L },
+                                { "tabOrder", 1L },
                                 { "accessibleLabel", manifest.Home != null ? manifest.Home.LaunchTitle : "" },
                                 { "accessibleDescription", manifest.Home != null ? manifest.Home.LaunchSubtitle : "" },
                             }

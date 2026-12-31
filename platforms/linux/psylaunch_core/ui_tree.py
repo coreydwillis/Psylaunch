@@ -427,7 +427,7 @@ def build_ui_tree(
         )
 
     home_rows_out: list[dict[str, Any]] = []
-    home_order = 1
+    home_order = 2
     for row in manifest.home.rows:
         r_vis = session.is_visible(row.visible_when)
         r_enabled = session.evaluate_predicate(row.enabled_when) if hasattr(session, "evaluate_predicate") else (
@@ -477,6 +477,7 @@ def build_ui_tree(
                 "subtitle": manifest.product_subtitle,
                 "version": manifest.product_version,
                 "menuLabel": ui.get("ui.home.menu", "Menu"),
+                "tabOrder": 0,
                 "accessibleLabel": f"{manifest.product_name} v{manifest.product_version}".strip(),
             },
             "updateBar": {
@@ -488,7 +489,7 @@ def build_ui_tree(
                 "subtitle": manifest.home.launch_subtitle,
                 "enabled": launch_state == "idle",
                 "state": launch_state,
-                "tabOrder": 0,
+                "tabOrder": 1,
                 "accessibleLabel": manifest.home.launch_title,
                 "accessibleDescription": manifest.home.launch_subtitle,
             },

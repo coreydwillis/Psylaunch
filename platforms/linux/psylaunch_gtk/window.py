@@ -267,6 +267,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         menu_model.append(self.ui.get("ui.home.menu.open_game_folder", "Open Game Folder"), "win.open-game-folder")
         menu_model.append(self.ui.get("ui.home.menu.about", "About"), "win.about")
         menu_btn = Gtk.MenuButton(label=self.ui.get("ui.home.menu", "Menu"), menu_model=menu_model, valign=Gtk.Align.CENTER)
+        self.menu_btn = menu_btn
         hero.append(menu_btn)
         col.append(hero)
 
@@ -582,7 +583,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self.show_page(spec.action_target)
         elif spec.action_kind == "launch_mode":
             self._start_game()
-        elif spec.action_kind == "open_link" and spec.action_target:
+        elif spec.action_kind == "open_link" and spec.action_target.startswith("https://"):
             Gio.AppInfo.launch_default_for_uri(spec.action_target, None)
 
     def _on_control_action(self, binding: ControlBinding) -> None:
@@ -676,6 +677,46 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._refresh_all()
         return False
 
+    @staticmethod
+    def _has_focusable_descendant(widget: Gtk.Widget) -> bool:
+        stack = [widget]
+        while stack:
+            cur = stack.pop()
+            if not cur.get_visible():
+                continue
+            if cur is not widget and cur.get_focusable():
+                return True
+            ch = cur.get_first_child()
+            while ch is not None:
+                stack.append(ch)
+                ch = ch.get_next_sibling()
+        return False
+
+    def _observe_gtk_focus_order(self, root: Gtk.Widget | None, targets: list[Gtk.Widget]) -> dict[int, int]:
+        if root is None:
+            return {}
+        target_ids = {id(t) for t in targets}
+        order_map: dict[int, int] = {}
+        next_idx = 0
+
+        def _visit(w: Gtk.Widget) -> None:
+            nonlocal next_idx
+            if not w.get_visible():
+                return
+            wid = id(w)
+            if wid in target_ids and wid not in order_map:
+                if w.get_focusable() or self._has_focusable_descendant(w):
+                    order_map[wid] = next_idx
+                    next_idx += 1
+                    return
+            ch = w.get_first_child()
+            while ch is not None:
+                _visit(ch)
+                ch = ch.get_next_sibling()
+
+        _visit(root)
+        return order_map
+
     def build_verified_ui_tree(self) -> dict[str, Any]:
         tree = build_ui_tree(
             self.session,
@@ -686,18 +727,41 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             update_visible=bool(self.update_bar.get_visible()),
             update_message=self.update_label.get_text(),
         )
-        # Overlay live GTK widget accessibility properties where built
+        # Overlay live GTK widget accessibility and observed focus-order properties
+        nav_targets = [self._nav_rows[n["id"]] for n in tree["navigation"] if n["id"] in self._nav_rows]
+        nav_order = self._observe_gtk_focus_order(self.nav_list, nav_targets)
         for nav in tree["navigation"]:
             row = self._nav_rows.get(nav["id"])
             if row is not None:
                 nav["visible"] = bool(row.get_visible())
+                nav["tabOrder"] = nav_order.get(id(row), -1) if nav["visible"] else -1
+
+        home_row_widgets = [self._home_rows[r["id"]][0] for r in tree["home"]["rows"] if r["id"] in self._home_rows]
+        home_targets: list[Gtk.Widget] = [self.menu_btn, self.launch_btn, *home_row_widgets, self.btn_choose_game]
+        home_order = self._observe_gtk_focus_order(self.stack.get_child_by_name("home"), home_targets)
+        tree["home"]["hero"]["tabOrder"] = home_order.get(id(self.menu_btn), -1)
+        tree["home"]["launchButton"]["tabOrder"] = home_order.get(id(self.launch_btn), -1)
+        for r in tree["home"]["rows"]:
+            pair = self._home_rows.get(r["id"])
+            if pair is not None:
+                r["tabOrder"] = home_order.get(id(pair[0]), -1) if pair[0].get_visible() else -1
+        tree["home"]["gameCopyFooter"]["tabOrder"] = home_order.get(id(self.btn_choose_game), -1)
+
         for tab in tree["tabs"]:
+            tab_targets: list[Gtk.Widget] = []
+            for sec in tab["sections"]:
+                for ctrl in sec["controls"]:
+                    rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
+                    if rc is not None:
+                        tab_targets.append(rc.focus_widget)
+            tab_order = self._observe_gtk_focus_order(self.stack.get_child_by_name(tab["id"]), tab_targets)
             for sec in tab["sections"]:
                 for ctrl in sec["controls"]:
                     rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
                     if rc is not None:
                         ctrl["visible"] = bool(rc.widget.get_visible())
                         ctrl["enabled"] = bool(rc.widget.get_sensitive())
+                        ctrl["tabOrder"] = tab_order.get(id(rc.focus_widget), -1) if ctrl["visible"] else -1
                         ctrl["accessibleLabel"] = rc.accessible_label
                         ctrl["accessibleDescription"] = rc.accessible_description
         return tree

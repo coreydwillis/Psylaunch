@@ -214,6 +214,7 @@ struct MainLauncherView: View {
                         .disabled(vm.launchState != .idle || !vm.session.isVisible(row.enabledWhen))
                         .accessibilityLabel(row.title)
                         .accessibilityHint(row.subtitle)
+                        .accessibilityIdentifier("home_row_\(row.id)")
                         if idx + 1 < rows.count { Divider().padding(.leading, 50) }
                     }
                 }
@@ -232,6 +233,7 @@ struct MainLauncherView: View {
                         vm.chooseGameFolder()
                     }
                     .buttonStyle(.bordered)
+                    .accessibilityIdentifier("home_choose_game")
                 }
                 .padding(14)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -286,6 +288,7 @@ struct MainLauncherView: View {
             }
             .menuStyle(.borderedButton)
             .fixedSize()
+            .accessibilityIdentifier("home_menu")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 20)
@@ -335,7 +338,7 @@ struct MainLauncherView: View {
         .keyboardShortcut(.defaultAction)
         .accessibilityLabel(title)
         .accessibilityHint(vm.manifest.home.launchSubtitle)
-        .accessibilityIdentifier("launch_button")
+        .accessibilityIdentifier("home_launch")
     }
 
     private func settingsTabView(_ tab: TabSpec) -> some View {

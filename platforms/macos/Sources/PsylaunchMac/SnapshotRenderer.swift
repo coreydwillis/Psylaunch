@@ -36,7 +36,6 @@ enum SnapshotRenderer {
         window.title = vm.manifest.productName
         window.isReleasedWhenClosed = false
         window.contentView = hosting
-        window.appearance = NSApp.appearance
         window.setContentSize(size)
         window.center()
         return window
@@ -44,6 +43,142 @@ enum SnapshotRenderer {
 
     private static func walkLayoutProblems(view: NSView, pageId: String) -> [String] {
         UITreeBuilder.findAppKitLayoutProblems(in: view, pageId: pageId)
+    }
+
+    private static func collectLiveIdentifierFrames(in window: NSWindow) -> [String: NSRect] {
+        var frames: [String: NSRect] = [:]
+        guard let root = window.contentView else { return frames }
+        root.layoutSubtreeIfNeeded()
+
+        var viewStack: [NSView] = [root]
+        while let cur = viewStack.popLast() {
+            if cur.isHidden || cur.alphaValue <= 0.01 { continue }
+            let ident = cur.accessibilityIdentifier()
+            if !ident.isEmpty {
+                let winRect = cur.convert(cur.bounds, to: nil)
+                let screenRect = window.convertToScreen(winRect)
+                if screenRect.width > 1 && screenRect.height > 1 && frames[ident] == nil {
+                    frames[ident] = screenRect
+                }
+            }
+            for sub in cur.subviews { viewStack.append(sub) }
+        }
+
+        var visited = Set<ObjectIdentifier>()
+        var a11yStack: [Any] = [root]
+        while let item = a11yStack.popLast() {
+            let obj = item as AnyObject
+            let oid = ObjectIdentifier(obj)
+            if visited.contains(oid) { continue }
+            visited.insert(oid)
+            if let el = item as? NSAccessibilityProtocol {
+                let ident = el.accessibilityIdentifier()
+                if !ident.isEmpty, frames[ident] == nil {
+                    let fr = el.accessibilityFrame()
+                    if fr.width > 1 && fr.height > 1 {
+                        frames[ident] = fr
+                    }
+                }
+                if let children = el.accessibilityChildren() {
+                    for ch in children { a11yStack.append(ch) }
+                }
+            }
+        }
+        return frames
+    }
+
+    private static func assignObservedOrder(_ ids: [String], frames: [String: NSRect]) -> [String: Int]? {
+        guard ids.allSatisfy({ frames[$0] != nil }) else { return nil }
+        let sorted = ids.sorted { a, b in
+            let ra = frames[a]!
+            let rb = frames[b]!
+            let ya = Int((ra.maxY / 6.0).rounded())
+            let yb = Int((rb.maxY / 6.0).rounded())
+            if ya != yb { return ya > yb }
+            return Int((ra.minX / 6.0).rounded()) < Int((rb.minX / 6.0).rounded())
+        }
+        var order: [String: Int] = [:]
+        for (idx, ident) in sorted.enumerated() {
+            order[ident] = idx
+        }
+        return order
+    }
+
+    static func buildVerifiedUITree(vm: LauncherViewModel, window: NSWindow) -> [String: Any] {
+        var tree = vm.buildUITree()
+        vm.showPage("home")
+        pumpRunLoop(seconds: 0.2)
+        let homeFrames = collectLiveIdentifierFrames(in: window)
+
+        if var navList = tree["navigation"] as? [[String: Any]] {
+            let visIds = navList.compactMap { ($0["visible"] as? Bool) == true ? "nav_\($0["id"] as? String ?? "")" : nil }
+            if let navOrder = assignObservedOrder(visIds, frames: homeFrames) {
+                for i in 0..<navList.count {
+                    let nid = "nav_\(navList[i]["id"] as? String ?? "")"
+                    navList[i]["tabOrder"] = navOrder[nid] ?? -1
+                }
+                tree["navigation"] = navList
+            }
+        }
+
+        if var homeDict = tree["home"] as? [String: Any] {
+            var rows = (homeDict["rows"] as? [[String: Any]]) ?? []
+            var homeIds = ["home_menu", "home_launch"]
+            for r in rows where (r["visible"] as? Bool) == true {
+                homeIds.append("home_row_\(r["id"] as? String ?? "")")
+            }
+            homeIds.append("home_choose_game")
+            if let homeOrder = assignObservedOrder(homeIds, frames: homeFrames) {
+                if var hero = homeDict["hero"] as? [String: Any] {
+                    hero["tabOrder"] = homeOrder["home_menu"] ?? -1
+                    homeDict["hero"] = hero
+                }
+                if var launch = homeDict["launchButton"] as? [String: Any] {
+                    launch["tabOrder"] = homeOrder["home_launch"] ?? -1
+                    homeDict["launchButton"] = launch
+                }
+                for i in 0..<rows.count {
+                    let rid = "home_row_\(rows[i]["id"] as? String ?? "")"
+                    rows[i]["tabOrder"] = homeOrder[rid] ?? -1
+                }
+                homeDict["rows"] = rows
+                if var footer = homeDict["gameCopyFooter"] as? [String: Any] {
+                    footer["tabOrder"] = homeOrder["home_choose_game"] ?? -1
+                    homeDict["gameCopyFooter"] = footer
+                }
+                tree["home"] = homeDict
+            }
+        }
+
+        if var tabs = tree["tabs"] as? [[String: Any]] {
+            for ti in 0..<tabs.count {
+                guard let tabId = tabs[ti]["id"] as? String,
+                      (tabs[ti]["visible"] as? Bool) == true,
+                      var sections = tabs[ti]["sections"] as? [[String: Any]] else { continue }
+                vm.showPage(tabId)
+                pumpRunLoop(seconds: 0.15)
+                let tabFrames = collectLiveIdentifierFrames(in: window)
+                var visCtrlIds: [String] = []
+                for sec in sections {
+                    for ctrl in (sec["controls"] as? [[String: Any]]) ?? [] where (ctrl["visible"] as? Bool) == true {
+                        visCtrlIds.append("ctrl_\(ctrl["id"] as? String ?? "")")
+                    }
+                }
+                if let tabOrder = assignObservedOrder(visCtrlIds, frames: tabFrames) {
+                    for si in 0..<sections.count {
+                        guard var ctrls = sections[si]["controls"] as? [[String: Any]] else { continue }
+                        for ci in 0..<ctrls.count {
+                            let cid = "ctrl_\(ctrls[ci]["id"] as? String ?? "")"
+                            ctrls[ci]["tabOrder"] = tabOrder[cid] ?? -1
+                        }
+                        sections[si]["controls"] = ctrls
+                    }
+                    tabs[ti]["sections"] = sections
+                }
+            }
+            tree["tabs"] = tabs
+        }
+        return tree
     }
 
     static func capture(vm: LauncherViewModel, into outDir: URL, theme: String) throws -> Int32 {

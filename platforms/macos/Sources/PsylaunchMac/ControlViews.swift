@@ -71,7 +71,7 @@ struct GenericControlRow: View {
             .disabled(!desc.enabled)
             .accessibilityLabel(desc.title)
             .accessibilityHint(a11yDesc)
-            .accessibilityIdentifier(desc.id)
+            .accessibilityIdentifier("ctrl_\(desc.id)")
             .sheet(isPresented: $showRebindSheet) {
                 RebindSheetView(desc: desc, vm: vm)
             }

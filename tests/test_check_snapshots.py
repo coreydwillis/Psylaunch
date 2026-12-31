@@ -123,6 +123,25 @@ class CheckSnapshotsTests(unittest.TestCase):
             self.assertIn("win_only", win_pages)
             self.assertNotIn("hidden_tab", win_pages)
 
+    def test_uniform_rgb_png_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            self._populate(folder)
+            def chunk(ctype: bytes, payload: bytes) -> bytes:
+                crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+                return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+            # Uniform (1, 2, 3) RGB has 4 filtered byte values (0, 1, 2, 3) yet only 1 decoded pixel color
+            raw_rows = bytearray()
+            for _y in range(60):
+                raw_rows.append(0)
+                raw_rows.extend(b"\x01\x02\x03" * 80)
+            ihdr = struct.pack(">IIBBBBB", 80, 60, 8, 2, 0, 0, 0)
+            (folder / "linux-home-light.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw_rows))) + chunk(b"IEND", b"")
+            )
+            errors, _ = check_snapshots.validate_snapshot_dir(DEMO_DIR, "linux", folder, min_width=64, min_height=48)
+            self.assertTrue(any("blank/uniform" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

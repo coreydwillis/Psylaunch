@@ -506,7 +506,7 @@ namespace Psylaunch.Shell
 
             if (type == "ordered_list")
             {
-                var subPanel = new Panel { BackColor = Theme.Card };
+                var subPanel = new Panel { BackColor = Theme.Card, TabStop = true };
                 return new RowCard(binding, subPanel, new List<Control>(), subPanel, v =>
                 {
                     RebuildOrderedSubPanel(subPanel, v as IList<object>, binding, ui, apply);

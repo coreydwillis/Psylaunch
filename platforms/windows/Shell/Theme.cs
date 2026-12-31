@@ -546,12 +546,19 @@ namespace Psylaunch.Shell
             Height = Theme.S(32);
             Cursor = Cursors.Hand;
             TabStop = true;
+            AccessibleRole = AccessibleRole.Grouping;
+        }
+
+        void SyncAccessibleText()
+        {
+            Text = (_selectedIndex >= 0 && _selectedIndex < _labels.Count) ? _labels[_selectedIndex] : "";
         }
 
         public void SetItems(IList<string> labels)
         {
             _labels.Clear();
             _labels.AddRange(labels);
+            SyncAccessibleText();
             int w = IdealWidth();
             Size = new Size(w, Theme.S(32));
             Invalidate();
@@ -647,6 +654,7 @@ namespace Psylaunch.Shell
                 if (_selectedIndex != value)
                 {
                     _selectedIndex = value;
+                    SyncAccessibleText();
                     Invalidate();
                     var h = SelectedIndexChanged;
                     if (h != null) h(this, EventArgs.Empty);
@@ -657,11 +665,37 @@ namespace Psylaunch.Shell
         public void SetSelectedSilent(int idx)
         {
             _selectedIndex = Math.Max(0, Math.Min(Math.Max(0, _labels.Count - 1), idx));
+            SyncAccessibleText();
             Invalidate();
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            Keys code = keyData & Keys.KeyCode;
+            if (code == Keys.Left || code == Keys.Right || code == Keys.Up || code == Keys.Down || code == Keys.Home || code == Keys.End)
+                return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (_labels.Count > 0)
+            {
+                if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Up) { SelectedIndex = Math.Max(0, _selectedIndex - 1); e.Handled = true; }
+                else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Down) { SelectedIndex = Math.Min(_labels.Count - 1, _selectedIndex + 1); e.Handled = true; }
+                else if (e.KeyCode == Keys.Home) { SelectedIndex = 0; e.Handled = true; }
+                else if (e.KeyCode == Keys.End) { SelectedIndex = _labels.Count - 1; e.Handled = true; }
+                else if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { SelectedIndex = (_selectedIndex + 1) % _labels.Count; e.Handled = true; }
+            }
+            base.OnKeyDown(e);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            Focus();
             if (_labels.Count > 0)
             {
                 int h;
@@ -680,7 +714,7 @@ namespace Psylaunch.Shell
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.ControlRadius, Theme.ControlDisabled, Theme.ControlStroke);
+            Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.ControlRadius, Theme.ControlDisabled, Focused ? Theme.Accent : Theme.ControlStroke);
             if (_labels.Count == 0) return;
             int h;
             var rects = ComputeSegmentRects(Width, out h);

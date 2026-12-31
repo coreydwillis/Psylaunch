@@ -430,6 +430,7 @@ def build_control_widget(
     if ctype == "ordered_list":
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         header = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
+        header.set_focusable(True)
         list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         container.append(header)
         container.append(list_box)

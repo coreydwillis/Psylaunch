@@ -373,6 +373,7 @@ namespace Psylaunch.Shell
             RebuildHostingPage();
 
             LayoutChrome();
+            foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
             LayoutActivePage();
         }
 
@@ -401,9 +402,11 @@ namespace Psylaunch.Shell
                 _navContainer.Visible = true;
                 _navContainer.SetBounds(Theme.S(6), belowSearch, Math.Max(Theme.S(60), sw - Theme.S(12)), Math.Max(Theme.S(40), _sidebar.ClientSize.Height - belowSearch - sp));
                 int ny = 0;
+                int navTabIdx = 0;
                 foreach (Control c in _navContainer.Controls)
                 {
                     if (!c.Visible) continue;
+                    c.TabIndex = navTabIdx++;
                     c.SetBounds(0, ny, _navContainer.ClientSize.Width, Theme.S(38));
                     ny += Theme.S(40);
                 }
@@ -667,9 +670,41 @@ namespace Psylaunch.Shell
                     if (_navItems.TryGetValue((string)d["id"], out nav))
                     {
                         d["visible"] = nav.DesiredVisible;
+                        d["tabOrder"] = (nav.DesiredVisible && nav.TabStop) ? (object)(long)nav.TabIndex : -1L;
                         d["accessibleLabel"] = nav.AccessibleName ?? d["accessibleLabel"];
                     }
                 }
+            }
+            var homeDict = tree["home"] as IDictionary<string, object>;
+            if (homeDict != null)
+            {
+                var heroDict = homeDict["hero"] as IDictionary<string, object>;
+                if (heroDict != null)
+                    heroDict["tabOrder"] = _homePanel.BtnMenu.TabStop ? (long)_homePanel.BtnMenu.TabIndex : -1L;
+                var launchDict = homeDict["launchButton"] as IDictionary<string, object>;
+                if (launchDict != null)
+                    launchDict["tabOrder"] = _homePanel.LaunchBtn.TabStop ? (long)_homePanel.LaunchBtn.TabIndex : -1L;
+                var rowDicts = homeDict["rows"] as IList<object>;
+                if (rowDicts != null)
+                {
+                    foreach (var rObj in rowDicts)
+                    {
+                        var rd = rObj as IDictionary<string, object>;
+                        if (rd == null) continue;
+                        string rid = (string)rd["id"];
+                        foreach (var card in _homePanel.RowCards)
+                        {
+                            if (card.Spec.Id == rid)
+                            {
+                                rd["tabOrder"] = (card.Visible && card.TabStop) ? (object)(long)card.TabIndex : -1L;
+                                break;
+                            }
+                        }
+                    }
+                }
+                var footerDict = homeDict["gameCopyFooter"] as IDictionary<string, object>;
+                if (footerDict != null)
+                    footerDict["tabOrder"] = _homePanel.BtnChooseGame.TabStop ? (long)_homePanel.BtnChooseGame.TabIndex : -1L;
             }
             var tabs = tree["tabs"] as IList<object>;
             if (tabs != null)
@@ -694,6 +729,7 @@ namespace Psylaunch.Shell
                             {
                                 cd["visible"] = rc.DesiredVisible;
                                 cd["enabled"] = rc.Enabled;
+                                cd["tabOrder"] = (rc.DesiredVisible && rc.FocusTarget.TabStop) ? (object)(long)rc.FocusTarget.TabIndex : -1L;
                                 cd["accessibleLabel"] = rc.VerifiedAccessibleLabel;
                                 cd["accessibleDescription"] = rc.VerifiedAccessibleDescription;
                             }

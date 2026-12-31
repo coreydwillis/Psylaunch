@@ -204,10 +204,10 @@ def diff_trees(
 
     # Home parity
     for section, fields in (
-        ("hero", ("title", "eyebrow", "subtitle", "version", "menuLabel", "accessibleLabel")),
+        ("hero", ("title", "eyebrow", "subtitle", "version", "menuLabel", "tabOrder", "accessibleLabel")),
         ("updateBar", ("visible", "message")),
-        ("launchButton", ("title", "subtitle", "enabled", "state", "accessibleLabel", "accessibleDescription")),
-        ("gameCopyFooter", ("statusTitle", "statusSubtitle", "buttonLabel", "accessibleLabel", "accessibleDescription")),
+        ("launchButton", ("title", "subtitle", "enabled", "state", "tabOrder", "accessibleLabel", "accessibleDescription")),
+        ("gameCopyFooter", ("statusTitle", "statusSubtitle", "buttonLabel", "tabOrder", "accessibleLabel", "accessibleDescription")),
     ):
         for field in fields:
             vals = {p: ((trees[p].get("home") or {}).get(section) or {}).get(field) for p in PLATFORMS}
@@ -219,12 +219,11 @@ def diff_trees(
     for plat in PLATFORMS:
         home = trees[plat].get("home") or {}
         rows = list(home.get("rows") or [])
-        seq: list[dict[str, Any]] = [home.get("launchButton") or {}] + rows + [home.get("gameCopyFooter") or {}]
-        for entry in seq:
-            if "visible" not in entry:
-                entry = dict(entry, visible=True)
-        # Verify launchButton=0, visible rows=1..k, footer=k+1
-        focus_items = [dict(home.get("launchButton") or {}, visible=True)] + rows + [dict(home.get("gameCopyFooter") or {}, visible=True)]
+        # Verify hero Menu=0, launchButton=1, visible rows=2..k+1, footer=k+2
+        focus_items = [
+            dict(home.get("hero") or {}, visible=True),
+            dict(home.get("launchButton") or {}, visible=True),
+        ] + rows + [dict(home.get("gameCopyFooter") or {}, visible=True)]
         _check_contiguous_tab_order(focus_items, f"{plat}.home", errors)
         for item in focus_items:
             _check_a11y(item, f"{plat}.home[{item.get('id') or 'button'}]", errors)

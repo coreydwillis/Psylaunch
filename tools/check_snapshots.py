@@ -23,13 +23,73 @@ from psylaunch_core.manifest import DEFAULT_STD_PATH  # noqa: E402
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
 
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _unfilter_distinct_pixels(raw: bytes, width: int, height: int, bit_depth: int, color_type: int, interlace: int) -> int:
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type, 0)
+    if interlace != 0 or channels == 0 or bit_depth not in (8, 16):
+        step = max(1, len(raw) // 20000)
+        return len(set(raw[::step]))
+    bpp = channels * (bit_depth // 8)
+    stride = width * bpp
+    row_len = 1 + stride
+    if len(raw) < height * row_len:
+        raise ValueError("PNG IDAT payload shorter than expected scanline size")
+    prev = bytearray(stride)
+    distinct: set[bytes] = set()
+    sample_count = min(width, 64)
+    col_indices = [((i * (width - 1)) // max(1, sample_count - 1)) * bpp for i in range(sample_count)] if sample_count > 1 else [0]
+    for y in range(height):
+        offset = y * row_len
+        ftype = raw[offset]
+        src = raw[offset + 1 : offset + row_len]
+        cur = bytearray(stride)
+        if ftype == 0:
+            cur[:] = src
+        elif ftype == 1:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (src[i] + left) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                cur[i] = (src[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (src[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                up = prev[i]
+                ul = prev[i - bpp] if i >= bpp else 0
+                cur[i] = (src[i] + _paeth(left, up, ul)) & 0xFF
+        else:
+            raise ValueError(f"Unsupported PNG filter type {ftype} at row {y}")
+        for ci in col_indices:
+            distinct.add(bytes(cur[ci : ci + bpp]))
+            if len(distinct) >= 16:
+                return len(distinct)
+        prev = cur
+    return len(distinct)
+
+
 def _read_png_info(path: Path) -> tuple[int, int, str, int]:
-    """Validate PNG signature/IHDR/IDAT and return (width, height, sha256, unique_byte_samples)."""
+    """Validate PNG signature/IHDR/IDAT and return (width, height, sha256, distinct_pixel_samples)."""
     data = path.read_bytes()
     if len(data) < 33 or data[:8] != PNG_SIG:
         raise ValueError(f"{path}: invalid PNG signature")
     pos = 8
-    width = height = 0
+    width = height = bit_depth = color_type = interlace = 0
     idat_chunks: list[bytes] = []
     saw_ihdr = False
     saw_iend = False
@@ -41,7 +101,7 @@ def _read_png_info(path: Path) -> tuple[int, int, str, int]:
         if ctype == b"IHDR":
             if length < 13:
                 raise ValueError(f"{path}: truncated IHDR")
-            width, height = struct.unpack(">II", chunk[:8])
+            width, height, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk[:13])
             saw_ihdr = True
         elif ctype == b"IDAT":
             idat_chunks.append(chunk)
@@ -53,9 +113,7 @@ def _read_png_info(path: Path) -> tuple[int, int, str, int]:
     raw = zlib.decompress(b"".join(idat_chunks))
     if not raw:
         raise ValueError(f"{path}: empty decompressed PNG payload")
-    # Sample evenly across the decoded scanline bytes to verify image is not a flat single-color blank
-    step = max(1, len(raw) // 20000)
-    samples = len(set(raw[::step]))
+    samples = _unfilter_distinct_pixels(raw, width, height, bit_depth, color_type, interlace)
     digest = hashlib.sha256(data).hexdigest()
     return width, height, digest, samples
 

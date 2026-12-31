@@ -425,7 +425,7 @@ public enum UITreeBuilder {
         }
 
         var homeRowsOut: [[String: Any]] = []
-        var homeOrder = 1
+        var homeOrder = 2
         for row in manifest.home.rows {
             let rVis = session.isVisible(row.visibleWhen)
             let rEnabled = session.isVisible(row.enabledWhen)
@@ -471,6 +471,7 @@ public enum UITreeBuilder {
                     "subtitle": manifest.productSubtitle,
                     "version": manifest.productVersion,
                     "menuLabel": ui["ui.home.menu"] ?? "Menu",
+                    "tabOrder": 0,
                     "accessibleLabel": "\(manifest.productName) v\(manifest.productVersion)".trimmingCharacters(in: .whitespaces),
                 ],
                 "updateBar": [
@@ -482,7 +483,7 @@ public enum UITreeBuilder {
                     "subtitle": manifest.home.launchSubtitle,
                     "enabled": launchState == "idle",
                     "state": launchState,
-                    "tabOrder": 0,
+                    "tabOrder": 1,
                     "accessibleLabel": manifest.home.launchTitle,
                     "accessibleDescription": manifest.home.launchSubtitle,
                 ],
@@ -513,7 +514,13 @@ public enum UITreeBuilder {
         var stack: [NSView] = [root]
 
         func visibleRectInRoot(_ view: NSView) -> NSRect {
-            var r = view.convert(view.bounds, to: root).intersection(root.bounds)
+            let baseRect: NSRect
+            if let sup = view.superview {
+                baseRect = sup.convert(view.alignmentRect(forFrame: view.frame), to: root)
+            } else {
+                baseRect = view.alignmentRect(forFrame: view.bounds)
+            }
+            var r = baseRect.intersection(root.bounds)
             var cur = view.superview
             while let sup = cur, sup !== root {
                 if sup is NSClipView || sup.clipsToBounds {

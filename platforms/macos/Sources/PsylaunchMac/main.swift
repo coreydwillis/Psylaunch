@@ -134,101 +134,106 @@ if let sc = opts.stdCatalog {
     stdURL = repoRoot.appendingPathComponent("core/std_controls.json")
 }
 
-do {
-    let manifest = try ManifestLoader.load(
-        manifestDir: manifestDir,
-        platform: "macos",
-        environment: opts.environment,
-        stdCatalogURL: stdURL
-    )
-    var runner: GameAdapterRunner? = nil
-    if let adapter = manifest.adapter,
-       let cmd = adapter["command"] as? [String],
-       !cmd.isEmpty {
-        let timeoutMs = JsonValues.asInt(adapter["timeoutMs"]) ?? 15000
-        runner = try GameAdapterRunner(
-            command: cmd,
-            manifestDir: manifest.manifestDir,
-            platform: manifest.platform,
-            environment: manifest.environment,
-            timeoutMs: timeoutMs
+func runCLI() -> Int32 {
+    do {
+        let manifest = try ManifestLoader.load(
+            manifestDir: manifestDir,
+            platform: "macos",
+            environment: opts.environment,
+            stdCatalogURL: stdURL
         )
-    }
+        var runner: GameAdapterRunner? = nil
+        if let adapter = manifest.adapter,
+           let cmd = adapter["command"] as? [String],
+           !cmd.isEmpty {
+            let timeoutMs = JsonValues.asInt(adapter["timeoutMs"]) ?? 15000
+            runner = try GameAdapterRunner(
+                command: cmd,
+                manifestDir: manifest.manifestDir,
+                platform: manifest.platform,
+                environment: manifest.environment,
+                timeoutMs: timeoutMs
+            )
+        }
 
-    var tempToRemove: URL? = nil
-    defer {
-        if let tmp = tempToRemove { try? FileManager.default.removeItem(at: tmp) }
-    }
+        var tempToRemove: URL? = nil
+        defer {
+            if let tmp = tempToRemove { try? FileManager.default.removeItem(at: tmp) }
+        }
 
-    let dataDir: URL
-    if let dd = opts.dataDir {
-        dataDir = URL(fileURLWithPath: dd, isDirectory: true)
-    } else if opts.isDemo {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("psylaunch-demo-\(UUID().uuidString)", isDirectory: true)
-        tempToRemove = tmp
-        dataDir = tmp
-    } else {
-        let pid = (manifest.product["id"] as? String) ?? "psylaunch"
-        let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        dataDir = appSup.appendingPathComponent("Psylaunch/\(pid)", isDirectory: true)
-    }
-    try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        let dataDir: URL
+        if let dd = opts.dataDir {
+            dataDir = URL(fileURLWithPath: dd, isDirectory: true)
+        } else if opts.isDemo {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("psylaunch-demo-\(UUID().uuidString)", isDirectory: true)
+            tempToRemove = tmp
+            dataDir = tmp
+        } else {
+            let pid = (manifest.product["id"] as? String) ?? "psylaunch"
+            let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            dataDir = appSup.appendingPathComponent("Psylaunch/\(pid)", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
 
-    let gameDir: URL
-    if let gd = opts.gameDir {
-        gameDir = URL(fileURLWithPath: gd, isDirectory: true)
-        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
-    } else if opts.isDemo {
-        gameDir = dataDir.appendingPathComponent("synthetic_game", isDirectory: true)
-        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
-        if let inst = manifest.capabilities["installer"] as? [String: Any],
-           let markers = inst["fileMarkers"] as? [String] {
-            for m in markers {
-                let mp = gameDir.appendingPathComponent(m)
-                try FileManager.default.createDirectory(at: mp.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !FileManager.default.fileExists(atPath: mp.path) {
-                    try Data().write(to: mp)
+        let gameDir: URL
+        if let gd = opts.gameDir {
+            gameDir = URL(fileURLWithPath: gd, isDirectory: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+        } else if opts.isDemo {
+            gameDir = dataDir.appendingPathComponent("synthetic_game", isDirectory: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            if let inst = manifest.capabilities["installer"] as? [String: Any],
+               let markers = inst["fileMarkers"] as? [String] {
+                for m in markers {
+                    let mp = gameDir.appendingPathComponent(m)
+                    try FileManager.default.createDirectory(at: mp.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if !FileManager.default.fileExists(atPath: mp.path) {
+                        try Data().write(to: mp)
+                    }
                 }
             }
+        } else {
+            gameDir = dataDir.appendingPathComponent("game", isDirectory: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
         }
-    } else {
-        gameDir = dataDir.appendingPathComponent("game", isDirectory: true)
-        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
-    }
 
-    let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
+        let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
 
-    if opts.play {
-        let rc = try runHeadlessPlay(session: session, runner: runner, dryRun: opts.dryRun, planOut: opts.launchPlanOut)
-        exit(rc)
-    }
+        if opts.play {
+            return try runHeadlessPlay(session: session, runner: runner, dryRun: opts.dryRun, planOut: opts.launchPlanOut)
+        }
 
-    let exitCode = try MainActor.assumeIsolated { () -> Int32 in
-        let app = NSApplication.shared
-        let headless = (opts.dumpUITree != nil || opts.snapshotDir != nil)
-        app.setActivationPolicy(headless ? .accessory : .regular)
-        SnapshotRenderer.applyAppearance(theme: opts.theme)
+        return try MainActor.assumeIsolated { () -> Int32 in
+            let app = NSApplication.shared
+            let headless = (opts.dumpUITree != nil || opts.snapshotDir != nil)
+            app.setActivationPolicy(headless ? .accessory : .regular)
+            SnapshotRenderer.applyAppearance(theme: opts.theme)
 
-        let vm = LauncherViewModel(manifest: manifest, session: session, adapterRunner: runner, theme: opts.theme)
+            let vm = LauncherViewModel(manifest: manifest, session: session, adapterRunner: runner, theme: opts.theme)
 
-        if let dumpPath = opts.dumpUITree {
-            let tree = vm.buildUITree()
-            try writeJSON(tree, to: dumpPath)
+            if let dumpPath = opts.dumpUITree {
+                let window = SnapshotRenderer.makeWindow(vm: vm)
+                window.makeKeyAndOrderFront(nil)
+                let tree = SnapshotRenderer.buildVerifiedUITree(vm: vm, window: window)
+                window.close()
+                try writeJSON(tree, to: dumpPath)
+                return 0
+            }
+
+            if let snapDir = opts.snapshotDir {
+                return try SnapshotRenderer.capture(vm: vm, into: URL(fileURLWithPath: snapDir, isDirectory: true), theme: opts.theme)
+            }
+
+            let window = SnapshotRenderer.makeWindow(vm: vm)
+            window.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps: true)
+            app.run()
             return 0
         }
-
-        if let snapDir = opts.snapshotDir {
-            return try SnapshotRenderer.capture(vm: vm, into: URL(fileURLWithPath: snapDir, isDirectory: true), theme: opts.theme)
-        }
-
-        let window = SnapshotRenderer.makeWindow(vm: vm)
-        window.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps: true)
-        app.run()
-        return 0
+    } catch {
+        FileHandle.standardError.write(Data("PsylaunchMac error: \(error.localizedDescription)\n".utf8))
+        return 1
     }
-    exit(exitCode)
-} catch {
-    FileHandle.standardError.write(Data("PsylaunchMac error: \(error.localizedDescription)\n".utf8))
-    exit(1)
 }
+
+exit(runCLI())

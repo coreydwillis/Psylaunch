@@ -148,6 +148,7 @@ namespace Psylaunch.Shell
         readonly ResolvedManifest _manifest;
         readonly FluentButton _btnMenu;
         readonly InfoBar _updateBar;
+        public FluentButton BtnMenu { get { return _btnMenu; } }
         public LaunchButton LaunchBtn { get; private set; }
         public List<HomeRowCard> RowCards { get; private set; }
         public FluentButton BtnChooseGame { get; private set; }
@@ -172,7 +173,7 @@ namespace Psylaunch.Shell
 
             string menuLabel;
             if (!manifest.UiStrings.TryGetValue("ui.home.menu", out menuLabel)) menuLabel = "Menu";
-            _btnMenu = new FluentButton { Text = menuLabel, AccessibleName = menuLabel };
+            _btnMenu = new FluentButton { Text = menuLabel, AccessibleName = menuLabel, TabIndex = 0 };
             _btnMenu.Width = _btnMenu.IdealWidth(76);
             _btnMenu.Click += (s, e) => { if (MenuClicked != null) MenuClicked(_btnMenu); };
 
@@ -182,7 +183,7 @@ namespace Psylaunch.Shell
             {
                 AccessibleName = manifest.Home.LaunchTitle,
                 AccessibleDescription = manifest.Home.LaunchSubtitle,
-                TabIndex = 0,
+                TabIndex = 1,
             };
             LaunchBtn.Click += (s, e) => { if (LaunchClicked != null) LaunchClicked(); };
 
@@ -190,7 +191,7 @@ namespace Psylaunch.Shell
             Controls.Add(_updateBar);
             Controls.Add(LaunchBtn);
 
-            int tabIdx = 1;
+            int tabIdx = 2;
             foreach (var r in manifest.Home.Rows)
             {
                 var card = new HomeRowCard(r) { TabIndex = tabIdx++ };
@@ -221,11 +222,16 @@ namespace Psylaunch.Shell
             LaunchBtn.TitleText = launchState == "starting" ? startLabel : (launchState == "running" ? runLabel : _manifest.Home.LaunchTitle);
             LaunchBtn.Enabled = launchState == "idle";
 
+            _btnMenu.TabIndex = 0;
+            LaunchBtn.TabIndex = 1;
+            int ti = 2;
             foreach (var card in RowCards)
             {
                 card.Visible = isVisible(card.Spec.VisibleWhen);
                 card.Enabled = launchState == "idle" && isVisible(card.Spec.EnabledWhen);
+                if (card.Visible) card.TabIndex = ti++;
             }
+            BtnChooseGame.TabIndex = ti;
             LayoutChildren();
             Invalidate();
         }

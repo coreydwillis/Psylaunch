@@ -118,6 +118,15 @@ final class Phase3LifecycleTests: XCTestCase {
             try Data("unknown-bytes".utf8).write(to: unknownGame.appendingPathComponent("starlight_core.pak"))
             let edRes = GameInstaller.verifyGameEdition(gameDir: unknownGame, manifest: manifest, invokeAdapter: false)
             XCTAssertEqual(edRes.status, "unknown")
+
+            let hugeDl = td.appendingPathComponent("huge_dl")
+            try FileManager.default.createDirectory(at: hugeDl, withIntermediateDirectories: true)
+            try Data("exe".utf8).write(to: hugeDl.appendingPathComponent("setup_starlight_odyssey_1.0.exe"))
+            try Data("bad".utf8).write(to: hugeDl.appendingPathComponent("setup_starlight_odyssey_1.0-2147483647.bin"))
+            let hugeInfo = GameInstaller.inspectGogInstaller(at: hugeDl, manifest: manifest)
+            XCTAssertTrue(hugeInfo.found)
+            XCTAssertFalse(hugeInfo.complete)
+            XCTAssertEqual(hugeInfo.expectedParts, [])
         }
     }
 

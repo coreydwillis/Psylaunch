@@ -218,6 +218,16 @@ class Phase3LifecycleTests(unittest.TestCase):
                 )
             self.assertFalse(unar_called)
 
+            # Implausibly large .bin part index must fail safely without allocating 1..max_part
+            huge_dl = Path(td) / "huge_dl"
+            huge_dl.mkdir()
+            (huge_dl / "setup_starlight_odyssey_1.0.exe").write_bytes(b"stub")
+            (huge_dl / "setup_starlight_odyssey_1.0-2147483647.bin").write_bytes(b"bad")
+            huge_info = inspect_gog_installer(huge_dl, manifest)
+            self.assertTrue(huge_info.found)
+            self.assertFalse(huge_info.complete)
+            self.assertEqual(huge_info.expected_parts, ())
+
     def test_preparation_success_cancel_cleanup_and_log_export(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             data_dir = Path(td) / "data"

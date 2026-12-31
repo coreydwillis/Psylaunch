@@ -180,6 +180,13 @@ def main(argv: list[str] | None = None) -> int:
             tx_status = tx_mgr.on_startup_check()
             if tx_status == "rolled_back":
                 sys.stderr.write("Psylaunch rolled back a previous update after repeated startup failures.\n")
+            elif tx_status == "rollback_failed":
+                repo = str(manifest.product.get("repository") or "coreydwillis/Psylaunch")
+                sys.stderr.write(
+                    "Psylaunch could not automatically roll back a failed update. "
+                    f"Reinstall from https://github.com/{repo}/releases or remove {tx_mgr.state_path} after verifying your installation.\n"
+                )
+                return 1
 
         if args.play:
             rc = run_headless_play(

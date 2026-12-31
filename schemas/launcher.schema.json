@@ -358,7 +358,8 @@
             },
             "gogBinParts": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 128
             },
             "gogGameIds": {
               "type": "array",

@@ -663,37 +663,23 @@ namespace Psylaunch.Shell
                 string dlPath = Path.Combine(_session.DataDir, "updates", asset.Name);
                 string installDir = AppDomain.CurrentDomain.BaseDirectory;
                 string dataDir = _session.DataDir;
+                string exePath = Application.ExecutablePath;
+                int currentPid = Process.GetCurrentProcess().Id;
+                string[] rawArgs = Environment.GetCommandLineArgs();
+                var forwardArgs = new List<string>();
+                for (int i = 1; i < rawArgs.Length; i++) forwardArgs.Add(rawArgs[i]);
                 SetStatus(Ui("ui.update.available", "Update available") + ": " + upd.Tag);
                 var t = new System.Threading.Thread(() =>
                 {
+                    bool handoffScheduled = false;
                     try
                     {
                         SelfUpdater.VerifyAndDownloadAsset(upd, asset, dlPath);
-                        new UpdateTransactionManager(dataDir).ApplyVerifiedInstallerUpdate(dlPath, installDir, upd.Tag);
+                        new UpdateTransactionManager(dataDir).ScheduleOutOfProcessInstallerUpdate(
+                            dlPath, installDir, exePath, forwardArgs, upd.Tag, currentPid);
+                        handoffScheduled = true;
                         if (IsDisposed || !IsHandleCreated) return;
-                        BeginInvoke((Action)(() =>
-                        {
-                            try
-                            {
-                                string[] rawArgs = Environment.GetCommandLineArgs();
-                                var forwardArgs = new List<string>();
-                                for (int i = 1; i < rawArgs.Length; i++) forwardArgs.Add(rawArgs[i]);
-                                var psi = new ProcessStartInfo(Application.ExecutablePath)
-                                {
-                                    WorkingDirectory = installDir,
-                                    UseShellExecute = true,
-                                    Arguments = GameAdapterRunner.JoinQuotedArgs(forwardArgs),
-                                };
-                                var restarted = Process.Start(psi);
-                                if (restarted == null)
-                                    throw new InvalidOperationException("Failed to relaunch updated application.");
-                                Application.Exit();
-                            }
-                            catch (Exception relaunchEx)
-                            {
-                                SetStatus(relaunchEx.Message);
-                            }
-                        }));
+                        BeginInvoke((Action)(() => Application.Exit()));
                     }
                     catch (Exception ex)
                     {
@@ -702,7 +688,10 @@ namespace Psylaunch.Shell
                     }
                     finally
                     {
-                        try { if (File.Exists(dlPath)) File.Delete(dlPath); } catch { }
+                        if (!handoffScheduled)
+                        {
+                            try { if (File.Exists(dlPath)) File.Delete(dlPath); } catch { }
+                        }
                     }
                 }) { IsBackground = true };
                 t.Start();

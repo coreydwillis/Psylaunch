@@ -203,6 +203,20 @@ func runCLI() -> Int32 {
             let txStatus = txManager.onStartupCheck()
             if txStatus == "rolled_back" {
                 FileHandle.standardError.write(Data("Psylaunch rolled back a previous update after repeated startup failures.\n".utf8))
+            } else if txStatus == "rollback_failed" {
+                let repo = (manifest.product["repository"] as? String) ?? "coreydwillis/Psylaunch"
+                let msg = "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/\(repo)/releases or remove \(txManager.stateURL.path) after verifying your installation."
+                FileHandle.standardError.write(Data((msg + "\n").utf8))
+                if !opts.play && opts.dumpUITree == nil && opts.snapshotDir == nil {
+                    MainActor.assumeIsolated {
+                        let alert = NSAlert()
+                        alert.alertStyle = .critical
+                        alert.messageText = manifest.productName
+                        alert.informativeText = msg
+                        alert.runModal()
+                    }
+                }
+                return 1
             }
         }
 

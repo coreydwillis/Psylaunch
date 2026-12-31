@@ -531,6 +531,9 @@ def verify_game_edition(
     return EditionVerification(True, "supported", None, ui.get("ui.home.status.ready", "Ready to launch"), "<GAME_DIR>")
 
 
+MAX_GOG_BIN_PARTS = 128
+
+
 def inspect_gog_installer(path: Path | str, manifest: ResolvedManifest) -> GogInstallerInfo:
     """Locate a GOG offline setup_*.exe installer and verify all multi-part .bin files exist."""
     inst = manifest.capabilities.get("installer") or {}
@@ -558,6 +561,8 @@ def inspect_gog_installer(path: Path | str, manifest: ResolvedManifest) -> GogIn
 
     folder = exe.parent
     stem = exe.stem
+    if declared_parts < 0 or declared_parts > MAX_GOG_BIN_PARTS:
+        return GogInstallerInfo(installer_exe=exe, expected_parts=(), missing_parts=(f"{stem}-invalid-part-count.bin",))
     max_part = declared_parts
     try:
         for entry in folder.iterdir():
@@ -566,7 +571,10 @@ def inspect_gog_installer(path: Path | str, manifest: ResolvedManifest) -> GogIn
             if entry.name.lower().startswith(f"{stem.lower()}-"):
                 m = _BIN_PART_RE.search(entry.name)
                 if m:
-                    max_part = max(max_part, int(m.group(1)))
+                    part_num = int(m.group(1))
+                    if part_num <= 0 or part_num > MAX_GOG_BIN_PARTS:
+                        return GogInstallerInfo(installer_exe=exe, expected_parts=(), missing_parts=(entry.name,))
+                    max_part = max(max_part, part_num)
     except OSError:
         pass
 

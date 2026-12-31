@@ -758,6 +758,45 @@ namespace PsylaunchTests
                 File.WriteAllText(mgr5.StatePath, "{truncated", Encoding.UTF8);
                 Assert(mgr5.OnStartupCheck() == "rollback_failed", "Expected rollback_failed when state file is malformed");
 
+                // Huge GOG .bin part index fails safely without looping billions of times
+                string hugeDl = Path.Combine(td, "huge_dl");
+                Directory.CreateDirectory(hugeDl);
+                File.WriteAllBytes(Path.Combine(hugeDl, "setup_starlight_odyssey_1.0.exe"), new byte[] { 1 });
+                File.WriteAllBytes(Path.Combine(hugeDl, "setup_starlight_odyssey_1.0-2147483647.bin"), new byte[] { 1 });
+                var hugeGog = GameInstaller.InspectGogInstaller(hugeDl, manifest);
+                Assert(hugeGog.Found && !hugeGog.Complete && hugeGog.ExpectedParts.Count == 0, "Huge GOG .bin part index was not rejected safely");
+
+                // Out-of-process Windows update handoff (success + helper launch failure cleanup)
+                string instDir6 = Path.Combine(td, "app6");
+                Directory.CreateDirectory(instDir6);
+                File.WriteAllText(Path.Combine(instDir6, "v.txt"), "v1", Encoding.UTF8);
+                string dataDir6 = Path.Combine(td, "data6");
+                string fakeInst = Path.Combine(td, "setup-v2.exe");
+                File.WriteAllBytes(fakeInst, new byte[] { 1 });
+                var mgr6 = new UpdateTransactionManager(dataDir6);
+                string capturedPlanEnv = null;
+                mgr6.ScheduleOutOfProcessInstallerUpdate(fakeInst, instDir6, Path.Combine(instDir6, "Psylaunch.exe"), new[] { "--dark" }, "v2.0.0", 4242, psi =>
+                {
+                    capturedPlanEnv = psi.EnvironmentVariables["PSYLAUNCH_UPDATE_PLAN"];
+                    return true;
+                });
+                Assert(Directory.Exists(instDir6 + ".bak"), "Out-of-process handoff did not create .bak");
+                Assert(!string.IsNullOrEmpty(capturedPlanEnv) && File.Exists(capturedPlanEnv), "Missing pending-apply.json plan");
+                Assert(File.Exists(Path.Combine(dataDir6, "updates", "apply-update.ps1")), "Missing apply-update.ps1 helper");
+
+                string instDir7 = Path.Combine(td, "app7");
+                Directory.CreateDirectory(instDir7);
+                File.WriteAllText(Path.Combine(instDir7, "v.txt"), "v1", Encoding.UTF8);
+                string dataDir7 = Path.Combine(td, "data7");
+                var mgr7 = new UpdateTransactionManager(dataDir7);
+                bool helperFailedThrown = false;
+                try
+                {
+                    mgr7.ScheduleOutOfProcessInstallerUpdate(fakeInst, instDir7, "", null, "v2.0.0", 4242, psi => false);
+                }
+                catch { helperFailedThrown = true; }
+                Assert(helperFailedThrown && !Directory.Exists(instDir7 + ".bak") && !File.Exists(Path.Combine(dataDir7, "updates", "pending-apply.json")), "Failed helper launch did not clean up");
+
                 // Preparation cancel & cleanup
                 string prepData = Path.Combine(td, "pdata");
                 string prepGame = Path.Combine(td, "pgame");

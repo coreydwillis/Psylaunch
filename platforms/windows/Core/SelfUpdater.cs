@@ -528,6 +528,133 @@ namespace Psylaunch
             }
         }
 
+        const string OutOfProcessUpdateScript =
+            "$ErrorActionPreference = 'Stop'\r\n" +
+            "$planPath = $env:PSYLAUNCH_UPDATE_PLAN\r\n" +
+            "if (-not $planPath -or -not (Test-Path -LiteralPath $planPath)) { exit 1 }\r\n" +
+            "$plan = Get-Content -Raw -LiteralPath $planPath | ConvertFrom-Json\r\n" +
+            "if ($plan.pid -gt 0) { try { Wait-Process -Id ([int]$plan.pid) -Timeout 30 -ErrorAction SilentlyContinue } catch {} }\r\n" +
+            "$exitCode = 1\r\n" +
+            "$errText = ''\r\n" +
+            "try {\r\n" +
+            "  $instArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR=\"' + $plan.installDir + '\"'))\r\n" +
+            "  $proc = Start-Process -FilePath $plan.installerExe -ArgumentList $instArgs -Wait -PassThru\r\n" +
+            "  if ($null -ne $proc) { $exitCode = $proc.ExitCode }\r\n" +
+            "} catch {\r\n" +
+            "  $errText = $_.Exception.Message\r\n" +
+            "}\r\n" +
+            "Remove-Item -LiteralPath $plan.installerExe -Force -ErrorAction SilentlyContinue\r\n" +
+            "Remove-Item -LiteralPath $planPath -Force -ErrorAction SilentlyContinue\r\n" +
+            "if ($exitCode -ne 0) {\r\n" +
+            "  $status = 'rolled_back'\r\n" +
+            "  if ($plan.backupDir -and (Test-Path -LiteralPath $plan.backupDir)) {\r\n" +
+            "    try {\r\n" +
+            "      if (Test-Path -LiteralPath $plan.installDir) { Remove-Item -LiteralPath $plan.installDir -Recurse -Force }\r\n" +
+            "      Move-Item -LiteralPath $plan.backupDir -Destination $plan.installDir -Force\r\n" +
+            "    } catch {\r\n" +
+            "      $status = 'rollback_failed'\r\n" +
+            "      $errText = $_.Exception.Message\r\n" +
+            "    }\r\n" +
+            "  } else {\r\n" +
+            "    $status = 'rollback_failed'\r\n" +
+            "  }\r\n" +
+            "  $stateObj = @{ status = $status; version = [string]$plan.version; installPath = [string]$plan.installDir; backupPath = [string]$plan.backupDir; lastError = if ($errText) { $errText } else { 'Update installer exited with code ' + $exitCode } }\r\n" +
+            "  $stateDir = Split-Path -Parent $plan.statePath\r\n" +
+            "  if ($stateDir) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }\r\n" +
+            "  $stateObj | ConvertTo-Json | Set-Content -LiteralPath $plan.statePath -Encoding UTF8\r\n" +
+            "}\r\n" +
+            "if ($plan.relaunchExe -and (Test-Path -LiteralPath $plan.relaunchExe)) {\r\n" +
+            "  if ($plan.relaunchArguments) {\r\n" +
+            "    Start-Process -FilePath $plan.relaunchExe -ArgumentList $plan.relaunchArguments -WorkingDirectory $plan.installDir | Out-Null\r\n" +
+            "  } else {\r\n" +
+            "    Start-Process -FilePath $plan.relaunchExe -WorkingDirectory $plan.installDir | Out-Null\r\n" +
+            "  }\r\n" +
+            "}\r\n";
+
+        public void ScheduleOutOfProcessInstallerUpdate(
+            string verifiedInstallerExe,
+            string installDir,
+            string relaunchExe,
+            IList<string> relaunchArgs,
+            string newVersion,
+            int waitForPid,
+            Func<ProcessStartInfo, bool> launchHelper = null)
+        {
+            if (string.IsNullOrEmpty(verifiedInstallerExe))
+                throw new ArgumentException("Installer path is required.", "verifiedInstallerExe");
+            if (string.IsNullOrEmpty(installDir))
+                throw new ArgumentException("Install directory is required.", "installDir");
+
+            string fullInstall = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullInstaller = Path.GetFullPath(verifiedInstallerExe);
+            string backupDir = fullInstall + ".bak";
+            if (Directory.Exists(backupDir))
+                Directory.Delete(backupDir, true);
+            if (Directory.Exists(fullInstall))
+                CopyDirectoryRecursive(fullInstall, backupDir);
+
+            RecordPendingBootVerify(newVersion, fullInstall, backupDir);
+
+            string updatesDir = Path.Combine(DataDir, "updates");
+            string planPath = Path.Combine(updatesDir, "pending-apply.json");
+            string scriptPath = Path.Combine(updatesDir, "apply-update.ps1");
+            string joinedArgs = relaunchArgs != null && relaunchArgs.Count > 0 ? GameAdapterRunner.JoinQuotedArgs(relaunchArgs) : "";
+            var plan = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "pid", (long)waitForPid },
+                { "installerExe", fullInstaller },
+                { "installDir", fullInstall },
+                { "backupDir", backupDir },
+                { "statePath", StatePath },
+                { "relaunchExe", relaunchExe ?? "" },
+                { "relaunchArguments", joinedArgs },
+                { "version", newVersion ?? "" },
+            };
+            AtomicFiles.WriteText(planPath, MiniJson.Write(plan, true));
+            AtomicFiles.WriteText(scriptPath, OutOfProcessUpdateScript);
+
+            string sysPs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            string psExe = File.Exists(sysPs) ? sysPs : "powershell.exe";
+            var psi = new ProcessStartInfo(psExe, "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " + GameAdapterRunner.JoinQuotedArgs(new[] { scriptPath }))
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath(),
+            };
+            psi.EnvironmentVariables["PSYLAUNCH_UPDATE_PLAN"] = planPath;
+
+            Exception launchError = null;
+            bool started = false;
+            try
+            {
+                if (launchHelper != null)
+                {
+                    started = launchHelper(psi);
+                }
+                else
+                {
+                    using (var proc = Process.Start(psi))
+                    {
+                        started = proc != null;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                launchError = ex;
+            }
+            if (!started)
+            {
+                try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
+                try { if (File.Exists(planPath)) File.Delete(planPath); } catch { }
+                var failedState = Load();
+                failedState["status"] = "failed";
+                failedState["lastError"] = launchError != null ? launchError.Message : "Failed to launch updater helper process.";
+                Save(failedState);
+                throw new InvalidOperationException(failedState["lastError"].ToString(), launchError);
+            }
+        }
+
         public string OnStartupCheck()
         {
             var state = Load();

@@ -193,6 +193,18 @@ namespace Psylaunch.Shell
                     string txStatus = txManager.OnStartupCheck();
                     if (txStatus == "rolled_back")
                         Console.Error.WriteLine("Psylaunch rolled back a previous update after repeated startup failures.");
+                    else if (txStatus == "rollback_failed")
+                    {
+                        object repoObj;
+                        string repo = manifest.Product != null && manifest.Product.TryGetValue("repository", out repoObj) && repoObj is string
+                            ? (string)repoObj : "coreydwillis/Psylaunch";
+                        string msg = "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/"
+                            + repo + "/releases or remove " + txManager.StatePath + " after verifying your installation.";
+                        Console.Error.WriteLine(msg);
+                        if (!play && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir))
+                            MessageBox.Show(msg, manifest.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return 1;
+                    }
                 }
 
                 if (play)

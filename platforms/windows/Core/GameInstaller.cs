@@ -599,6 +599,8 @@ namespace Psylaunch
             return new EditionVerification { Ready = true, Status = "supported", Title = Ui(manifest, "ui.home.status.ready", "Ready to launch"), Subtitle = "<GAME_DIR>" };
         }
 
+        public const int MaxGogBinParts = 128;
+
         public static GogInstallerInfo InspectGogInstaller(string path, ResolvedManifest manifest)
         {
             var result = new GogInstallerInfo();
@@ -629,6 +631,11 @@ namespace Psylaunch
             result.InstallerExe = exe;
             string folder = Path.GetDirectoryName(exe) ?? "";
             string stem = Path.GetFileNameWithoutExtension(exe);
+            if (declaredParts < 0 || declaredParts > MaxGogBinParts)
+            {
+                result.MissingParts.Add(stem + "-invalid-part-count.bin");
+                return result;
+            }
             int maxPart = declaredParts;
             try
             {
@@ -638,8 +645,16 @@ namespace Psylaunch
                     if (name.StartsWith(stem + "-", StringComparison.OrdinalIgnoreCase))
                     {
                         Match m = BinPartRegex.Match(name);
-                        int pnum;
-                        if (m.Success && int.TryParse(m.Groups[1].Value, out pnum) && pnum > maxPart) maxPart = pnum;
+                        if (m.Success)
+                        {
+                            int pnum;
+                            if (!int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out pnum) || pnum <= 0 || pnum > MaxGogBinParts)
+                            {
+                                result.MissingParts.Add(name);
+                                return result;
+                            }
+                            if (pnum > maxPart) maxPart = pnum;
+                        }
                     }
                 }
             }

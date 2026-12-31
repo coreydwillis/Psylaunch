@@ -441,6 +441,8 @@ public enum GameInstaller {
         return EditionVerification(ready: false, status: "unsupported", editionId: edId, title: ui["ui.home.status.unsupported"] ?? "Unsupported or encrypted game copy", subtitle: label, missingFiles: [])
     }
 
+    public static let maxGogBinParts = 128
+
     public static func inspectGogInstaller(at url: URL, manifest: ResolvedManifest) -> GogInstallerInfo {
         let fm = FileManager.default
         let inst = manifest.capabilities["installer"] as? [String: Any]
@@ -468,13 +470,18 @@ public enum GameInstaller {
         }
         let folder = installerExe.deletingLastPathComponent()
         let stem = installerExe.deletingPathExtension().lastPathComponent
+        if declaredParts < 0 || declaredParts > maxGogBinParts {
+            return GogInstallerInfo(installerExe: installerExe, expectedParts: [], missingParts: ["\(stem)-invalid-part-count.bin"])
+        }
         var maxPart = declaredParts
         if let entries = try? fm.contentsOfDirectory(atPath: folder.path) {
             for name in entries where name.lowercased().hasPrefix("\(stem.lowercased())-") {
                 let range = NSRange(location: 0, length: name.utf16.count)
                 if let m = binPartRegex.firstMatch(in: name, range: range),
-                   let r = Range(m.range(at: 1), in: name),
-                   let num = Int(name[r]) {
+                   let r = Range(m.range(at: 1), in: name) {
+                    guard let num = Int(name[r]), num > 0, num <= maxGogBinParts else {
+                        return GogInstallerInfo(installerExe: installerExe, expectedParts: [], missingParts: [name])
+                    }
                     maxPart = max(maxPart, num)
                 }
             }

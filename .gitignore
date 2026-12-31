@@ -1,0 +1,40 @@
+# Build and package outputs
+/build/
+/dist/
+/out/
+platforms/*/out/
+platforms/macos/.build/
+platforms/macos/.swiftpm/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Windows / .NET
+[Bb]in/
+[Oo]bj/
+*.exe
+*.dll
+*.pdb
+*.user
+
+# macOS
+.DS_Store
+*.dmg
+*.app/
+
+# Linux / Flatpak
+.flatpak-builder/
+flatpak-repo/
+*.flatpak
+*.tar.xz
+*.tar.gz
+
+# Test artifacts and local overrides
+/snapshots/
+/ui-trees/
+*.log

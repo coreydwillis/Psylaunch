@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "locale": "en",
+  "strings": {
+    "product.name": "Skyline Sample",
+    "product.eyebrow": "SYNTHETIC DEMO (2026)",
+    "product.subtitle": "Clean-room reference fixture for Psylaunch",
+    "edition.reference_demo": "Synthetic Demo Build",
+    "home.launch.title": "Launch",
+    "home.launch.subtitle": "Start the synthetic demo harness",
+    "home.join.title": "Join a Game",
+    "home.join.subtitle": "Find a sample session online or on your network",
+    "home.join.badge": "Online & LAN",
+    "home.host.title": "Host a Game",
+    "home.host.subtitle": "Configure a demo session and start hosting",
+    "home.settings.title": "Settings",
+    "home.settings.subtitle": "Display, controls, mods and diagnostics",
+    "tab.display": "Display",
+    "tab.controls": "Controls & Mods",
+    "tab.hosting": "Hosting",
+    "tab.launcher": "Launcher",
+    "section.screen": "Screen",
+    "section.graphics": "Graphics",
+    "section.accessibility": "Accessibility & Profile",
+    "section.input": "Input & Mod Order",
+    "section.preferences": "Launcher Preferences",
+    "control.gamescope.title": {
+      "text": "Gamescope Compositor",
+      "keywords": ["steam deck", "wayland", "upscale"]
+    },
+    "control.gamescope.subtitle": "Launch inside a nested Gamescope window when installed.",
+    "opt.aa.off": "Off",
+    "opt.aa.msaa_4x": "4x MSAA",
+    "opt.aa.metalfx": "MetalFX Upscaling",
+    "control.profile_name.title": {
+      "text": "Player Name",
+      "keywords": ["alias", "nickname", "profile"]
+    },
+    "control.profile_name.placeholder": "Enter display name",
+    "control.access_token.title": {
+      "text": "Session Token",
+      "keywords": ["secret", "password", "auth"]
+    },
+    "control.access_token.placeholder": "Optional temporary token",
+    "control.mod_order.title": {
+      "text": "Mod Packs",
+      "keywords": ["addons", "load order", "packs"]
+    },
+    "control.mod_order.subtitle": "Toggle and reorder synthetic sample packs.",
+    "control.verify_files.title": "Verify Demo Files",
+    "control.verify_files.subtitle": "Runs the mock Game Adapter verification action.",
+    "control.verify_files.button": "Verify",
+    "hosting.group.match": "Match Rules",
+    "hosting.mode.coop.name": "Co-op Patrol",
+    "hosting.mode.coop.help": "Explore the synthetic hub together.",
+    "hosting.mode.time_trial.name": "Time Trial",
+    "hosting.mode.time_trial.help": "Race through synthetic checkpoints.",
+    "hosting.world.station_hub": "Station Hub",
+    "hosting.world.cloud_deck": "Cloud Deck",
+    "hosting.rule.friendly_fire": "Friendly Fire",
+    "hosting.rule.round_seconds": "Round Length",
+    "hosting.rule.round_60": "1:00",
+    "hosting.rule.round_180": "3:00",
+    "hosting.rule.weather": "Weather Mode",
+    "hosting.rule.weather.clear": "Clear",
+    "hosting.rule.weather.volumetric": "Volumetric Fog"
+  }
+}

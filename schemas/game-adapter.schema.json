@@ -1,0 +1,394 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/coreydwillis/Psylaunch/schemas/game-adapter.schema.json",
+  "title": "Psylaunch Game Adapter Protocol",
+  "description": "JSON-over-stdio request, response, and streaming event contracts for cross-platform game adapters.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    },
+    {
+      "$ref": "#/$defs/prepareInstallEvent"
+    }
+  ],
+  "$defs": {
+    "hookName": {
+      "enum": [
+        "detect_game",
+        "verify_edition",
+        "prepare_install",
+        "on_setting_changed",
+        "run_action",
+        "build_launch_plan"
+      ]
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "hook",
+        "platform",
+        "environment",
+        "dataDir",
+        "settings",
+        "payload"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": 1
+        },
+        "hook": {
+          "$ref": "#/$defs/hookName"
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "macos",
+            "linux"
+          ]
+        },
+        "environment": {
+          "enum": [
+            "native",
+            "flatpak",
+            "steam_deck"
+          ]
+        },
+        "gameDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dataDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "settings": {
+          "type": "object"
+        },
+        "payload": {
+          "type": "object"
+        }
+      }
+    },
+    "errorObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "fallbackMessage",
+        "recoverable"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "messageKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.]*$"
+        },
+        "fallbackMessage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recoverable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "errorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "ok",
+        "error"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": 1
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/errorObject"
+        }
+      }
+    },
+    "successResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "ok",
+        "result"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/detectGameResult"
+            },
+            {
+              "$ref": "#/$defs/verifyEditionResult"
+            },
+            {
+              "$ref": "#/$defs/onSettingChangedResult"
+            },
+            {
+              "$ref": "#/$defs/runActionResult"
+            },
+            {
+              "$ref": "#/$defs/buildLaunchPlanResult"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/successResponse"
+        },
+        {
+          "$ref": "#/$defs/errorResponse"
+        }
+      ]
+    },
+    "detectGameResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidates"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "source"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "verifyEditionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "summary"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "supported",
+            "compatible",
+            "unsupported",
+            "unknown"
+          ]
+        },
+        "editionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "missingFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "prepareInstallEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "event",
+            "fraction",
+            "message"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "event": {
+              "const": "progress"
+            },
+            "fraction": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "event",
+            "ok",
+            "result"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "event": {
+              "const": "done"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "event",
+            "ok",
+            "error"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "event": {
+              "const": "done"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/errorObject"
+            }
+          }
+        }
+      ]
+    },
+    "onSettingChangedResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "applied"
+      ],
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        },
+        "needsRestart": {
+          "type": "boolean"
+        }
+      }
+    },
+    "runActionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message"
+      ],
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "refreshSettings": {
+          "type": "boolean"
+        }
+      }
+    },
+    "buildLaunchPlanResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executable",
+        "args",
+        "cwd",
+        "env",
+        "preflightWarnings"
+      ],
+      "properties": {
+        "executable": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "preflightWarnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

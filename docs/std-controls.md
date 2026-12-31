@@ -1,0 +1,46 @@
+# Standard Control Library (`std.*`)
+
+Psylaunch ships a machine-readable library of reusable launcher controls in [core/std_controls.json](../core/std_controls.json). Using `std.*` presets keeps naming, units, defaults, search keywords and hardware detection consistent across Windows, macOS and Linux.
+
+## Consumer Usage Rules
+
+For every `std.*` control, a game manifest (`launcher.json`) can choose one of three patterns:
+
+1. **Use as-is:** reference `"use": "std.<family>.<name>"` and supply `"bind"` when `requiresBind` is `true` (built-in launcher controls such as `std.launcher.appearance` or `std.game.saves_folder` require no bind).
+2. **Customize:** override any field listed in `overridableFields`: `titleKey`, `subtitleKey`, `unitKey`, `placeholderKey`, `buttonLabelKey`, `keywords`, `default`, `min`, `max`, `step`, `choices`, `platforms`, `environments`, `platformReason`, `visibleWhen` or `enabledWhen`.
+   - Changing a preset's semantic `type` is rejected by Gate 1. Define a custom control ID without `use` if you need a different widget primitive.
+   - Any `platforms` restriction excluding at least one OS requires `platformReason`.
+3. **Omit or replace:** simply leave the `std.*` control out of `tabs`, or declare a custom control with your own `id`, `type`, `titleKey` and `bind`.
+
+## Catalog Overview
+
+| Family | Control ID | Type | Default | Hardware / OS Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| Display | `std.display.resolution` | `choice` | `"auto"` | Enumerates monitor modes; detects Steam Deck `1280x800` and gamescope sessions |
+| Display | `std.display.window_mode` | `segmented` | `"fullscreen"` | `borderless` restricted to `windows` (native fullscreen on macOS/Linux is already borderless) |
+| Display | `std.display.vsync` | `toggle` | `true` | Standard boolean toggle |
+| Display | `std.display.frame_rate_cap` | `slider` | `60` | Range `30` to `240` FPS |
+| Display | `std.display.fov` | `slider` | `100` | Range `70` to `140` % |
+| Display | `std.display.gamma` | `slider` | `1.0` | Range `0.5` to `2.0`, step `0.05` |
+| Display | `std.display.show_fps` | `toggle` | `false` | Toggles in-game framerate overlay |
+| Graphics | `std.graphics.anti_aliasing` | `choice` | `0` | Off / 2x MSAA / 4x MSAA (games can add MetalFX or custom entries with `platformReason`) |
+| Graphics | `std.graphics.anisotropic_filtering` | `choice` | `16` | Off / 4x / 8x / 16x |
+| Audio | `std.audio.master_volume` | `slider` | `100` | Range `0` to `100` % |
+| Audio | `std.audio.music_volume` | `slider` | `100` | Range `0` to `100` % |
+| Audio | `std.audio.sfx_volume` | `slider` | `100` | Range `0` to `100` % |
+| Audio | `std.audio.speaker_mode` | `segmented` | `"stereo"` | Stereo / Headphones & Spatial / 5.1 Surround |
+| Accessibility | `std.accessibility.subtitles` | `toggle` | `true` | Enables dialogue subtitles |
+| Accessibility | `std.accessibility.subtitle_size` | `slider` | `100` | Range `50` to `200` %, step `5` |
+| Accessibility | `std.accessibility.subtitle_color` | `color` | `"#FFFFFF"` | Hex RGB color swatch picker |
+| Accessibility | `std.accessibility.camera_shake` | `slider` | `100` | Range `0` to `100` %, step `5` |
+| Accessibility | `std.accessibility.flashes` | `slider` | `100` | Range `0` to `100` %, step `5` |
+| Controls | `std.controls.mouse_sensitivity` | `slider` | `100` | Range `10` to `500` %, step `5` |
+| Controls | `std.controls.invert_y` | `toggle` | `false` | Inverts vertical look axis |
+| Controls | `std.controls.controller_enabled` | `toggle` | `true` | Enables gamepad input |
+| Controls | `std.controls.prompt_icons` | `choice` | `"auto"` | Dynamic prompt pack options plus Automatic |
+| Controls | `std.controls.rebind_table` | `rebind_table` | N/A | Conflict-swapping keyboard, mouse and gamepad bindings |
+| Launcher | `std.launcher.appearance` | `segmented` | `"system"` | Built-in System / Light / Dark switcher |
+| Launcher | `std.launcher.update_channel` | `segmented` | `"stable"` | Built-in Stable / Pre-release channel selector |
+| Launcher | `std.launcher.problem_report` | `action_row` | N/A | Built-in redacted diagnostic report action |
+| Game | `std.game.install_location` | `path_picker` | N/A | Built-in game directory selector (portal-safe on Flatpak) |
+| Game | `std.game.saves_folder` | `action_row` | N/A | Built-in open saves directory action |

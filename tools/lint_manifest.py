@@ -1,0 +1,768 @@
+#!/usr/bin/env python3
+"""Gate 1 offline validator for Psylaunch manifests, std.* overrides, and platform-diff docs."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+ALL_PLATFORMS = ("windows", "macos", "linux")
+ALL_ENVS = ("native", "flatpak", "steam_deck")
+CONTROL_TYPES = (
+    "toggle",
+    "choice",
+    "segmented",
+    "slider",
+    "text",
+    "secret",
+    "color",
+    "path_picker",
+    "action_row",
+    "rebind_table",
+    "ordered_list",
+)
+VALID_CAPABILITIES = ("multiplayer", "mods", "updater", "installer", "recomp", "problemReport")
+INLINE_COPY_KEYS = frozenset(
+    {"name", "label", "help", "title", "subtitle", "text", "placeholder", "buttonLabel", "badge"}
+)
+STRING_KEY_RE = re.compile(r"^[a-z][a-z0-9_.]*$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+RELATIVE_PATH_RE = re.compile(r"^(?!/)(?![A-Za-z]:)(?!.*\\)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+$")
+DEFAULT_STD_PATH = Path(__file__).resolve().parent.parent / "core" / "std_controls.json"
+DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "schemas"
+
+
+def _load_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _load_json_safe(path: Path, label: str, errors: list[str]) -> tuple[bool, Any]:
+    try:
+        return True, _load_json(path)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        errors.append(f"{label}: failed to load JSON ({exc})")
+        return False, None
+
+
+def _safe_relative_path(game_dir: Path, rel: Any, field: str, errors: list[str]) -> Path | None:
+    if not isinstance(rel, str) or not rel or not RELATIVE_PATH_RE.match(rel):
+        errors.append(f"{field}: path {rel!r} must be a safe relative path without traversal")
+        return None
+    candidate = (game_dir / rel).resolve()
+    if not candidate.is_relative_to(game_dir.resolve()):
+        errors.append(f"{field}: path {rel!r} escapes the manifest directory")
+        return None
+    return candidate
+
+
+def _string_text(entry: Any) -> str | None:
+    if isinstance(entry, str) and entry:
+        return entry
+    if isinstance(entry, dict) and isinstance(entry.get("text"), str) and entry["text"]:
+        return entry["text"]
+    return None
+
+
+def _run_jsonschema_if_available(data: Any, schema_path: Path, label: str, errors: list[str]) -> None:
+    try:
+        from jsonschema import Draft202012Validator  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    if not schema_path.is_file():
+        return
+    schema = _load_json(schema_path)
+    validator = Draft202012Validator(schema)
+    for err in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path)):
+        loc = ".".join(str(p) for p in err.absolute_path) or "<root>"
+        errors.append(f"{label} [schema] {loc}: {err.message}")
+
+
+def _check_inline_copy(node: Any, path: str, errors: list[str]) -> None:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in INLINE_COPY_KEYS:
+                errors.append(f"{path}: inline copy field {k!r} is forbidden; use a *Key reference into strings.json")
+            _check_inline_copy(v, f"{path}.{k}", errors)
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            _check_inline_copy(item, f"{path}[{idx}]", errors)
+
+
+def _check_platform_filter(
+    item: dict[str, Any],
+    loc: str,
+    title: str,
+    scope: str,
+    errors: list[str],
+    diffs: list[dict[str, str]],
+) -> None:
+    platforms = item.get("platforms")
+    if platforms is None:
+        return
+    if not isinstance(platforms, list) or not platforms:
+        errors.append(f"{loc}: platforms must be a non-empty list")
+        return
+    unique = []
+    for p in platforms:
+        if p not in ALL_PLATFORMS:
+            errors.append(f"{loc}: unknown platform {p!r}")
+        elif p not in unique:
+            unique.append(p)
+    if len(unique) != len(platforms):
+        errors.append(f"{loc}: platforms contains duplicate entries")
+    if set(unique) != set(ALL_PLATFORMS):
+        reason = item.get("platformReason")
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append(f"{loc}: platforms {unique} excludes an OS and requires a non-empty platformReason")
+        else:
+            diffs.append(
+                {
+                    "scope": scope,
+                    "item": title,
+                    "windows": "Yes" if "windows" in unique else "No",
+                    "macos": "Yes" if "macos" in unique else "No",
+                    "linux": "Yes" if "linux" in unique else "No",
+                    "reason": reason.strip(),
+                }
+            )
+
+
+def _check_envs(item: dict[str, Any], loc: str, errors: list[str]) -> None:
+    envs = item.get("environments")
+    if envs is None:
+        return
+    if not isinstance(envs, list) or not envs:
+        errors.append(f"{loc}: environments must be a non-empty list")
+        return
+    for env in envs:
+        if env not in ALL_ENVS:
+            errors.append(f"{loc}: unknown environment {env!r}")
+
+
+def _resolve_string(
+    key: str,
+    loc: str,
+    strings: dict[str, Any],
+    std_strings: dict[str, Any],
+    allow_std_fallback: bool,
+    errors: list[str],
+) -> str:
+    if not isinstance(key, str) or not STRING_KEY_RE.match(key):
+        errors.append(f"{loc}: invalid string key {key!r}")
+        return str(key)
+    if key in strings:
+        txt = _string_text(strings[key])
+        if txt is not None:
+            return txt
+        errors.append(f"{loc}: string key {key!r} has empty or invalid text")
+        return key
+    if allow_std_fallback and key in std_strings:
+        txt = _string_text(std_strings[key])
+        if txt is not None:
+            return txt
+    errors.append(f"{loc}: missing string key {key!r} in strings.json")
+    return key
+
+
+def _check_predicate(
+    pred: Any,
+    loc: str,
+    control_ids: set[str],
+    errors: list[str],
+) -> None:
+    if not isinstance(pred, dict):
+        errors.append(f"{loc}: predicate must be an object")
+        return
+    if "setting" in pred:
+        target = pred["setting"]
+        if target not in control_ids:
+            errors.append(f"{loc}: visibleWhen/enabledWhen references unknown setting {target!r}")
+        if not any(k in pred for k in ("equals", "notEquals", "in")):
+            errors.append(f"{loc}: setting predicate must include equals, notEquals, or in")
+    elif "capability" in pred:
+        cap = pred["capability"]
+        if cap not in VALID_CAPABILITIES:
+            errors.append(f"{loc}: predicate references unknown capability {cap!r}")
+        if not isinstance(pred.get("equals"), bool):
+            errors.append(f"{loc}: capability predicate requires boolean equals")
+    elif "all" in pred:
+        items = pred["all"]
+        if not isinstance(items, list) or not items:
+            errors.append(f"{loc}: all predicate must be a non-empty list")
+        else:
+            for idx, sub in enumerate(items):
+                _check_predicate(sub, f"{loc}.all[{idx}]", control_ids, errors)
+    elif "any" in pred:
+        items = pred["any"]
+        if not isinstance(items, list) or not items:
+            errors.append(f"{loc}: any predicate must be a non-empty list")
+        else:
+            for idx, sub in enumerate(items):
+                _check_predicate(sub, f"{loc}.any[{idx}]", control_ids, errors)
+    else:
+        errors.append(f"{loc}: unrecognized predicate keys {sorted(pred.keys())}")
+
+
+def _check_migrations(settings_schema: dict[str, Any], errors: list[str]) -> None:
+    version = settings_schema.get("version")
+    if not isinstance(version, int) or version < 1:
+        errors.append("settingsSchema.version: must be an integer >= 1")
+        return
+    migrations = settings_schema.get("migrations") or []
+    if not isinstance(migrations, list):
+        errors.append("settingsSchema.migrations: must be a list")
+        return
+    edges: dict[int, list[int]] = {}
+    for idx, mig in enumerate(migrations):
+        loc = f"settingsSchema.migrations[{idx}]"
+        if not isinstance(mig, dict):
+            errors.append(f"{loc}: must be an object")
+            continue
+        src = mig.get("fromVersion")
+        dst = mig.get("toVersion")
+        ops = mig.get("operations")
+        if not isinstance(src, int) or not isinstance(dst, int):
+            errors.append(f"{loc}: fromVersion and toVersion must be integers")
+            continue
+        if src < 1 or dst <= src or dst > version:
+            errors.append(f"{loc}: invalid migration step {src} -> {dst} (schema version {version})")
+            continue
+        if not isinstance(ops, list) or not ops:
+            errors.append(f"{loc}: operations must be a non-empty list")
+        edges.setdefault(src, []).append(dst)
+
+    # Detect cycles defensively (also caught by dst <= src above) and duplicate source edges
+    for src, targets in edges.items():
+        if len(targets) > 1:
+            errors.append(f"settingsSchema.migrations: ambiguous multiple migrations starting at version {src}")
+
+    # Verify reachability from every declared migration source and from version 1 when version > 1
+    if version > 1 and 1 not in edges:
+        errors.append(
+            f"settingsSchema.migrations: missing upgrade path starting at version 1 (schema version {version})"
+        )
+    for src in edges:
+        seen: set[int] = set()
+        cur = src
+        while cur in edges and cur not in seen:
+            seen.add(cur)
+            cur = edges[cur][0]
+        if cur != version:
+            errors.append(f"settingsSchema.migrations: migration chain from v{src} ends at v{cur}, expected v{version}")
+
+
+def _check_bounds_and_choices(
+    ctrl: dict[str, Any],
+    loc: str,
+    ctype: str,
+    errors: list[str],
+    strings: dict[str, Any],
+    std_strings: dict[str, Any],
+    allow_std_fallback: bool,
+    diffs: list[dict[str, str]],
+    display_title: str,
+) -> None:
+    if ctype == "slider":
+        lo = ctrl.get("min")
+        hi = ctrl.get("max")
+        step = ctrl.get("step")
+        default = ctrl.get("default")
+        if not isinstance(lo, (int, float)) or not isinstance(hi, (int, float)):
+            errors.append(f"{loc}: slider requires numeric min and max")
+        elif lo > hi:
+            errors.append(f"{loc}: slider min ({lo}) exceeds max ({hi})")
+        if step is not None and (not isinstance(step, (int, float)) or step <= 0):
+            errors.append(f"{loc}: slider step must be > 0")
+        if default is not None and isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+            if not isinstance(default, (int, float)) or isinstance(default, bool) or not (lo <= default <= hi):
+                errors.append(f"{loc}: slider default ({default!r}) outside [{lo}, {hi}]")
+
+    if "default" in ctrl:
+        default = ctrl["default"]
+        if ctype == "toggle" and not isinstance(default, bool):
+            errors.append(f"{loc}: toggle default must be a boolean (got {default!r})")
+        elif ctype == "slider" and (not isinstance(default, (int, float)) or isinstance(default, bool)):
+            errors.append(f"{loc}: slider default must be a number (got {default!r})")
+        elif ctype in ("text", "secret", "path_picker") and not isinstance(default, str):
+            errors.append(f"{loc}: {ctype} default must be a string (got {default!r})")
+        elif ctype == "color" and (not isinstance(default, str) or not COLOR_RE.match(default)):
+            errors.append(f"{loc}: color default must be a #RRGGBB hex string (got {default!r})")
+        elif ctype == "ordered_list" and not isinstance(default, list):
+            errors.append(f"{loc}: ordered_list default must be a list (got {default!r})")
+        elif ctype in ("choice", "segmented") and not isinstance(default, (bool, int, float, str)):
+            errors.append(f"{loc}: {ctype} default must be a scalar value (got {default!r})")
+
+    choices = ctrl.get("choices")
+    if choices is not None:
+        if not isinstance(choices, list) or not choices:
+            errors.append(f"{loc}: choices must be a non-empty list")
+        else:
+            if ctype == "segmented" and not (2 <= len(choices) <= 4):
+                errors.append(f"{loc}: segmented control must have 2 to 4 choices (found {len(choices)})")
+            values = []
+            for cidx, opt in enumerate(choices):
+                oloc = f"{loc}.choices[{cidx}]"
+                if not isinstance(opt, dict):
+                    errors.append(f"{oloc}: choice must be an object")
+                    continue
+                val = opt.get("value")
+                values.append(val)
+                label = _resolve_string(opt.get("labelKey", ""), f"{oloc}.labelKey", strings, std_strings, allow_std_fallback, errors)
+                _check_platform_filter(opt, oloc, f"{display_title}: {label}", "Choice", errors, diffs)
+                _check_envs(opt, oloc, errors)
+            if "default" in ctrl and not ctrl.get("dynamicSource") and ctrl["default"] not in values:
+                errors.append(f"{loc}: default ({ctrl['default']!r}) is not in choices {values!r}")
+    elif ctype == "segmented":
+        errors.append(f"{loc}: segmented control requires 2 to 4 choices")
+    elif ctype == "choice" and not ctrl.get("dynamicSource"):
+        errors.append(f"{loc}: choice control requires non-empty choices or a dynamicSource")
+
+
+def _check_lockfile(lock_path: Path, schemas_dir: Path, errors: list[str]) -> None:
+    ok, lock = _load_json_safe(lock_path, lock_path.name, errors)
+    if not ok:
+        return
+    _run_jsonschema_if_available(lock, schemas_dir / "psylaunch-lock.schema.json", lock_path.name, errors)
+    if not isinstance(lock, dict):
+        errors.append(f"{lock_path.name}: root must be an object")
+        return
+    if lock.get("schemaVersion") != 1:
+        errors.append(f"{lock_path.name}: schemaVersion must be 1")
+    if not isinstance(lock.get("repo"), str) or not REPO_RE.match(lock["repo"]):
+        errors.append(f"{lock_path.name}: invalid repo identifier")
+    if not isinstance(lock.get("version"), str) or not SEMVER_RE.match(lock["version"]):
+        errors.append(f"{lock_path.name}: invalid semver version")
+    if not isinstance(lock.get("commit"), str) or not COMMIT_RE.match(lock["commit"]):
+        errors.append(f"{lock_path.name}: commit must be a 40-char lowercase hex SHA")
+    if not isinstance(lock.get("sha256"), str) or not SHA256_RE.match(lock["sha256"]):
+        errors.append(f"{lock_path.name}: sha256 must be a 64-char lowercase hex digest")
+
+
+def _check_hosting(
+    hosting_path: Path,
+    schemas_dir: Path,
+    strings: dict[str, Any],
+    std_strings: dict[str, Any],
+    errors: list[str],
+    diffs: list[dict[str, str]],
+) -> None:
+    ok, hosting = _load_json_safe(hosting_path, hosting_path.name, errors)
+    if not ok:
+        return
+    _run_jsonschema_if_available(hosting, schemas_dir / "hosting-options.schema.json", hosting_path.name, errors)
+    _check_inline_copy(hosting, hosting_path.name, errors)
+    if not isinstance(hosting, dict):
+        errors.append(f"{hosting_path.name}: root must be an object")
+        return
+    if hosting.get("schemaVersion") != 1:
+        errors.append(f"{hosting_path.name}: schemaVersion must be 1")
+
+    mode_ids: set[str] = set()
+    for idx, mode in enumerate(hosting.get("modes") or []):
+        mloc = f"{hosting_path.name}.modes[{idx}]"
+        if not isinstance(mode, dict):
+            errors.append(f"{mloc}: must be an object")
+            continue
+        mid = mode.get("id")
+        if not isinstance(mid, str) or not mid:
+            errors.append(f"{mloc}: missing mode id")
+        elif mid in mode_ids:
+            errors.append(f"{mloc}: duplicate mode id {mid!r}")
+        else:
+            mode_ids.add(mid)
+        _resolve_string(mode.get("nameKey", ""), f"{mloc}.nameKey", strings, std_strings, False, errors)
+        if "helpKey" in mode:
+            _resolve_string(mode["helpKey"], f"{mloc}.helpKey", strings, std_strings, False, errors)
+
+    for idx, grp in enumerate(hosting.get("groups") or []):
+        gloc = f"{hosting_path.name}.groups[{idx}]"
+        if isinstance(grp, dict):
+            _resolve_string(grp.get("titleKey", ""), f"{gloc}.titleKey", strings, std_strings, False, errors)
+
+    for idx, world in enumerate(hosting.get("worlds") or []):
+        wloc = f"{hosting_path.name}.worlds[{idx}]"
+        if isinstance(world, dict):
+            _resolve_string(world.get("nameKey", ""), f"{wloc}.nameKey", strings, std_strings, False, errors)
+            if "groupKey" in world:
+                _resolve_string(world["groupKey"], f"{wloc}.groupKey", strings, std_strings, False, errors)
+
+    for idx, rule in enumerate(hosting.get("rules") or []):
+        rloc = f"{hosting_path.name}.rules[{idx}]"
+        if not isinstance(rule, dict):
+            errors.append(f"{rloc}: must be an object")
+            continue
+        label = _resolve_string(rule.get("labelKey", ""), f"{rloc}.labelKey", strings, std_strings, False, errors)
+        if "helpKey" in rule:
+            _resolve_string(rule["helpKey"], f"{rloc}.helpKey", strings, std_strings, False, errors)
+        if "groupKey" in rule:
+            _resolve_string(rule["groupKey"], f"{rloc}.groupKey", strings, std_strings, False, errors)
+        for m in rule.get("modes") or []:
+            if m not in mode_ids:
+                errors.append(f"{rloc}: references unknown mode {m!r}")
+        _check_platform_filter(rule, rloc, f"Hosting: {label}", "Hosting Rule", errors, diffs)
+        _check_envs(rule, rloc, errors)
+        if rule.get("type") == "number":
+            lo = rule.get("min")
+            hi = rule.get("max")
+            default = rule.get("default")
+            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+                if lo > hi:
+                    errors.append(f"{rloc}: min ({lo}) exceeds max ({hi})")
+                if isinstance(default, (int, float)) and not (lo <= default <= hi):
+                    errors.append(f"{rloc}: default ({default!r}) outside [{lo}, {hi}]")
+        choice_values = []
+        for cidx, opt in enumerate(rule.get("choices") or []):
+            oloc = f"{rloc}.choices[{cidx}]"
+            if isinstance(opt, dict):
+                choice_values.append(opt.get("value"))
+                olabel = _resolve_string(opt.get("labelKey", ""), f"{oloc}.labelKey", strings, std_strings, False, errors)
+                _check_platform_filter(opt, oloc, f"Hosting: {label}: {olabel}", "Hosting Choice", errors, diffs)
+                _check_envs(opt, oloc, errors)
+        if choice_values and "default" in rule and rule["default"] not in choice_values:
+            errors.append(f"{rloc}: default ({rule['default']!r}) is not in choices {choice_values!r}")
+
+
+def render_platform_docs(product_name: str, diffs: list[dict[str, str]]) -> str:
+    """Render deterministic Markdown documenting every platform-filtered item."""
+    lines = [
+        f"# Platform Differences: {product_name}",
+        "",
+        "Generated automatically by `tools/lint_manifest.py` from `platformReason` annotations. Do not edit by hand.",
+        "",
+    ]
+    if not diffs:
+        lines.append("All tabs, controls, choices, and hosting rules are identical across Windows, macOS, and Linux.")
+        lines.append("")
+        return "\n".join(lines)
+
+    lines.extend(
+        [
+            "| Scope | Item | Windows | macOS | Linux | Reason |",
+            "| :--- | :--- | :---: | :---: | :---: | :--- |",
+        ]
+    )
+    for row in sorted(diffs, key=lambda r: (r["scope"], r["item"])):
+        reason = row["reason"].replace("|", "\\|")
+        item = row["item"].replace("|", "\\|")
+        lines.append(f"| {row['scope']} | {item} | {row['windows']} | {row['macos']} | {row['linux']} | {reason} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def lint_game_dir(
+    game_dir: Path,
+    std_catalog_path: Path = DEFAULT_STD_PATH,
+    schemas_dir: Path = DEFAULT_SCHEMAS_DIR,
+) -> tuple[list[str], list[dict[str, str]], str]:
+    """Validate a game directory manifest set and return (errors, platform_diffs, product_name)."""
+    errors: list[str] = []
+    diffs: list[dict[str, str]] = []
+
+    launcher_path = game_dir / "launcher.json"
+    if not launcher_path.is_file():
+        return [f"Missing {launcher_path}"], diffs, game_dir.name
+
+    std_catalog = _load_json(std_catalog_path)
+    std_controls: dict[str, Any] = std_catalog.get("controls", {})
+    std_strings: dict[str, Any] = std_catalog.get("defaultStrings", {})
+    overridable = set(std_catalog.get("overridableFields", []))
+
+    ok, launcher = _load_json_safe(launcher_path, "launcher.json", errors)
+    if not ok:
+        return errors, diffs, game_dir.name
+    _run_jsonschema_if_available(launcher, schemas_dir / "launcher.schema.json", "launcher.json", errors)
+    _check_inline_copy(launcher, "launcher.json", errors)
+
+    if not isinstance(launcher, dict):
+        return errors + ["launcher.json: root must be an object"], diffs, game_dir.name
+
+    strings_file = launcher.get("stringsFile") or "strings.json"
+    strings_path = _safe_relative_path(game_dir, strings_file, "stringsFile", errors)
+    if strings_path is None:
+        return errors, diffs, game_dir.name
+    if not strings_path.is_file():
+        return errors + [f"Missing strings file {strings_path}"], diffs, game_dir.name
+
+    ok, strings_doc = _load_json_safe(strings_path, strings_file, errors)
+    if not ok:
+        return errors, diffs, game_dir.name
+    _run_jsonschema_if_available(strings_doc, schemas_dir / "strings.schema.json", strings_file, errors)
+    strings: dict[str, Any] = strings_doc.get("strings", {}) if isinstance(strings_doc, dict) else {}
+
+    product = launcher.get("product") or {}
+    product_name = game_dir.name
+    if isinstance(product, dict):
+        if "nameKey" in product:
+            product_name = _resolve_string(product["nameKey"], "product.nameKey", strings, std_strings, False, errors)
+        for opt_key in ("eyebrowKey", "subtitleKey"):
+            if opt_key in product:
+                _resolve_string(product[opt_key], f"product.{opt_key}", strings, std_strings, False, errors)
+        if "icon" in product:
+            _safe_relative_path(game_dir, product["icon"], "product.icon", errors)
+
+    capabilities = launcher.get("capabilities") or {}
+    if isinstance(capabilities, dict):
+        installer = capabilities.get("installer") or {}
+        for idx, edition in enumerate(installer.get("editions") or []):
+            if isinstance(edition, dict):
+                _resolve_string(
+                    edition.get("labelKey", ""),
+                    f"capabilities.installer.editions[{idx}].labelKey",
+                    strings,
+                    std_strings,
+                    False,
+                    errors,
+                )
+
+    if "settingsSchema" in launcher and isinstance(launcher["settingsSchema"], dict):
+        _check_migrations(launcher["settingsSchema"], errors)
+
+    # First pass: collect tab and control IDs and validate individual definitions
+    tabs = launcher.get("tabs") or []
+    tab_ids: set[str] = set()
+    section_ids: set[str] = set()
+    control_ids: set[str] = set()
+    deferred_predicates: list[tuple[Any, str]] = []
+
+    for tidx, tab in enumerate(tabs):
+        tloc = f"tabs[{tidx}]"
+        if not isinstance(tab, dict):
+            errors.append(f"{tloc}: tab must be an object")
+            continue
+        tid = tab.get("id")
+        if not isinstance(tid, str) or not tid:
+            errors.append(f"{tloc}: missing tab id")
+        elif tid in tab_ids:
+            errors.append(f"{tloc}: duplicate tab id {tid!r}")
+        else:
+            tab_ids.add(tid)
+        tab_title = _resolve_string(tab.get("titleKey", ""), f"{tloc}.titleKey", strings, std_strings, False, errors)
+        _check_platform_filter(tab, tloc, tab_title, "Tab", errors, diffs)
+        _check_envs(tab, tloc, errors)
+        if "visibleWhen" in tab:
+            deferred_predicates.append((tab["visibleWhen"], f"{tloc}.visibleWhen"))
+
+        for sidx, section in enumerate(tab.get("sections") or []):
+            sloc = f"{tloc}.sections[{sidx}]"
+            if not isinstance(section, dict):
+                errors.append(f"{sloc}: section must be an object")
+                continue
+            sid = section.get("id")
+            if not isinstance(sid, str) or not sid:
+                errors.append(f"{sloc}: missing section id")
+            elif sid in section_ids:
+                errors.append(f"{sloc}: duplicate section id {sid!r}")
+            else:
+                section_ids.add(sid)
+            sec_title = _resolve_string(section.get("titleKey", ""), f"{sloc}.titleKey", strings, std_strings, False, errors)
+            if "subtitleKey" in section:
+                _resolve_string(section["subtitleKey"], f"{sloc}.subtitleKey", strings, std_strings, False, errors)
+            _check_platform_filter(section, sloc, f"{tab_title} / {sec_title}", "Section", errors, diffs)
+            _check_envs(section, sloc, errors)
+            if "visibleWhen" in section:
+                deferred_predicates.append((section["visibleWhen"], f"{sloc}.visibleWhen"))
+
+            for cidx, ctrl in enumerate(section.get("controls") or []):
+                cloc = f"{sloc}.controls[{cidx}]"
+                if not isinstance(ctrl, dict):
+                    errors.append(f"{cloc}: control must be an object")
+                    continue
+                cid = ctrl.get("id")
+                if not isinstance(cid, str) or not cid:
+                    errors.append(f"{cloc}: missing control id")
+                elif cid in control_ids:
+                    errors.append(f"{cloc}: duplicate control id {cid!r}")
+                else:
+                    control_ids.add(cid)
+
+                use_id = ctrl.get("use")
+                merged: dict[str, Any] = {}
+                allow_std_fallback = False
+                if use_id is not None:
+                    if use_id not in std_controls:
+                        errors.append(f"{cloc}: unknown std.* control {use_id!r}")
+                        continue
+                    preset = std_controls[use_id]
+                    if "type" in ctrl and ctrl["type"] != preset["type"]:
+                        errors.append(
+                            f"{cloc}: cannot override type of {use_id} ({preset['type']!r} -> {ctrl['type']!r})"
+                        )
+                    for key in ctrl:
+                        if key in ("id", "use", "bind", "type"):
+                            continue
+                        if key not in overridable:
+                            errors.append(f"{cloc}: field {key!r} is not overridable on {use_id}")
+                    merged = dict(preset)
+                    merged.update(ctrl)
+                    merged["type"] = preset["type"]
+                    allow_std_fallback = True
+                    if preset.get("requiresBind") and "bind" not in ctrl:
+                        errors.append(f"{cloc}: {use_id} requires a bind definition")
+                else:
+                    merged = dict(ctrl)
+                    if merged.get("type") not in CONTROL_TYPES:
+                        errors.append(f"{cloc}: invalid or missing control type {merged.get('type')!r}")
+                    if "titleKey" not in merged:
+                        errors.append(f"{cloc}: custom control requires titleKey")
+
+                ctype = merged.get("type", "")
+                title_key = merged.get("titleKey", "")
+                ctrl_title = _resolve_string(
+                    title_key,
+                    f"{cloc}.titleKey",
+                    strings,
+                    std_strings,
+                    allow_std_fallback,
+                    errors,
+                )
+                for opt_key in ("subtitleKey", "unitKey", "placeholderKey", "buttonLabelKey"):
+                    if opt_key in merged:
+                        _resolve_string(
+                            merged[opt_key],
+                            f"{cloc}.{opt_key}",
+                            strings,
+                            std_strings,
+                            allow_std_fallback,
+                            errors,
+                        )
+
+                _check_platform_filter(merged, cloc, ctrl_title, "Control", errors, diffs)
+                _check_envs(merged, cloc, errors)
+                _check_bounds_and_choices(
+                    merged,
+                    cloc,
+                    ctype,
+                    errors,
+                    strings,
+                    std_strings,
+                    allow_std_fallback,
+                    diffs,
+                    ctrl_title,
+                )
+
+                # Security check: secret controls cannot bind to plaintext persistent files
+                bind = ctrl.get("bind")
+                if ctype == "secret" and isinstance(bind, dict):
+                    driver = bind.get("driver")
+                    if driver == "ini":
+                        errors.append(f"{cloc}: secret control cannot bind to plaintext ini driver")
+                    elif driver == "launch_plan":
+                        errors.append(
+                            f"{cloc}: secret control cannot bind to launch_plan CLI args or env vars; use adapter"
+                        )
+                    elif driver == "launcher_json" and not bind.get("ephemeral"):
+                        errors.append(
+                            f"{cloc}: secret control cannot bind to persistent launcher_json; use adapter or ephemeral=true"
+                        )
+
+                if "visibleWhen" in merged:
+                    deferred_predicates.append((merged["visibleWhen"], f"{cloc}.visibleWhen"))
+                if "enabledWhen" in merged:
+                    deferred_predicates.append((merged["enabledWhen"], f"{cloc}.enabledWhen"))
+
+    # Home rows validation
+    home = launcher.get("home") or {}
+    if isinstance(home, dict):
+        launch_btn = home.get("launchButton") or {}
+        if isinstance(launch_btn, dict):
+            _resolve_string(launch_btn.get("titleKey", ""), "home.launchButton.titleKey", strings, std_strings, False, errors)
+            if "subtitleKey" in launch_btn:
+                _resolve_string(launch_btn["subtitleKey"], "home.launchButton.subtitleKey", strings, std_strings, False, errors)
+        row_ids: set[str] = set()
+        for ridx, row in enumerate(home.get("rows") or []):
+            rloc = f"home.rows[{ridx}]"
+            if not isinstance(row, dict):
+                errors.append(f"{rloc}: row must be an object")
+                continue
+            rid = row.get("id")
+            if not isinstance(rid, str) or not rid:
+                errors.append(f"{rloc}: missing row id")
+            elif rid in row_ids:
+                errors.append(f"{rloc}: duplicate row id {rid!r}")
+            else:
+                row_ids.add(rid)
+            rtitle = _resolve_string(row.get("titleKey", ""), f"{rloc}.titleKey", strings, std_strings, False, errors)
+            for opt_key in ("subtitleKey", "badgeKey"):
+                if opt_key in row:
+                    _resolve_string(row[opt_key], f"{rloc}.{opt_key}", strings, std_strings, False, errors)
+            _check_platform_filter(row, rloc, f"Home: {rtitle}", "Home Row", errors, diffs)
+            _check_envs(row, rloc, errors)
+            action = row.get("action") or {}
+            if action.get("kind") == "open_tab" and action.get("target") not in tab_ids:
+                errors.append(f"{rloc}: open_tab references unknown tab {action.get('target')!r}")
+            if "visibleWhen" in row:
+                deferred_predicates.append((row["visibleWhen"], f"{rloc}.visibleWhen"))
+            if "enabledWhen" in row:
+                deferred_predicates.append((row["enabledWhen"], f"{rloc}.enabledWhen"))
+
+    for pred, ploc in deferred_predicates:
+        _check_predicate(pred, ploc, control_ids, errors)
+
+    hosting_file = launcher.get("hostingOptionsFile")
+    if hosting_file:
+        hosting_path = _safe_relative_path(game_dir, hosting_file, "hostingOptionsFile", errors)
+        if hosting_path is not None:
+            if not hosting_path.is_file():
+                errors.append(f"Missing hostingOptionsFile {hosting_path}")
+            else:
+                _check_hosting(hosting_path, schemas_dir, strings, std_strings, errors, diffs)
+
+    lock_path = game_dir / "psylaunch.lock.json"
+    if lock_path.is_file():
+        _check_lockfile(lock_path, schemas_dir, errors)
+
+    return errors, diffs, product_name
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game_dir", type=Path, help="Directory containing launcher.json and strings.json")
+    parser.add_argument("--std-catalog", type=Path, default=DEFAULT_STD_PATH)
+    parser.add_argument("--schemas-dir", type=Path, default=DEFAULT_SCHEMAS_DIR)
+    parser.add_argument("--write-platform-docs", type=Path, default=None)
+    parser.add_argument("--check-platform-docs", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    errors, diffs, product_name = lint_game_dir(args.game_dir, args.std_catalog, args.schemas_dir)
+    platform_md = render_platform_docs(product_name, diffs)
+
+    if args.write_platform_docs and not errors:
+        args.write_platform_docs.write_text(platform_md, encoding="utf-8")
+
+    if args.check_platform_docs:
+        if not args.check_platform_docs.is_file():
+            errors.append(f"Missing platform docs file {args.check_platform_docs}")
+        else:
+            actual = args.check_platform_docs.read_text(encoding="utf-8")
+            if actual != platform_md:
+                errors.append(
+                    f"{args.check_platform_docs} is out of date; regenerate with --write-platform-docs"
+                )
+
+    for err in errors:
+        print(f"FAIL {err}")
+    if not errors:
+        print(f"OK {args.game_dir}: manifest valid ({len(diffs)} platform-filtered entries)")
+
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as out:
+            out.write(f"## Gate 1 Manifest Lint: `{args.game_dir}`\n\n")
+            if errors:
+                out.write("Errors:\n" + "\n".join(f"- `{e}`" for e in errors) + "\n\n")
+            else:
+                out.write(platform_md + "\n")
+
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

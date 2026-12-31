@@ -696,7 +696,7 @@ namespace Psylaunch.Shell
                         {
                             if (card.Spec.Id == rid)
                             {
-                                rd["tabOrder"] = (card.Visible && card.TabStop) ? (object)(long)card.TabIndex : -1L;
+                                rd["tabOrder"] = (card.DesiredVisible && card.TabStop) ? (object)(long)card.TabIndex : -1L;
                                 break;
                             }
                         }

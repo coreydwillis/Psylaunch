@@ -60,11 +60,13 @@ namespace Psylaunch.Shell
     sealed class HomeRowCard : Control
     {
         public HomeRowSpec Spec { get; private set; }
+        public bool DesiredVisible { get; set; }
         bool hover;
 
         public HomeRowCard(HomeRowSpec spec)
         {
             Spec = spec;
+            DesiredVisible = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
             TabStop = true;
@@ -228,9 +230,11 @@ namespace Psylaunch.Shell
             int ti = 2;
             foreach (var card in RowCards)
             {
-                card.Visible = isVisible(card.Spec.VisibleWhen);
+                bool vis = isVisible(card.Spec.VisibleWhen);
+                card.DesiredVisible = vis;
+                card.Visible = vis;
                 card.Enabled = launchState == "idle" && isVisible(card.Spec.EnabledWhen);
-                if (card.Visible) card.TabIndex = ti++;
+                if (vis) card.TabIndex = ti++;
             }
             BtnChooseGame.TabIndex = ti;
             LayoutChildren();
@@ -271,7 +275,7 @@ namespace Psylaunch.Shell
 
             foreach (var card in RowCards)
             {
-                if (!card.Visible) continue;
+                if (!card.DesiredVisible) continue;
                 int cardH = card.MeasureHeightForWidth(colW);
                 card.SetBounds(x, y, colW, cardH);
                 y = card.Bottom + Theme.S(6);

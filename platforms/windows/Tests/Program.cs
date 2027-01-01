@@ -1439,6 +1439,140 @@ namespace PsylaunchTests
             Console.WriteLine("PASS room_browser_and_local_rooms");
         }
 
+        static Dictionary<string, SynthesizedControl> HostingControlMap(RuntimeSession session)
+        {
+            var map = new Dictionary<string, SynthesizedControl>(StringComparer.Ordinal);
+            foreach (var sec in UITreeBuilder.SynthesizeHostingSections(session))
+                foreach (var c in sec.Controls)
+                    map[c.Id] = c;
+            return map;
+        }
+
+        static void TestMockConsumerContracts(string root, string stdPath)
+        {
+            string mockBtDir = Path.Combine(root, "tests", "fixtures", "mock-brain-tumbler");
+            string mockDcoteDir = Path.Combine(root, "tests", "fixtures", "mock-dcote");
+
+            var btManifest = ManifestLoader.Load(mockBtDir, "windows", "native", stdPath);
+            Assert(btManifest.Tabs.Count == 10, "mock-bt tabs count");
+            Assert(btManifest.Hosting != null && btManifest.Hosting.Modes.Count == 15 && btManifest.Hosting.Worlds.Count == 48 && btManifest.Hosting.Rules.Count == 73, "mock-bt hosting counts");
+            Assert(!btManifest.Hosting.SessionFields.ShowSaveSlot && btManifest.Hosting.SessionFields.DefaultPort == 27777, "mock-bt sessionFields");
+
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                File.WriteAllBytes(Path.Combine(gameDir, "mock_bt.pak"), new byte[] { 1 });
+
+                var btRunner = new GameAdapterRunner(new[] { "python3", "adapter.py" }, mockBtDir, "windows", "native", 10000);
+                var session = new RuntimeSession(btManifest, dataDir, gameDir, btRunner);
+
+                // scaled_float INI
+                session.SetValue("master_volume", 75);
+                string audioIni = File.ReadAllText(Path.Combine(gameDir, "AudioSettings.ini"), Encoding.UTF8);
+                Assert(audioIni.Replace(" ", "").Contains("MasterVolume=0.75"), "scaled_float AudioSettings.ini: " + audioIni);
+                session.ReloadAllStores();
+                Assert(Convert.ToInt32(session.GetValue("master_volume"), System.Globalization.CultureInfo.InvariantCulture) == 75, "scaled_float reload");
+
+                // custom display mode not marked unavailable
+                session.EnableSystemDynamicChoices(new List<MonitorInfo> { new MonitorInfo(1920, 1080, 1.0, true) });
+                session.SetValue("resolution", "custom");
+                var choices = session.ResolveChoices(btManifest.ControlsById["resolution"]);
+                ChoiceOption customOpt = null;
+                foreach (var ch in choices) if (string.Equals(ch.Value as string, "custom", StringComparison.Ordinal)) customOpt = ch;
+                Assert(customOpt != null && !customOpt.Label.ToLowerInvariant().Contains("unavailable"), "custom display mode label");
+
+                // read_settings + run_action refreshSettings: true
+                var initialItems = session.GetValue("cut_content_items") as IList<object>;
+                Assert(initialItems != null && initialItems.Count == 2, "read_settings cut_content_items count");
+                var actPayload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", "refresh_cut_content" } };
+                var actRes = btRunner.Invoke("run_action", gameDir, dataDir, new Dictionary<string, object>(), actPayload, null, null);
+                Assert(actRes.Ok && actRes.Result != null && (bool)actRes.Result["refreshSettings"], "refresh_cut_content refreshSettings");
+                session.ReloadAllStores();
+                var afterItems = session.GetValue("cut_content_items") as IList<object>;
+                Assert(afterItems != null && afterItems.Count == 3, "reloaded cut_content_items count");
+
+                // RestoreTabDefaults covers check_updates_on_start and rebind_table
+                session.SetValue("check_updates_on_start", false);
+                session.RestoreTabDefaults("launcher");
+                Assert((bool)session.GetValue("check_updates_on_start"), "restore check_updates_on_start");
+
+                var customRebind = new Dictionary<string, object> { { "jump", new Dictionary<string, object> { { "keyboard", "K" } } } };
+                session.SetValue("rebind_table", customRebind);
+                session.RestoreTabDefaults("controls");
+                var rb = session.GetValue("rebind_table") as IDictionary<string, object>;
+                var jumpSlot = rb != null ? rb["jump"] as IDictionary<string, object> : null;
+                Assert(jumpSlot != null && string.Equals(jumpSlot["keyboard"] as string, "Space", StringComparison.Ordinal), "restore rebind_table");
+
+                // hosting sessionFields, room_code hidden on local, worldVisibleWhen, useModeTitle, modeDefaults
+                session.SetHostingMode("coop");
+                var hc = HostingControlMap(session);
+                Assert(!hc.ContainsKey("hosting_save_slot"), "hosting_save_slot should be hidden");
+                Assert(hc["hosting_room_code"].Visible, "room_code visible on friends");
+                Assert(!hc["hosting_world"].Visible, "world hidden in coop until no-save");
+                session.SetHostingRule("coop_save_slot", "none");
+                hc = HostingControlMap(session);
+                Assert(hc["hosting_world"].Visible, "world visible in coop when none");
+                session.SetHostingVisibility("local");
+                hc = HostingControlMap(session);
+                Assert(!hc["hosting_room_code"].Visible, "room_code hidden on local");
+                session.SetHostingVisibility("friends");
+
+                // modeDefaults: untouched updates, values differing from old mode default preserved
+                Assert((bool)session.GetHostingRule("enemies_attack"), "coop enemies_attack default true");
+                session.SetHostingRule("attack_passive_animals", false);
+                session.SetHostingMode("freeroam");
+                Assert(!(bool)session.GetHostingRule("enemies_attack"), "freeroam enemies_attack modeDefault false");
+                Assert((bool)session.GetHostingRule("peaceful_aggressive_animals"), "freeroam peaceful_aggressive_animals modeDefault true");
+                Assert(!(bool)session.GetHostingRule("attack_passive_animals"), "freeroam attack_passive_animals false");
+                session.SetHostingRule("enemies_attack", true);
+                session.SetHostingMode("coop");
+                Assert((bool)session.GetHostingRule("enemies_attack"), "coop enemies_attack stays true");
+                Assert(!(bool)session.GetHostingRule("peaceful_aggressive_animals"), "coop peaceful_aggressive_animals restored false");
+                Assert((bool)session.GetHostingRule("attack_passive_animals"), "coop attack_passive_animals returns to default true");
+            });
+
+            var dcWin = ManifestLoader.Load(mockDcoteDir, "windows", "native", stdPath);
+            var dcLinux = ManifestLoader.Load(mockDcoteDir, "linux", "native", stdPath);
+            Assert(dcWin.Tabs.Count == 14 && dcLinux.Tabs.Count == 12, "mock-dcote tab counts");
+            Assert(string.Equals(dcWin.ControlsById["window_mode"].Bind["file"] as string, "CoCHD.ini", StringComparison.Ordinal), "mock-dcote win bindByPlatform");
+            Assert(string.Equals(dcLinux.ControlsById["window_mode"].Bind["file"] as string, "Enhancements.cfg", StringComparison.Ordinal), "mock-dcote linux bindByPlatform");
+            Assert(string.Equals(dcLinux.ControlsById["window_mode"].Bind["base"] as string, "data_dir", StringComparison.Ordinal), "mock-dcote base data_dir");
+
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                File.WriteAllBytes(Path.Combine(gameDir, "mock_dcote.pak"), new byte[] { 1 });
+
+                // Sectionless "" preamble before [Section] + invert: true + base: data_dir
+                string cfgPath = Path.Combine(dataDir, "Enhancements.cfg");
+                File.WriteAllText(cfgPath, "[Other]\nExisting=1\n", Encoding.UTF8);
+
+                var dcRunner = new GameAdapterRunner(new[] { "python3", "adapter.py" }, mockDcoteDir, "linux", "native", 10000);
+                var session = new RuntimeSession(dcLinux, dataDir, gameDir, dcRunner);
+                session.SetValue("film_grain", true);
+                string rawCfg = File.ReadAllText(cfgPath, Encoding.UTF8);
+                Assert(rawCfg.IndexOf("NoFilmGrain", StringComparison.Ordinal) < rawCfg.IndexOf("[Other]", StringComparison.Ordinal), "preamble before [Other]: " + rawCfg);
+                Assert(rawCfg.Replace(" ", "").Contains("NoFilmGrain=0"), "invert bool_01 write: " + rawCfg);
+                Assert((bool)session.GetValue("film_grain"), "invert bool_01 read");
+                Assert(string.Equals(session.GetValue("controller_status") as string, "Ready (Synthetic XInput)", StringComparison.Ordinal), "read_settings controller_status");
+                Assert(session.GetHostingPort() == 39741, "mock-dcote defaultPort");
+
+                // on_setting_changed refreshSettings: true
+                var winSession = new RuntimeSession(dcWin, dataDir, gameDir, new GameAdapterRunner(new[] { "python3", "adapter.py" }, mockDcoteDir, "windows", "native", 10000));
+                winSession.SetValue("controller_status", "stale");
+                winSession.SetValue("reshade_preset", "crisp");
+                Assert(string.Equals(winSession.GetValue("controller_status") as string, "Ready (Synthetic XInput)", StringComparison.Ordinal), "on_setting_changed refreshSettings");
+            });
+
+            Console.WriteLine("PASS mock_consumer_contracts");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1482,6 +1616,7 @@ namespace PsylaunchTests
                 TestJoinIpcAndDiscordFraming();
                 TestHostingIOAndPlayerCount(demoDir, stdPath);
                 TestRoomBrowserAndLocalRooms();
+                TestMockConsumerContracts(root, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

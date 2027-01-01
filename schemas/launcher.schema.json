@@ -884,12 +884,18 @@
               "minLength": 1
             },
             "section": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "key": {
               "type": "string",
               "minLength": 1
+            },
+            "base": {
+              "enum": [
+                "game_dir",
+                "data_dir"
+              ],
+              "default": "game_dir"
             },
             "format": {
               "enum": [
@@ -898,12 +904,17 @@
                 "int",
                 "float",
                 "scaled_int",
+                "scaled_float",
                 "string"
               ]
             },
             "scale": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "invert": {
+              "type": "boolean",
+              "default": false
             },
             "reloadOnExternalEdit": {
               "type": "boolean",
@@ -970,7 +981,8 @@
             "storage": {
               "enum": [
                 "memory",
-                "adapter_managed"
+                "adapter_managed",
+                "launcher_json"
               ]
             }
           }
@@ -1045,7 +1057,10 @@
             "action_row",
             "rebind_table",
             "ordered_list",
-            "controller_diagram"
+            "controller_diagram",
+            "number",
+            "info_row",
+            "subtitle_preview"
           ]
         },
         "titleKey": {
@@ -1112,11 +1127,40 @@
             "open_game_folder",
             "choose_game_folder",
             "generate_problem_report",
-            "check_for_updates"
+            "check_for_updates",
+            "open_link"
           ]
+        },
+        "linkKey": {
+          "type": "string",
+          "minLength": 1
         },
         "bind": {
           "$ref": "#/$defs/binding"
+        },
+        "bindByPlatform": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "windows": { "$ref": "#/$defs/binding" },
+            "macos": { "$ref": "#/$defs/binding" },
+            "linux": { "$ref": "#/$defs/binding" }
+          }
+        },
+        "subtitlePreview": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["speakerKey", "sampleKey"],
+          "properties": {
+            "speakerKey": { "$ref": "#/$defs/stringKey" },
+            "sampleKey": { "$ref": "#/$defs/stringKey" },
+            "enabledControlId": { "$ref": "#/$defs/identifier" },
+            "colorControlId": { "$ref": "#/$defs/identifier" },
+            "colorPresetControlId": { "$ref": "#/$defs/identifier" },
+            "sizeControlId": { "$ref": "#/$defs/identifier" },
+            "backgroundControlId": { "$ref": "#/$defs/identifier" }
+          }
         },
         "platforms": {
           "$ref": "#/$defs/platformList"
@@ -1294,7 +1338,10 @@
             ],
             "properties": {
               "type": {
-                "const": "slider"
+                "enum": [
+                  "slider",
+                  "number"
+                ]
               }
             }
           },
@@ -1317,7 +1364,8 @@
                 "enum": [
                   "text",
                   "secret",
-                  "path_picker"
+                  "path_picker",
+                  "info_row"
                 ]
               }
             }

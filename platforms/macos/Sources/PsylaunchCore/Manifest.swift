@@ -96,6 +96,36 @@ public struct ControlSpec {
     public let presets: [RebindPresetSpec]
     public let bindingControlId: String?
     public let callouts: [String: String]
+    public let linkKey: String?
+    public let subtitlePreview: SubtitlePreviewSpec?
+}
+
+public struct SubtitlePreviewSpec {
+    public let speaker: String
+    public let sample: String
+    public let enabledControlId: String
+    public let colorControlId: String
+    public let colorPresetControlId: String
+    public let sizeControlId: String
+    public let backgroundControlId: String
+
+    public init(
+        speaker: String,
+        sample: String,
+        enabledControlId: String = "",
+        colorControlId: String = "",
+        colorPresetControlId: String = "",
+        sizeControlId: String = "",
+        backgroundControlId: String = ""
+    ) {
+        self.speaker = speaker
+        self.sample = sample
+        self.enabledControlId = enabledControlId
+        self.colorControlId = colorControlId
+        self.colorPresetControlId = colorPresetControlId
+        self.sizeControlId = sizeControlId
+        self.backgroundControlId = backgroundControlId
+    }
 }
 
 public struct RebindActionSpec {
@@ -172,10 +202,39 @@ public struct HomeSpec {
     public let rows: [HomeRowSpec]
 }
 
+public struct HostingSessionFields {
+    public let showRoomName: Bool
+    public let showVisibility: Bool
+    public let showRoomCode: Bool
+    public let showPassword: Bool
+    public let showPort: Bool
+    public let showSaveSlot: Bool
+    public let defaultPort: Int
+
+    public init(
+        showRoomName: Bool = true,
+        showVisibility: Bool = true,
+        showRoomCode: Bool = true,
+        showPassword: Bool = true,
+        showPort: Bool = true,
+        showSaveSlot: Bool = true,
+        defaultPort: Int = 27777
+    ) {
+        self.showRoomName = showRoomName
+        self.showVisibility = showVisibility
+        self.showRoomCode = showRoomCode
+        self.showPassword = showPassword
+        self.showPort = showPort
+        self.showSaveSlot = showSaveSlot
+        self.defaultPort = defaultPort
+    }
+}
+
 public struct HostingGroupSpec {
     public let id: String
     public let titleKey: String
     public let title: String
+    public let useModeTitle: Bool
 }
 
 public struct HostingModeSpec {
@@ -183,6 +242,8 @@ public struct HostingModeSpec {
     public let name: String
     public let help: String
     public let picksWorld: Bool
+    public let worldVisibleWhenRule: String
+    public let worldVisibleWhenEquals: Any?
 }
 
 public struct HostingWorldSpec {
@@ -204,6 +265,7 @@ public struct HostingRuleSpec {
     public let whole: Bool
     public let choices: [ChoiceOption]
     public let modes: [String]
+    public let modeDefaults: [String: Any]
 }
 
 public struct HostingSpec {
@@ -211,6 +273,7 @@ public struct HostingSpec {
     public let modes: [HostingModeSpec]
     public let worlds: [HostingWorldSpec]
     public let rules: [HostingRuleSpec]
+    public let sessionFields: HostingSessionFields
 }
 
 public struct ResolvedManifest {
@@ -506,21 +569,41 @@ public enum ManifestLoader {
         if let hostingRel = launcher["hostingOptionsFile"] as? String, !hostingRel.isEmpty {
             let loaded = try loadJsonObject(url: try resolveSafePath(baseDir: root, relPath: hostingRel, fieldName: "hostingOptionsFile"))
             hostingOptions = loaded
+            let rawSf = (loaded["sessionFields"] as? [String: Any]) ?? [:]
+            let rawPort = JsonValues.asInt(rawSf["defaultPort"])
+            let defPort = (rawPort != nil && rawPort! >= 1 && rawPort! <= 65535) ? rawPort! : 27777
+            let sf = HostingSessionFields(
+                showRoomName: JsonValues.asBool(rawSf["showRoomName"]) ?? true,
+                showVisibility: JsonValues.asBool(rawSf["showVisibility"]) ?? true,
+                showRoomCode: JsonValues.asBool(rawSf["showRoomCode"]) ?? true,
+                showPassword: JsonValues.asBool(rawSf["showPassword"]) ?? true,
+                showPort: JsonValues.asBool(rawSf["showPort"]) ?? true,
+                showSaveSlot: JsonValues.asBool(rawSf["showSaveSlot"]) ?? true,
+                defaultPort: defPort
+            )
             var hGroups: [HostingGroupSpec] = []
             for g in (loaded["groups"] as? [[String: Any]]) ?? [] {
                 let tk = (g["titleKey"] as? String) ?? ""
                 let gt = stringEntry(tk, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
-                hGroups.append(HostingGroupSpec(id: (g["id"] as? String) ?? "", titleKey: tk, title: gt))
+                hGroups.append(HostingGroupSpec(
+                    id: (g["id"] as? String) ?? "",
+                    titleKey: tk,
+                    title: gt,
+                    useModeTitle: JsonValues.asBool(g["useModeTitle"]) == true
+                ))
             }
             var hModes: [HostingModeSpec] = []
             for m in (loaded["modes"] as? [[String: Any]]) ?? [] {
                 let mn = stringEntry((m["nameKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
                 let mh = (m["helpKey"] as? String).map { stringEntry($0, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0 } ?? ""
+                let wvw = (m["worldVisibleWhen"] as? [String: Any]) ?? [:]
                 hModes.append(HostingModeSpec(
                     id: (m["id"] as? String) ?? "",
                     name: mn,
                     help: mh,
-                    picksWorld: JsonValues.asBool(m["picksWorld"]) == true
+                    picksWorld: JsonValues.asBool(m["picksWorld"]) == true,
+                    worldVisibleWhenRule: (wvw["rule"] as? String) ?? "",
+                    worldVisibleWhenEquals: wvw["equals"]
                 ))
             }
             var hWorlds: [HostingWorldSpec] = []
@@ -543,6 +626,7 @@ public enum ManifestLoader {
                     let ol = stringEntry((opt["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
                     rChoices.append(ChoiceOption(value: opt["value"] ?? NSNull(), label: ol))
                 }
+                let rawMd = (r["modeDefaults"] as? [String: Any]) ?? [:]
                 hRules.append(HostingRuleSpec(
                     key: (r["key"] as? String) ?? "",
                     label: rl,
@@ -555,10 +639,11 @@ public enum ManifestLoader {
                     step: JsonValues.asNumber(r["step"]),
                     whole: JsonValues.asBool(r["whole"]) == true,
                     choices: rChoices,
-                    modes: (r["modes"] as? [String]) ?? []
+                    modes: (r["modes"] as? [String]) ?? [],
+                    modeDefaults: rawMd
                 ))
             }
-            hostingSpec = HostingSpec(groups: hGroups, modes: hModes, worlds: hWorlds, rules: hRules)
+            hostingSpec = HostingSpec(groups: hGroups, modes: hModes, worlds: hWorlds, rules: hRules, sessionFields: sf)
         }
 
         var tabs: [TabSpec] = []
@@ -675,6 +760,32 @@ public enum ManifestLoader {
                         }
                     }
 
+                    var resolvedBind: [String: Any]? = nil
+                    if let bbp = merged["bindByPlatform"] as? [String: Any],
+                       let platBind = bbp[platform] as? [String: Any] {
+                        resolvedBind = platBind
+                    } else if let rawBind = merged["bind"] as? [String: Any] {
+                        resolvedBind = rawBind
+                    }
+
+                    var subPreview: SubtitlePreviewSpec? = nil
+                    if let rawSp = merged["subtitlePreview"] as? [String: Any] {
+                        let speakerTxt = stringEntry((rawSp["speakerKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                        let sampleTxt = stringEntry((rawSp["sampleKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                        subPreview = SubtitlePreviewSpec(
+                            speaker: speakerTxt,
+                            sample: sampleTxt,
+                            enabledControlId: (rawSp["enabledControlId"] as? String) ?? "",
+                            colorControlId: (rawSp["colorControlId"] as? String) ?? "",
+                            colorPresetControlId: (rawSp["colorPresetControlId"] as? String) ?? "",
+                            sizeControlId: (rawSp["sizeControlId"] as? String) ?? "",
+                            backgroundControlId: (rawSp["backgroundControlId"] as? String) ?? ""
+                        )
+                    }
+
+                    let rawLinkKey = merged["linkKey"] as? String
+                    let linkKey = (rawLinkKey != nil && !rawLinkKey!.isEmpty) ? rawLinkKey : nil
+
                     let hasDefault = merged.keys.contains("default")
                     let spec = ControlSpec(
                         id: (merged["id"] as? String) ?? "",
@@ -689,7 +800,7 @@ public enum ManifestLoader {
                         step: JsonValues.asNumber(merged["step"]),
                         choices: choices,
                         dynamicSource: dynSrc,
-                        bind: merged["bind"] as? [String: Any],
+                        bind: resolvedBind,
                         visibleWhen: merged["visibleWhen"] as? [String: Any],
                         enabledWhen: merged["enabledWhen"] as? [String: Any],
                         builtinAction: merged["builtinAction"] as? String,
@@ -701,7 +812,9 @@ public enum ManifestLoader {
                         actions: rebindActions,
                         presets: rebindPresets,
                         bindingControlId: merged["bindingControlId"] as? String,
-                        callouts: callouts
+                        callouts: callouts,
+                        linkKey: linkKey,
+                        subtitlePreview: subPreview
                     )
                     controls.append(spec)
                     controlsById[spec.id] = spec

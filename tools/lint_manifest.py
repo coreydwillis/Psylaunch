@@ -25,6 +25,9 @@ CONTROL_TYPES = (
     "rebind_table",
     "ordered_list",
     "controller_diagram",
+    "number",
+    "info_row",
+    "subtitle_preview",
 )
 VALID_CAPABILITIES = ("multiplayer", "mods", "updater", "installer", "recomp", "problemReport")
 INLINE_COPY_KEYS = frozenset(
@@ -271,28 +274,28 @@ def _check_bounds_and_choices(
     diffs: list[dict[str, str]],
     display_title: str,
 ) -> None:
-    if ctype == "slider":
+    if ctype in ("slider", "number"):
         lo = ctrl.get("min")
         hi = ctrl.get("max")
         step = ctrl.get("step")
         default = ctrl.get("default")
-        if not isinstance(lo, (int, float)) or not isinstance(hi, (int, float)):
+        if ctype == "slider" and (not isinstance(lo, (int, float)) or not isinstance(hi, (int, float))):
             errors.append(f"{loc}: slider requires numeric min and max")
-        elif lo > hi:
-            errors.append(f"{loc}: slider min ({lo}) exceeds max ({hi})")
+        elif isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and lo > hi:
+            errors.append(f"{loc}: {ctype} min ({lo}) exceeds max ({hi})")
         if step is not None and (not isinstance(step, (int, float)) or step <= 0):
-            errors.append(f"{loc}: slider step must be > 0")
+            errors.append(f"{loc}: {ctype} step must be > 0")
         if default is not None and isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
             if not isinstance(default, (int, float)) or isinstance(default, bool) or not (lo <= default <= hi):
-                errors.append(f"{loc}: slider default ({default!r}) outside [{lo}, {hi}]")
+                errors.append(f"{loc}: {ctype} default ({default!r}) outside [{lo}, {hi}]")
 
     if "default" in ctrl:
         default = ctrl["default"]
         if ctype == "toggle" and not isinstance(default, bool):
             errors.append(f"{loc}: toggle default must be a boolean (got {default!r})")
-        elif ctype == "slider" and (not isinstance(default, (int, float)) or isinstance(default, bool)):
-            errors.append(f"{loc}: slider default must be a number (got {default!r})")
-        elif ctype in ("text", "secret", "path_picker") and not isinstance(default, str):
+        elif ctype in ("slider", "number") and (not isinstance(default, (int, float)) or isinstance(default, bool)):
+            errors.append(f"{loc}: {ctype} default must be a number (got {default!r})")
+        elif ctype in ("text", "secret", "path_picker", "info_row") and not isinstance(default, str):
             errors.append(f"{loc}: {ctype} default must be a string (got {default!r})")
         elif ctype == "color" and (not isinstance(default, str) or not COLOR_RE.match(default)):
             errors.append(f"{loc}: color default must be a #RRGGBB hex string (got {default!r})")
@@ -395,11 +398,15 @@ def _check_hosting(
             if "groupKey" in world:
                 _resolve_string(world["groupKey"], f"{wloc}.groupKey", strings, std_strings, False, errors)
 
+    rule_keys: set[str] = set()
     for idx, rule in enumerate(hosting.get("rules") or []):
         rloc = f"{hosting_path.name}.rules[{idx}]"
         if not isinstance(rule, dict):
             errors.append(f"{rloc}: must be an object")
             continue
+        rk = rule.get("key")
+        if isinstance(rk, str) and rk:
+            rule_keys.add(rk)
         label = _resolve_string(rule.get("labelKey", ""), f"{rloc}.labelKey", strings, std_strings, False, errors)
         if "helpKey" in rule:
             _resolve_string(rule["helpKey"], f"{rloc}.helpKey", strings, std_strings, False, errors)
@@ -410,14 +417,15 @@ def _check_hosting(
                 errors.append(f"{rloc}: references unknown mode {m!r}")
         _check_platform_filter(rule, rloc, f"Hosting: {label}", "Hosting Rule", errors, diffs)
         _check_envs(rule, rloc, errors)
-        if rule.get("type") == "number":
-            lo = rule.get("min")
-            hi = rule.get("max")
+        rtype = rule.get("type")
+        lo = rule.get("min")
+        hi = rule.get("max")
+        if rtype == "number":
             default = rule.get("default")
-            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+            if isinstance(lo, (int, float)) and not isinstance(lo, bool) and isinstance(hi, (int, float)) and not isinstance(hi, bool):
                 if lo > hi:
                     errors.append(f"{rloc}: min ({lo}) exceeds max ({hi})")
-                if isinstance(default, (int, float)) and not (lo <= default <= hi):
+                if isinstance(default, (int, float)) and not isinstance(default, bool) and not (lo <= default <= hi):
                     errors.append(f"{rloc}: default ({default!r}) outside [{lo}, {hi}]")
         choice_values = []
         for cidx, opt in enumerate(rule.get("choices") or []):
@@ -429,6 +437,36 @@ def _check_hosting(
                 _check_envs(opt, oloc, errors)
         if choice_values and "default" in rule and rule["default"] not in choice_values:
             errors.append(f"{rloc}: default ({rule['default']!r}) is not in choices {choice_values!r}")
+        if isinstance(rule.get("modeDefaults"), dict):
+            has_lo = isinstance(lo, (int, float)) and not isinstance(lo, bool)
+            has_hi = isinstance(hi, (int, float)) and not isinstance(hi, bool)
+            for mk, mv in rule["modeDefaults"].items():
+                if mk != "*" and mk not in mode_ids:
+                    errors.append(f"{rloc}.modeDefaults: references unknown mode {mk!r}")
+                mloc = f"{rloc}.modeDefaults[{mk!r}]"
+                if rtype == "toggle" and not isinstance(mv, bool):
+                    errors.append(f"{mloc}: toggle default must be a boolean, got {mv!r}")
+                elif rtype == "number":
+                    if not isinstance(mv, (int, float)) or isinstance(mv, bool):
+                        errors.append(f"{mloc}: number default must be numeric, got {mv!r}")
+                    elif has_lo and has_hi and not (lo <= mv <= hi):
+                        errors.append(f"{mloc}: default ({mv!r}) outside [{lo}, {hi}]")
+                    elif has_lo and mv < lo:
+                        errors.append(f"{mloc}: default ({mv!r}) below min {lo}")
+                    elif has_hi and mv > hi:
+                        errors.append(f"{mloc}: default ({mv!r}) above max {hi}")
+                elif rtype == "text" and not isinstance(mv, str):
+                    errors.append(f"{mloc}: text default must be a string, got {mv!r}")
+                if choice_values:
+                    matched = any(type(mv) is type(cv) and mv == cv if isinstance(mv, bool) or isinstance(cv, bool) else mv == cv for cv in choice_values)
+                    if not matched:
+                        errors.append(f"{mloc}: default ({mv!r}) is not in choices {choice_values!r}")
+
+    for idx, mode in enumerate(hosting.get("modes") or []):
+        if isinstance(mode, dict) and isinstance(mode.get("worldVisibleWhen"), dict):
+            wr = mode["worldVisibleWhen"].get("rule")
+            if not isinstance(wr, str) or wr not in rule_keys:
+                errors.append(f"{hosting_path.name}.modes[{idx}].worldVisibleWhen.rule: references unknown rule {wr!r}")
 
 
 def render_platform_docs(product_name: str, diffs: list[dict[str, str]]) -> str:
@@ -621,6 +659,8 @@ def lint_game_dir(
     section_ids: set[str] = set()
     control_ids: set[str] = set()
     deferred_predicates: list[tuple[Any, str]] = []
+    deferred_control_refs: list[tuple[str, str]] = []
+    product_links: dict[str, Any] = product.get("links") if isinstance(product, dict) and isinstance(product.get("links"), dict) else {}
 
     for tidx, tab in enumerate(tabs):
         tloc = f"tabs[{tidx}]"
@@ -686,7 +726,7 @@ def lint_game_dir(
                             f"{cloc}: cannot override type of {use_id} ({preset['type']!r} -> {ctrl['type']!r})"
                         )
                     for key in ctrl:
-                        if key in ("id", "use", "bind", "type"):
+                        if key in ("id", "use", "bind", "bindByPlatform", "type"):
                             continue
                         if key not in overridable:
                             errors.append(f"{cloc}: field {key!r} is not overridable on {use_id}")
@@ -694,7 +734,7 @@ def lint_game_dir(
                     merged.update(ctrl)
                     merged["type"] = preset["type"]
                     allow_std_fallback = True
-                    if preset.get("requiresBind") and "bind" not in ctrl:
+                    if preset.get("requiresBind") and "bind" not in ctrl and "bindByPlatform" not in ctrl:
                         errors.append(f"{cloc}: {use_id} requires a bind definition")
                 else:
                     merged = dict(ctrl)
@@ -724,6 +764,24 @@ def lint_game_dir(
                             errors,
                         )
 
+                if ctype == "action_row" and merged.get("builtinAction") == "open_link":
+                    link_key = merged.get("linkKey")
+                    link_val = product_links.get(link_key) if isinstance(link_key, str) else None
+                    if not isinstance(link_val, str) or not link_val.startswith("https://"):
+                        errors.append(f"{cloc}.linkKey: {link_key!r} must reference an https:// URL in product.links")
+
+                if ctype == "subtitle_preview":
+                    sp = merged.get("subtitlePreview")
+                    if not isinstance(sp, dict):
+                        errors.append(f"{cloc}: subtitle_preview requires a subtitlePreview object")
+                    else:
+                        _resolve_string(sp.get("speakerKey", ""), f"{cloc}.subtitlePreview.speakerKey", strings, std_strings, False, errors)
+                        _resolve_string(sp.get("sampleKey", ""), f"{cloc}.subtitlePreview.sampleKey", strings, std_strings, False, errors)
+                        for ref_field in ("enabledControlId", "colorControlId", "colorPresetControlId", "sizeControlId", "backgroundControlId"):
+                            ref_id = sp.get(ref_field)
+                            if isinstance(ref_id, str) and ref_id:
+                                deferred_control_refs.append((ref_id, f"{cloc}.subtitlePreview.{ref_field}"))
+
                 _check_platform_filter(merged, cloc, ctrl_title, "Control", errors, diffs)
                 _check_envs(merged, cloc, errors)
                 _check_bounds_and_choices(
@@ -739,19 +797,26 @@ def lint_game_dir(
                 )
 
                 # Security check: secret controls cannot bind to plaintext persistent files
-                bind = ctrl.get("bind")
-                if ctype == "secret" and isinstance(bind, dict):
-                    driver = bind.get("driver")
-                    if driver == "ini":
-                        errors.append(f"{cloc}: secret control cannot bind to plaintext ini driver")
-                    elif driver == "launch_plan":
-                        errors.append(
-                            f"{cloc}: secret control cannot bind to launch_plan CLI args or env vars; use adapter"
-                        )
-                    elif driver == "launcher_json" and not bind.get("ephemeral"):
-                        errors.append(
-                            f"{cloc}: secret control cannot bind to persistent launcher_json; use adapter or ephemeral=true"
-                        )
+                if ctype == "secret":
+                    bindings_to_check: list[tuple[str, Any]] = []
+                    if isinstance(ctrl.get("bind"), dict):
+                        bindings_to_check.append((f"{cloc}", ctrl.get("bind")))
+                    if isinstance(ctrl.get("bindByPlatform"), dict):
+                        for bp, bval in ctrl["bindByPlatform"].items():
+                            if isinstance(bval, dict):
+                                bindings_to_check.append((f"{cloc}.bindByPlatform.{bp}", bval))
+                    for bloc, bind in bindings_to_check:
+                        driver = bind.get("driver")
+                        if driver == "ini":
+                            errors.append(f"{bloc}: secret control cannot bind to plaintext ini driver")
+                        elif driver == "launch_plan":
+                            errors.append(
+                                f"{bloc}: secret control cannot bind to launch_plan CLI args or env vars; use adapter"
+                            )
+                        elif driver == "launcher_json" and not bind.get("ephemeral"):
+                            errors.append(
+                                f"{bloc}: secret control cannot bind to persistent launcher_json; use adapter or ephemeral=true"
+                            )
 
                 if "visibleWhen" in merged:
                     deferred_predicates.append((merged["visibleWhen"], f"{cloc}.visibleWhen"))
@@ -799,6 +864,9 @@ def lint_game_dir(
 
     for pred, ploc in deferred_predicates:
         _check_predicate(pred, ploc, control_ids, errors)
+    for ref_id, rloc in deferred_control_refs:
+        if ref_id not in control_ids:
+            errors.append(f"{rloc}: references unknown control {ref_id!r}")
 
     hosting_file = launcher.get("hostingOptionsFile")
     if hosting_file:

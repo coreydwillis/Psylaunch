@@ -41,6 +41,8 @@ class ControlBinding:
     actions: tuple[Any, ...] = ()
     presets: tuple[Any, ...] = ()
     callouts: dict[str, str] | None = None
+    link_key: str | None = None
+    subtitle_preview: dict[str, str] | None = None
 
 
 class RenderedControl:
@@ -152,6 +154,12 @@ def make_non_truncating_combo_row(title: str, subtitle: str, labels: list[str]) 
     sel_factory.connect("setup", _setup)
     sel_factory.connect("bind", _bind)
     row.set_factory(sel_factory)
+    return row
+
+
+def _wrap_in_preferences_row(child: Gtk.Widget) -> Adw.PreferencesRow:
+    row = Adw.PreferencesRow(activatable=False, selectable=False, focusable=False)
+    row.set_child(child)
     return row
 
 
@@ -448,8 +456,149 @@ def build_control_widget(
 
         cur_val = str(binding.getter() or "").lower()
         default_ps = cur_val == "playstation"
-        widget, focus_w = build_controller_diagram_widget(binding.title, ui, binding.callouts, default_ps)
-        return RenderedControl(binding, widget, focus_w, lambda _v: None, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+        widget, focus_w, set_ps = build_controller_diagram_widget(binding.title, ui, binding.callouts, default_ps)
+        last_val = [cur_val]
+
+        def _refresh(val: Any) -> None:
+            sval = str(val or "").lower()
+            if sval != last_val[0]:
+                last_val[0] = sval
+                if sval == "playstation":
+                    set_ps(True)
+                elif sval == "xbox":
+                    set_ps(False)
+
+        row = _wrap_in_preferences_row(widget)
+        return RenderedControl(binding, row, focus_w, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
+    if ctype == "info_row":
+        row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
+        row.set_focusable(True)
+        val_lbl = Gtk.Label(label="", xalign=1.0, wrap=True, valign=Gtk.Align.CENTER)
+        val_lbl.add_css_class("dim-label")
+        row.add_suffix(val_lbl)
+
+        def _refresh(val: Any) -> None:
+            val_lbl.set_label("" if val is None else str(val))
+
+        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
+    if ctype == "subtitle_preview":
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import PangoCairo  # noqa: E402
+
+        spec = binding.subtitle_preview or {}
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        outer.add_css_class("card")
+        outer.set_margin_top(6)
+        outer.set_margin_bottom(6)
+        outer.set_margin_start(6)
+        outer.set_margin_end(6)
+        if binding.title:
+            hdr = Gtk.Label(label=binding.title, xalign=0.0, wrap=True, margin_top=10, margin_start=12, margin_end=12)
+            hdr.add_css_class("heading")
+            outer.append(hdr)
+        area = Gtk.DrawingArea()
+        area.set_content_height(100)
+        area.set_hexpand(True)
+        area.set_focusable(True)
+        area.set_margin_top(4)
+        area.set_margin_bottom(10)
+        area.set_margin_start(12)
+        area.set_margin_end(12)
+        outer.append(area)
+
+        def _draw_preview(_area: Gtk.DrawingArea, ctx: Any, w: int, h: int) -> None:
+            import cairo  # type: ignore[import-not-found]
+
+            # Rounded dark green-slate gradient card (#1C2621 -> #0F1512)
+            r = 8.0
+            ctx.new_sub_path()
+            ctx.arc(w - r, r, r, -1.5707963, 0.0)
+            ctx.arc(w - r, h - r, r, 0.0, 1.5707963)
+            ctx.arc(r, h - r, r, 1.5707963, 3.1415926)
+            ctx.arc(r, r, r, 3.1415926, 4.7123889)
+            ctx.close_path()
+            pat = cairo.LinearGradient(0, 0, w, h)
+            pat.add_color_stop_rgb(0.0, 0x1C / 255.0, 0x26 / 255.0, 0x21 / 255.0)
+            pat.add_color_stop_rgb(1.0, 0x0F / 255.0, 0x15 / 255.0, 0x12 / 255.0)
+            ctx.set_source(pat)
+            ctx.fill()
+
+            en_id = spec.get("enabledControlId") or ""
+            enabled = bool(session.get_value(en_id)) if en_id else True
+            layout = PangoCairo.create_layout(ctx)
+            layout.set_alignment(Pango.Alignment.CENTER)
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            layout.set_width(int(max(80, w - 36) * Pango.SCALE))
+            if not enabled:
+                fd = Pango.FontDescription.from_string("Sans 11")
+                layout.set_font_description(fd)
+                layout.set_text(ui["ui.subtitle_preview.off"], -1)
+                _ink, logical = layout.get_pixel_extents()
+                ctx.set_source_rgba(0.90, 0.92, 0.94, 0.72)
+                ctx.move_to((w - max(80, w - 36)) * 0.5, (h - logical.height) * 0.5)
+                PangoCairo.show_layout(ctx, layout)
+                return
+
+            preset_id = spec.get("colorPresetControlId") or ""
+            color_id = spec.get("colorControlId") or ""
+            hex_color = _resolve_subtitle_hex(session, preset_id, color_id)
+            rgba = _rgba_from_hex(hex_color)
+
+            size_id = spec.get("sizeControlId") or ""
+            raw_size = session.get_value(size_id) if size_id else 100
+            size_pct = float(raw_size) if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) else 100.0
+            size_pct = max(50.0, min(200.0, size_pct))
+            font_px = max(10.0, min(26.0, 14.0 * size_pct / 100.0))
+
+            bg_id = spec.get("backgroundControlId") or ""
+            raw_bg = session.get_value(bg_id) if bg_id else 80
+            bg_pct = float(raw_bg) if isinstance(raw_bg, (int, float)) and not isinstance(raw_bg, bool) else 80.0
+            bg_pct = max(0.0, min(100.0, bg_pct))
+
+            speaker = spec.get("speaker") or ""
+            sample = spec.get("sample") or ""
+            text = f"{speaker}: {sample}" if speaker else sample
+            fd = Pango.FontDescription.from_string(f"Sans {font_px:.1f}px")
+            if speaker:
+                # Apply bold only to speaker prefix using byte length
+                end_idx = len(f"{speaker}:".encode("utf-8"))
+                a = Pango.attr_weight_new(Pango.Weight.BOLD)
+                a.start_index = 0
+                a.end_index = end_idx
+                attrs = Pango.AttrList()
+                attrs.insert(a)
+                layout.set_attributes(attrs)
+            layout.set_font_description(fd)
+            layout.set_text(text, -1)
+            _ink, logical = layout.get_pixel_extents()
+            pad_x, pad_y = 12.0, 6.0
+            pill_w = min(w - 16.0, logical.width + pad_x * 2.0)
+            pill_h = min(h - 12.0, logical.height + pad_y * 2.0)
+            pill_x = (w - pill_w) * 0.5
+            pill_y = (h - pill_h) * 0.5
+            if bg_pct > 0.0:
+                pr = 6.0
+                ctx.new_sub_path()
+                ctx.arc(pill_x + pill_w - pr, pill_y + pr, pr, -1.5707963, 0.0)
+                ctx.arc(pill_x + pill_w - pr, pill_y + pill_h - pr, pr, 0.0, 1.5707963)
+                ctx.arc(pill_x + pr, pill_y + pill_h - pr, pr, 1.5707963, 3.1415926)
+                ctx.arc(pill_x + pr, pill_y + pr, pr, 3.1415926, 4.7123889)
+                ctx.close_path()
+                ctx.set_source_rgba(0.0, 0.0, 0.0, bg_pct / 100.0)
+                ctx.fill()
+            ctx.set_source_rgb(rgba.red, rgba.green, rgba.blue)
+            ctx.move_to((w - max(80, w - 36)) * 0.5, (h - logical.height) * 0.5)
+            PangoCairo.show_layout(ctx, layout)
+
+        area.set_draw_func(_draw_preview)
+
+        def _refresh(_val: Any) -> None:
+            area.queue_draw()
+
+        row = _wrap_in_preferences_row(outer)
+        return RenderedControl(binding, row, area, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -469,9 +618,16 @@ def build_control_widget(
         return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "ordered_list":
-        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        header = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
+        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=6, margin_bottom=6)
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=12, margin_end=12, margin_top=6, margin_bottom=4)
         header.set_focusable(True)
+        hdr_title = Gtk.Label(label=binding.title, xalign=0.0, wrap=True)
+        header.append(hdr_title)
+        if binding.subtitle:
+            hdr_sub = Gtk.Label(label=binding.subtitle, xalign=0.0, wrap=True)
+            hdr_sub.add_css_class("dim-label")
+            hdr_sub.add_css_class("caption")
+            header.append(hdr_sub)
         list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         container.append(header)
         container.append(list_box)
@@ -480,17 +636,38 @@ def build_control_widget(
             while (child := list_box.get_first_child()) is not None:
                 list_box.remove(child)
             if not items:
-                empty_row = Adw.ActionRow(title=ui["ui.list.empty"], sensitive=False, use_markup=False)
-                list_box.append(empty_row)
+                empty_lbl = Gtk.Label(
+                    label=ui["ui.list.empty"],
+                    xalign=0.0,
+                    wrap=True,
+                    margin_start=12,
+                    margin_end=12,
+                    margin_top=4,
+                    margin_bottom=6,
+                )
+                empty_lbl.add_css_class("dim-label")
+                list_box.append(empty_lbl)
                 return
             for idx, entry in enumerate(items):
                 if isinstance(entry, dict):
                     label = str(entry.get("name") or entry.get("id") or idx)
                     enabled = bool(entry.get("enabled", True))
+                    sub = str(entry.get("subtitle") or "").strip()
+                    warn = str(entry.get("warning") or "").strip()
+                    meta = " | ".join(p for p in (sub, warn) if p)
                 else:
                     label = str(entry)
                     enabled = True
-                erow = Adw.ActionRow(title=label, title_lines=0, use_markup=False)
+                    meta = ""
+                erow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
+                text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
+                text_col.append(Gtk.Label(label=label, xalign=0.0, wrap=True))
+                if meta:
+                    meta_lbl = Gtk.Label(label=meta, xalign=0.0, wrap=True)
+                    meta_lbl.add_css_class("dim-label")
+                    meta_lbl.add_css_class("caption")
+                    text_col.append(meta_lbl)
+                erow.append(text_col)
                 sw = Gtk.Switch(active=enabled, valign=Gtk.Align.CENTER)
                 btn_up = Gtk.Button(label=ui["ui.list.move_up"], valign=Gtk.Align.CENTER)
                 btn_down = Gtk.Button(label=ui["ui.list.move_down"], valign=Gtk.Align.CENTER)
@@ -517,20 +694,63 @@ def build_control_widget(
                 btn_up.connect("clicked", lambda b, i=idx, arr=items: _move_item(b, i, -1, arr))
                 btn_down.connect("clicked", lambda b, i=idx, arr=items: _move_item(b, i, 1, arr))
                 if isinstance(entry, dict):
-                    erow.add_suffix(sw)
-                erow.add_suffix(btn_up)
-                erow.add_suffix(btn_down)
+                    erow.append(sw)
+                erow.append(btn_up)
+                erow.append(btn_down)
                 list_box.append(erow)
 
         def _refresh(val: Any) -> None:
             items = list(val) if isinstance(val, (list, tuple)) else []
             _rebuild(items)
 
-        return RenderedControl(binding, container, header, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+        row = _wrap_in_preferences_row(container)
+        return RenderedControl(binding, row, header, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     # Fallback for unexpected future control type (should be rejected by Gate 1)
     row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
     return RenderedControl(binding, row, row, lambda _v: None, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
+
+_SUBTITLE_PRESET_HEX = {
+    "original": "#E8ECEF",
+    "white": "#FFFFFF",
+    "yellow": "#FFE14D",
+    "green": "#7CFC8A",
+    "blue": "#66E0FF",
+    "red": "#FF6666",
+    "cyan": "#66E0FF",
+    "amber": "#F0C040",
+}
+
+
+def _resolve_subtitle_hex(session: RuntimeSession, preset_id: str, color_id: str) -> str:
+    def _norm_hex(raw: Any) -> str | None:
+        if not isinstance(raw, str):
+            return None
+        s = raw.strip().lstrip("#")
+        if len(s) == 6 and all(c in "0123456789abcdefABCDEF" for c in s):
+            return "#" + s.upper()
+        return None
+
+    if preset_id:
+        pv = session.get_value(preset_id)
+        ps = str(pv or "").strip().lower()
+        if ps == "custom":
+            if color_id:
+                hx = _norm_hex(session.get_value(color_id))
+                if hx:
+                    return hx
+            return "#FFFFFF"
+        hx = _norm_hex(pv)
+        if hx:
+            return hx
+        if ps in _SUBTITLE_PRESET_HEX:
+            return _SUBTITLE_PRESET_HEX[ps]
+    if color_id:
+        hx = _norm_hex(session.get_value(color_id))
+        if hx:
+            return hx
+    return "#FFFFFF"
 
 
 _LINUX_PAD_BUTTONS = (

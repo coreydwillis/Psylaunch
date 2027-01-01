@@ -234,6 +234,50 @@ class LintManifestTests(unittest.TestCase):
             errors, _, _ = lint_manifest.lint_game_dir(game)
             self.assertTrue(any("not in choices" in e for e in errors), errors)
 
+    def test_hosting_rule_invalid_mode_defaults_values_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            h = json.loads((game / "hosting-options.json").read_text(encoding="utf-8"))
+            mode_id = h["modes"][0]["id"]
+            h["rules"].append(
+                {
+                    "key": "bad_choice_rule",
+                    "labelKey": h["rules"][0]["labelKey"],
+                    "type": "choice",
+                    "default": "a",
+                    "choices": [
+                        {"value": "a", "labelKey": h["rules"][0]["labelKey"]},
+                        {"value": "b", "labelKey": h["rules"][0]["labelKey"]},
+                    ],
+                    "modeDefaults": {mode_id: "not-a-choice"},
+                }
+            )
+            h["rules"].append(
+                {
+                    "key": "bad_num_rule",
+                    "labelKey": h["rules"][0]["labelKey"],
+                    "type": "number",
+                    "min": 1,
+                    "max": 10,
+                    "default": 5,
+                    "modeDefaults": {mode_id: 99},
+                }
+            )
+            h["rules"].append(
+                {
+                    "key": "bad_toggle_rule",
+                    "labelKey": h["rules"][0]["labelKey"],
+                    "type": "toggle",
+                    "default": True,
+                    "modeDefaults": {mode_id: "yes"},
+                }
+            )
+            (game / "hosting-options.json").write_text(json.dumps(h), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("bad_choice_rule" in e or ("modeDefaults" in e and "not in choices" in e) for e in errors), errors)
+            self.assertTrue(any("modeDefaults" in e and "outside [1, 10]" in e for e in errors), errors)
+            self.assertTrue(any("modeDefaults" in e and "toggle default must be a boolean" in e for e in errors), errors)
+
     def test_valid_locators_and_problem_report_log_files_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             game = _copy_demo(Path(td))
@@ -280,6 +324,82 @@ class LintManifestTests(unittest.TestCase):
             (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
             errors, _, _ = lint_manifest.lint_game_dir(game)
             self.assertTrue(any("undeclared mode" in e for e in errors), errors)
+
+    def test_open_link_requires_https_product_link(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["product"]["links"]["insecure"] = "http://example.com"
+            m["tabs"][0]["sections"][0]["controls"].append(
+                {
+                    "id": "bad_link_missing",
+                    "type": "action_row",
+                    "titleKey": "control.verify_files.title",
+                    "builtinAction": "open_link",
+                    "linkKey": "missing_key",
+                }
+            )
+            m["tabs"][0]["sections"][0]["controls"].append(
+                {
+                    "id": "bad_link_http",
+                    "type": "action_row",
+                    "titleKey": "control.verify_files.title",
+                    "builtinAction": "open_link",
+                    "linkKey": "insecure",
+                }
+            )
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("missing_key" in e and "https://" in e for e in errors), errors)
+            self.assertTrue(any("insecure" in e and "https://" in e for e in errors), errors)
+
+    def test_subtitle_preview_validates_string_keys_and_control_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["tabs"][1]["sections"][0]["controls"].append(
+                {
+                    "id": "bad_preview",
+                    "type": "subtitle_preview",
+                    "titleKey": "control.profile_name.title",
+                    "subtitlePreview": {
+                        "speakerKey": "missing.speaker",
+                        "sampleKey": "missing.sample",
+                        "enabledControlId": "ghost_subtitles",
+                    },
+                }
+            )
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("missing.speaker" in e for e in errors), errors)
+            self.assertTrue(any("missing.sample" in e for e in errors), errors)
+            self.assertTrue(any("ghost_subtitles" in e for e in errors), errors)
+
+    def test_hosting_mode_defaults_and_world_visible_when_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            h = json.loads((game / "hosting-options.json").read_text(encoding="utf-8"))
+            h["modes"][0]["worldVisibleWhen"] = {"rule": "ghost_rule", "equals": True}
+            h["rules"][0]["modeDefaults"] = {"ghost_mode": False}
+            (game / "hosting-options.json").write_text(json.dumps(h), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("ghost_rule" in e for e in errors), errors)
+            self.assertTrue(any("ghost_mode" in e for e in errors), errors)
+
+    def test_bind_by_platform_rejects_secret_persistent_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for ctrl in m["tabs"][1]["sections"][0]["controls"]:
+                if ctrl["id"] == "access_token":
+                    del ctrl["bind"]
+                    ctrl["bindByPlatform"] = {
+                        "windows": {"driver": "ini", "file": "game.ini", "section": "Auth", "key": "Token"},
+                        "linux": {"driver": "adapter", "settingKey": "session.accessToken", "storage": "memory"},
+                    }
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("bindByPlatform.windows" in e and "secret control cannot bind" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

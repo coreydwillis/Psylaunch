@@ -16,7 +16,10 @@
     "environments",
     "platformReason",
     "visibleWhen",
-    "enabledWhen"
+    "enabledWhen",
+    "actions",
+    "presets",
+    "bindByPlatform"
   ],
   "uiStrings": {
     "ui.nav.home": "Home",
@@ -147,7 +150,10 @@
     "ui.browser.empty": "No public games found.",
     "ui.browser.password_prompt": "Enter room password",
     "ui.browser.full": "Full",
-    "ui.browser.incompatible": "Incompatible version"
+    "ui.browser.incompatible": "Incompatible version",
+    "ui.browser.direct_placeholder": "Room code or host:port",
+    "ui.browser.direct_join": "Join by Code",
+    "ui.subtitle_preview.off": "Subtitles are turned off"
   },
   "dynamicChoices": {
     "display_modes": [
@@ -247,6 +253,11 @@
       "text": "Subtitle Color",
       "keywords": ["captions", "contrast", "text color"]
     },
+    "std.accessibility.subtitle_background.title": {
+      "text": "Subtitle Background",
+      "keywords": ["captions", "opacity", "background", "contrast"]
+    },
+    "std.accessibility.subtitle_background.unit": "%",
     "std.accessibility.camera_shake.title": {
       "text": "Screen Shake",
       "keywords": ["motion", "sickness", "camera shake"]
@@ -469,6 +480,16 @@
       "type": "color",
       "titleKey": "std.accessibility.subtitle_color.title",
       "default": "#FFFFFF",
+      "requiresBind": true
+    },
+    "std.accessibility.subtitle_background": {
+      "type": "slider",
+      "titleKey": "std.accessibility.subtitle_background.title",
+      "unitKey": "std.accessibility.subtitle_background.unit",
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "default": 80,
       "requiresBind": true
     },
     "std.accessibility.camera_shake": {

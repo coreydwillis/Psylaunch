@@ -235,7 +235,7 @@ public final class IniDriver {
         for (idx, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-                if inSection && !section.isEmpty {
+                if inSection {
                     sectionEnd = idx
                     return (nil, sectionEnd, true)
                 }
@@ -294,12 +294,16 @@ public final class IniDriver {
         lines.insert(entry, at: insertAt)
     }
 
-    public static func formatValue(_ value: Any?, format: String, scale: Double = 1.0) -> String {
+    public static func formatValue(_ value: Any?, format: String, scale: Double = 1.0, invert: Bool = false) -> String {
         switch format {
         case "bool_01":
-            return JsonValues.asBool(value) == true ? "1" : "0"
+            var b = JsonValues.asBool(value) == true
+            if invert { b.toggle() }
+            return b ? "1" : "0"
         case "bool_true_false":
-            return JsonValues.asBool(value) == true ? "true" : "false"
+            var b = JsonValues.asBool(value) == true
+            if invert { b.toggle() }
+            return b ? "true" : "false"
         case "int":
             return String(Int(JsonValues.asNumber(value) ?? 0))
         case "float":
@@ -307,18 +311,21 @@ public final class IniDriver {
         case "scaled_int":
             let num = JsonValues.asNumber(value) ?? 0
             return String(Int64((num * scale).rounded(.toNearestOrEven)))
+        case "scaled_float":
+            let num = JsonValues.asNumber(value) ?? 0
+            return CanonicalFormat.formatNumber(num * scale)
         default:
             return value.map { String(describing: $0) } ?? ""
         }
     }
 
-    public func getTyped(section: String, key: String, format: String, scale: Double = 1.0, fallback: Any? = nil) -> Any? {
+    public func getTyped(section: String, key: String, format: String, scale: Double = 1.0, fallback: Any? = nil, invert: Bool = false) -> Any? {
         guard let raw = getRaw(section: section, key: key) else { return fallback }
         switch format {
         case "bool_01", "bool_true_false":
             switch raw.lowercased() {
-            case "1", "true", "yes": return true
-            case "0", "false", "no": return false
+            case "1", "true", "yes": return invert ? false : true
+            case "0", "false", "no": return invert ? true : false
             default: return fallback
             }
         case "int":
@@ -326,7 +333,7 @@ public final class IniDriver {
             return Int(d)
         case "float":
             return Double(raw) ?? fallback
-        case "scaled_int":
+        case "scaled_int", "scaled_float":
             guard scale != 0, let d = Double(raw) else { return fallback }
             return d / scale
         default:
@@ -334,8 +341,8 @@ public final class IniDriver {
         }
     }
 
-    public func setTyped(section: String, key: String, value: Any?, format: String, scale: Double = 1.0) {
-        setRaw(section: section, key: key, value: Self.formatValue(value, format: format, scale: scale))
+    public func setTyped(section: String, key: String, value: Any?, format: String, scale: Double = 1.0, invert: Bool = false) {
+        setRaw(section: section, key: key, value: Self.formatValue(value, format: format, scale: scale, invert: invert))
     }
 
     public func render() -> String {
@@ -547,7 +554,7 @@ public enum DisplayModes {
                 choices.append(ChoiceOption(value: val, label: "\(w) x \(h)"))
             }
         }
-        if let saved = savedValue as? String, !saved.isEmpty, !seenVals.contains(saved) {
+        if let saved = savedValue as? String, !saved.isEmpty, !seenVals.contains(saved), saved != "custom" {
             let pretty = saved.replacingOccurrences(of: "x", with: " x ")
             let label: String
             if let ui = uiStrings, ui["ui.display.unavailable_suffix"] != nil {
@@ -589,7 +596,7 @@ public final class RuntimeSession {
         let version = JsonValues.asInt(schema["version"]) ?? 1
         let migrations = (schema["migrations"] as? [[String: Any]]) ?? []
         self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
-        loadAdapterManagedSettings()
+        _ = reloadAdapterManagedSettings()
     }
 
     public func enableSystemDynamicChoices(monitors: [MonitorInfo]? = nil) {
@@ -601,13 +608,20 @@ public final class RuntimeSession {
         if ctrl.dynamicSource == "display_modes" && useSystemDynamicChoices {
             let mons = systemMonitors ?? DisplayModes.detectSystemMonitors()
             let autoLabel = ((ctrl.choices.first?.value as? String) == "auto" ? ctrl.choices.first?.label : nil) ?? "Automatic"
-            return DisplayModes.buildChoices(
+            let customOpt = ctrl.choices.first(where: { ($0.value as? String) == "custom" })
+            let savedVal = getValue(ctrl.id)
+            let passSaved: Any? = (customOpt != nil && (savedVal as? String) == "custom") ? nil : savedVal
+            var built = DisplayModes.buildChoices(
                 monitors: mons,
-                savedValue: getValue(ctrl.id),
+                savedValue: passSaved,
                 uiStrings: manifest.uiStrings,
                 environment: manifest.environment,
                 autoLabel: autoLabel
             )
+            if let customOpt, !built.contains(where: { ($0.value as? String) == "custom" }) {
+                built.append(customOpt)
+            }
+            return built
         }
         if ctrl.dynamicSource == "launcher_languages" {
             var out = ctrl.choices
@@ -656,8 +670,9 @@ public final class RuntimeSession {
         return ctrl.choices
     }
 
-    private func loadAdapterManagedSettings() {
-        guard let runner = adapterRunner else { return }
+    @discardableResult
+    public func reloadAdapterManagedSettings() -> Bool {
+        guard let runner = adapterRunner else { return false }
         var managed: [String: ControlSpec] = [:]
         for ctrl in manifest.controlsById.values {
             guard let bind = ctrl.bind,
@@ -667,20 +682,34 @@ public final class RuntimeSession {
             let key = (bind["settingKey"] as? String) ?? ctrl.id
             managed[key] = ctrl
         }
-        guard !managed.isEmpty else { return }
-        if let res = try? runner.invoke(
+        guard !managed.isEmpty else { return false }
+        guard let res = try? runner.invoke(
             hook: "read_settings",
             gameDir: gameDir.path,
             dataDir: dataDir.path,
             settings: [:],
             payload: ["settingKeys": managed.keys.sorted()]
-        ), res.ok, let values = res.result?["settings"] as? [String: Any] {
-            for (key, ctrl) in managed {
-                if let val = values[key] {
+        ), res.ok, let values = res.result?["settings"] as? [String: Any] else {
+            return false
+        }
+        var changed = false
+        for (key, ctrl) in managed {
+            if let val = values[key] {
+                if !memory.keys.contains(ctrl.id) || !JsonValues.equals(memory[ctrl.id], val) {
                     memory[ctrl.id] = val
+                    changed = true
                 }
             }
         }
+        return changed
+    }
+
+    public func reloadAllStores() {
+        try? jsonStore.load()
+        for drv in iniDrivers.values {
+            try? drv.load()
+        }
+        _ = reloadAdapterManagedSettings()
     }
 
     public func setGameDir(_ url: URL, persist: Bool = true) {
@@ -689,6 +718,7 @@ public final class RuntimeSession {
         if persist {
             launcherState.setGameDir(self.gameDir.path)
         }
+        _ = reloadAdapterManagedSettings()
     }
 
     public static func resolveLaunchExecutable(_ executable: String, cwd: String) -> URL {
@@ -714,8 +744,9 @@ public final class RuntimeSession {
         return local
     }
 
-    private func iniFor(_ relFile: String) throws -> IniDriver {
-        let url = try ManifestLoader.resolveSafePath(baseDir: gameDir, relPath: relFile, fieldName: "bind.file")
+    private func iniFor(_ relFile: String, base: String = "game_dir") throws -> IniDriver {
+        let root = base == "data_dir" ? dataDir : gameDir
+        let url = try ManifestLoader.resolveSafePath(baseDir: root, relPath: relFile, fieldName: "bind.file")
         if let existing = iniDrivers[url] { return existing }
         let created = try IniDriver(url: url)
         iniDrivers[url] = created
@@ -728,11 +759,14 @@ public final class RuntimeSession {
             guard let bind = ctrl.bind,
                   (bind["driver"] as? String) == "ini",
                   let file = bind["file"] as? String,
-                  JsonValues.asBool(bind["reloadOnExternalEdit"]) == false,
-                  let url = try? ManifestLoader.resolveSafePath(baseDir: gameDir, relPath: file, fieldName: "bind.file") else {
+                  JsonValues.asBool(bind["reloadOnExternalEdit"]) == false else {
                 continue
             }
-            disabled.insert(url)
+            let base = (bind["base"] as? String) ?? "game_dir"
+            let root = base == "data_dir" ? dataDir : gameDir
+            if let url = try? ManifestLoader.resolveSafePath(baseDir: root, relPath: file, fieldName: "bind.file") {
+                disabled.insert(url)
+            }
         }
         return disabled
     }
@@ -780,11 +814,14 @@ public final class RuntimeSession {
         if driver == "ini",
            let file = bind["file"] as? String,
            let section = bind["section"] as? String,
-           let key = bind["key"] as? String,
-           let ini = try? iniFor(file) {
-            let fmt = (bind["format"] as? String) ?? "string"
-            let scale = JsonValues.asNumber(bind["scale"]) ?? 1.0
-            return ini.getTyped(section: section, key: key, format: fmt, scale: scale, fallback: ctrl.defaultValue)
+           let key = bind["key"] as? String {
+            let base = (bind["base"] as? String) ?? "game_dir"
+            if let ini = try? iniFor(file, base: base) {
+                let fmt = (bind["format"] as? String) ?? "string"
+                let scale = JsonValues.asNumber(bind["scale"]) ?? 1.0
+                let invert = JsonValues.asBool(bind["invert"]) == true
+                return ini.getTyped(section: section, key: key, format: fmt, scale: scale, fallback: ctrl.defaultValue, invert: invert)
+            }
         }
         return memory[controlId] ?? ctrl.defaultValue
     }
@@ -836,6 +873,9 @@ public final class RuntimeSession {
                 guard res.ok else {
                     throw AdapterError(res.errorMessage ?? "on_setting_changed failed")
                 }
+                if JsonValues.asBool(res.result?["refreshSettings"]) == true {
+                    reloadAllStores()
+                }
             }
             return
         }
@@ -859,10 +899,12 @@ public final class RuntimeSession {
                   let file = bind["file"] as? String,
                   let section = bind["section"] as? String,
                   let key = bind["key"] as? String {
-            let ini = try iniFor(file)
+            let base = (bind["base"] as? String) ?? "game_dir"
+            let ini = try iniFor(file, base: base)
             let fmt = (bind["format"] as? String) ?? "string"
             let scale = JsonValues.asNumber(bind["scale"]) ?? 1.0
-            ini.setTyped(section: section, key: key, value: value, format: fmt, scale: scale)
+            let invert = JsonValues.asBool(bind["invert"]) == true
+            ini.setTyped(section: section, key: key, value: value, format: fmt, scale: scale, invert: invert)
             if save { try ini.save() }
         } else {
             if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
@@ -877,6 +919,14 @@ public final class RuntimeSession {
         ManifestLoader.evaluatePredicate(ctrl.enabledWhen, getSetting: getValue, getCapability: manifest.capabilityEnabled)
     }
 
+    public func effectiveHostingRuleDefault(_ rule: HostingRuleSpec, modeId: String) -> Any? {
+        if !rule.modeDefaults.isEmpty {
+            if let specific = rule.modeDefaults[modeId] { return specific }
+            if let wildcard = rule.modeDefaults["*"] { return wildcard }
+        }
+        return rule.defaultValue
+    }
+
     public func getHostingMode() -> String {
         guard let hosting = manifest.hosting, let first = hosting.modes.first else { return "" }
         if let val = jsonStore.get("hosting.mode", fallback: first.id) as? String,
@@ -887,6 +937,17 @@ public final class RuntimeSession {
     }
 
     public func setHostingMode(_ modeId: String, save: Bool = true) throws {
+        let oldMode = getHostingMode()
+        if let hosting = manifest.hosting, oldMode != modeId {
+            for rule in hosting.rules where !rule.modeDefaults.isEmpty {
+                let oldDef = effectiveHostingRuleDefault(rule, modeId: oldMode)
+                let newDef = effectiveHostingRuleDefault(rule, modeId: modeId)
+                let rk = "hosting.rule.\(rule.key)"
+                if !jsonStore.data.keys.contains(rk) || JsonValues.equals(jsonStore.data[rk], oldDef) {
+                    jsonStore.set(rk, value: newDef, ephemeral: false)
+                }
+            }
+        }
         jsonStore.set("hosting.mode", value: modeId, ephemeral: false)
         if save { try jsonStore.save() }
     }
@@ -906,7 +967,10 @@ public final class RuntimeSession {
     }
 
     public func getHostingRule(_ ruleKey: String) -> Any? {
-        let def = manifest.hosting?.rules.first(where: { $0.key == ruleKey })?.defaultValue
+        var def: Any? = nil
+        if let hosting = manifest.hosting, let rule = hosting.rules.first(where: { $0.key == ruleKey }) {
+            def = effectiveHostingRuleDefault(rule, modeId: getHostingMode())
+        }
         return jsonStore.get("hosting.rule.\(ruleKey)", fallback: def)
     }
 
@@ -936,10 +1000,11 @@ public final class RuntimeSession {
     }
 
     public func getHostingPort() -> Int {
-        if let p = JsonValues.asInt(jsonStore.get("hosting.port")), p >= 1 && p <= 65535 {
+        let defPort = manifest.hosting?.sessionFields.defaultPort ?? 27777
+        if let p = JsonValues.asInt(jsonStore.get("hosting.port", fallback: defPort)), p >= 1 && p <= 65535 {
             return p
         }
-        return 27777
+        return defPort
     }
 
     public func setHostingPort(_ value: Int, save: Bool = true) throws {
@@ -976,6 +1041,7 @@ public final class RuntimeSession {
     @discardableResult
     public func restoreHostingDefaults(save: Bool = true) throws -> Bool {
         guard let hosting = manifest.hosting else { return false }
+        let defMode = hosting.modes.first?.id ?? ""
         if let first = hosting.modes.first {
             jsonStore.set("hosting.mode", value: first.id, ephemeral: false)
         }
@@ -984,12 +1050,12 @@ public final class RuntimeSession {
         }
         jsonStore.set("hosting.room_name", value: "", ephemeral: false)
         jsonStore.set("hosting.visibility", value: "anyone", ephemeral: false)
-        jsonStore.set("hosting.port", value: 27777, ephemeral: false)
+        jsonStore.set("hosting.port", value: hosting.sessionFields.defaultPort, ephemeral: false)
         jsonStore.set("hosting.save_slot", value: "", ephemeral: false)
         memory.removeValue(forKey: "hosting_room_code")
         memory.removeValue(forKey: "hosting_password")
         for rule in hosting.rules {
-            jsonStore.set("hosting.rule.\(rule.key)", value: rule.defaultValue, ephemeral: false)
+            jsonStore.set("hosting.rule.\(rule.key)", value: effectiveHostingRuleDefault(rule, modeId: defMode), ephemeral: false)
         }
         if save { try jsonStore.save() }
         return true
@@ -1006,7 +1072,7 @@ public final class RuntimeSession {
         for sec in tab.sections {
             for ctrl in sec.controls {
                 if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" && ctrl.type != "rebind_table" && ctrl.type != "controller_diagram" { continue }
-                if ctrl.type == "action_row" { continue }
+                if ctrl.type == "action_row" || ctrl.type == "info_row" || ctrl.type == "subtitle_preview" { continue }
                 let defVal: Any? = (ctrl.type == "rebind_table" && !ctrl.actions.isEmpty) ? InputNames.defaultBindingsMap(ctrl.actions) : ctrl.defaultValue
                 guard let bind = ctrl.bind else {
                     if ctrl.id == "appearance" {
@@ -1015,6 +1081,8 @@ public final class RuntimeSession {
                         try launcherState.setLanguage((defVal as? String) ?? "auto", save: save)
                     } else if ctrl.id == "update_channel" {
                         try launcherState.setUpdateChannel((defVal as? String) ?? "stable", save: save)
+                    } else if ctrl.id == "check_updates_on_start" {
+                        try launcherState.setCheckUpdatesOnStart(JsonValues.asBool(defVal) ?? true, save: save)
                     } else if let def = defVal {
                         memory[ctrl.id] = def
                     } else {
@@ -1045,7 +1113,7 @@ public final class RuntimeSession {
                             gameDir: gameDir.path,
                             dataDir: dataDir.path,
                             settings: allSettingsSnapshot(includeSecrets: false),
-                            payload: ["settingKey": settingKey, "value": ctrl.defaultValue ?? NSNull()],
+                            payload: ["settingKey": settingKey, "value": defVal ?? NSNull()],
                             secrets: collectSecretValues()
                         )
                         if !res.ok {
@@ -1061,26 +1129,28 @@ public final class RuntimeSession {
                     }
                 } else if driver == "launcher_json", let key = bind["key"] as? String {
                     let eph = JsonValues.asBool(bind["ephemeral"]) == true
-                    jsonStore.set(key, value: ctrl.defaultValue, ephemeral: eph)
+                    jsonStore.set(key, value: defVal, ephemeral: eph)
                     if !eph { touchedJson = true }
                 } else if driver == "launch_plan" {
                     if JsonValues.asBool(bind["ephemeral"]) == true {
-                        if let def = ctrl.defaultValue { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
+                        if let def = defVal { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
                     } else {
-                        jsonStore.set("launch_plan.\(ctrl.id)", value: ctrl.defaultValue, ephemeral: false)
+                        jsonStore.set("launch_plan.\(ctrl.id)", value: defVal, ephemeral: false)
                         touchedJson = true
                     }
                 } else if driver == "ini",
                           let file = bind["file"] as? String,
                           let section = bind["section"] as? String,
                           let key = bind["key"] as? String {
-                    let ini = try iniFor(file)
+                    let base = (bind["base"] as? String) ?? "game_dir"
+                    let ini = try iniFor(file, base: base)
                     let fmt = (bind["format"] as? String) ?? "string"
                     let scale = JsonValues.asNumber(bind["scale"]) ?? 1.0
-                    ini.setTyped(section: section, key: key, value: ctrl.defaultValue, format: fmt, scale: scale)
+                    let invert = JsonValues.asBool(bind["invert"]) == true
+                    ini.setTyped(section: section, key: key, value: defVal, format: fmt, scale: scale, invert: invert)
                     touchedIni.insert(ini.url)
                 } else {
-                    if let def = ctrl.defaultValue { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
+                    if let def = defVal { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
                 }
             }
         }
@@ -1095,7 +1165,7 @@ public final class RuntimeSession {
         var snap: [String: Any] = [:]
         for (cid, ctrl) in manifest.controlsById {
             if ctrl.type == "secret" && !includeSecrets { continue }
-            if ctrl.type == "action_row" { continue }
+            if ctrl.type == "action_row" || ctrl.type == "info_row" || ctrl.type == "subtitle_preview" { continue }
             if let v = getValue(cid) { snap[cid] = v }
         }
         return snap

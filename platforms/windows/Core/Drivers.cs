@@ -318,7 +318,7 @@ namespace Psylaunch
                 string trimmed = _lines[i].Trim();
                 if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
                 {
-                    if (inSection && !string.IsNullOrEmpty(section))
+                    if (inSection)
                     {
                         sectionEnd = i;
                         return -1;
@@ -381,10 +381,20 @@ namespace Psylaunch
             _lines.Insert(insertAt, entry);
         }
 
-        public static string FormatValue(object value, string fmt, double scale)
+        public static string FormatValue(object value, string fmt, double scale, bool invert = false)
         {
-            if (fmt == "bool_01") return (value is bool && (bool)value) ? "1" : "0";
-            if (fmt == "bool_true_false") return (value is bool && (bool)value) ? "true" : "false";
+            if (fmt == "bool_01")
+            {
+                bool b = value is bool && (bool)value;
+                if (invert) b = !b;
+                return b ? "1" : "0";
+            }
+            if (fmt == "bool_true_false")
+            {
+                bool b = value is bool && (bool)value;
+                if (invert) b = !b;
+                return b ? "true" : "false";
+            }
             if (fmt == "int")
             {
                 double d = Convert.ToDouble(value, CultureInfo.InvariantCulture);
@@ -396,18 +406,23 @@ namespace Psylaunch
                 double scaled = Convert.ToDouble(value, CultureInfo.InvariantCulture) * scale;
                 return Convert.ToInt64(Math.Round(scaled)).ToString(CultureInfo.InvariantCulture);
             }
+            if (fmt == "scaled_float")
+            {
+                double scaled = Convert.ToDouble(value, CultureInfo.InvariantCulture) * scale;
+                return CanonicalFormat.FormatNumber(scaled);
+            }
             return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 
-        public object GetTyped(string section, string key, string fmt, double scale, object fallback)
+        public object GetTyped(string section, string key, string fmt, double scale, object fallback, bool invert = false)
         {
             string raw = GetRaw(section, key, null);
             if (raw == null) return fallback;
             if (fmt == "bool_01" || fmt == "bool_true_false")
             {
                 string low = raw.ToLowerInvariant();
-                if (low == "1" || low == "true" || low == "yes") return true;
-                if (low == "0" || low == "false" || low == "no") return false;
+                if (low == "1" || low == "true" || low == "yes") return invert ? false : true;
+                if (low == "0" || low == "false" || low == "no") return invert ? true : false;
                 return fallback;
             }
             if (fmt == "int")
@@ -422,7 +437,7 @@ namespace Psylaunch
                 if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return d;
                 return fallback;
             }
-            if (fmt == "scaled_int")
+            if (fmt == "scaled_int" || fmt == "scaled_float")
             {
                 double d;
                 if (scale != 0.0 && double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out d))
@@ -432,9 +447,9 @@ namespace Psylaunch
             return raw;
         }
 
-        public void SetTyped(string section, string key, object value, string fmt, double scale)
+        public void SetTyped(string section, string key, object value, string fmt, double scale, bool invert = false)
         {
-            SetRaw(section, key, FormatValue(value, fmt, scale));
+            SetRaw(section, key, FormatValue(value, fmt, scale, invert));
         }
 
         public string Render()
@@ -748,7 +763,7 @@ namespace Psylaunch
                     choices.Add(new ChoiceOption { Value = val, Label = m.Width + " x " + m.Height });
             }
             var savedStr = savedValue as string;
-            if (!string.IsNullOrEmpty(savedStr) && !seenVals.Contains(savedStr))
+            if (!string.IsNullOrEmpty(savedStr) && !seenVals.Contains(savedStr) && savedStr != "custom")
             {
                 string pretty = savedStr.Replace("x", " x ");
                 string label = uiStrings != null
@@ -793,7 +808,7 @@ namespace Psylaunch
             object migObj;
             var migs = schema.TryGetValue("migrations", out migObj) ? migObj as IList<object> : null;
             JsonStore = new JsonStoreDriver(storePath, version, migs);
-            LoadAdapterManagedSettings();
+            ReloadAdapterManagedSettings();
         }
 
         public void EnableSystemDynamicChoices(IList<MonitorInfo> monitors = null)
@@ -809,7 +824,23 @@ namespace Psylaunch
                 var mons = _systemMonitors ?? DisplayModes.DetectSystemMonitors();
                 string autoLabel = ctrl.Choices != null && ctrl.Choices.Count > 0 && string.Equals(ctrl.Choices[0].Value as string, "auto", StringComparison.Ordinal)
                     ? ctrl.Choices[0].Label : "Automatic";
-                return DisplayModes.BuildChoices(mons, GetValue(ctrl.Id), Manifest.UiStrings, Manifest.Environment, null, false, autoLabel);
+                ChoiceOption customOpt = null;
+                if (ctrl.Choices != null)
+                {
+                    foreach (var c in ctrl.Choices)
+                        if (string.Equals(c.Value as string, "custom", StringComparison.Ordinal)) { customOpt = c; break; }
+                }
+                object savedVal = GetValue(ctrl.Id);
+                object passSaved = (customOpt != null && string.Equals(savedVal as string, "custom", StringComparison.Ordinal)) ? null : savedVal;
+                var built = DisplayModes.BuildChoices(mons, passSaved, Manifest.UiStrings, Manifest.Environment, null, false, autoLabel);
+                if (customOpt != null)
+                {
+                    bool hasCustom = false;
+                    foreach (var b in built)
+                        if (string.Equals(b.Value as string, "custom", StringComparison.Ordinal)) { hasCustom = true; break; }
+                    if (!hasCustom) built.Add(customOpt);
+                }
+                return built;
             }
             if (ctrl.DynamicSource == "launcher_languages")
             {
@@ -887,9 +918,9 @@ namespace Psylaunch
             return ctrl.Choices;
         }
 
-        void LoadAdapterManagedSettings()
+        public bool ReloadAdapterManagedSettings()
         {
-            if (AdapterRunner == null) return;
+            if (AdapterRunner == null) return false;
             var managed = new Dictionary<string, ControlSpec>(StringComparer.Ordinal);
             foreach (var ctrl in Manifest.ControlsById.Values)
             {
@@ -900,11 +931,20 @@ namespace Psylaunch
                     managed[key] = ctrl;
                 }
             }
-            if (managed.Count == 0) return;
+            if (managed.Count == 0) return false;
             var keys = new List<object>();
             foreach (var k in managed.Keys) keys.Add(k);
             var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "settingKeys", keys } };
-            var res = AdapterRunner.Invoke("read_settings", GameDir, DataDir, new Dictionary<string, object>(), payload, null, null);
+            AdapterResult res;
+            try
+            {
+                res = AdapterRunner.Invoke("read_settings", GameDir, DataDir, new Dictionary<string, object>(), payload, null, null);
+            }
+            catch
+            {
+                return false;
+            }
+            bool changed = false;
             if (res.Ok && res.Result != null)
             {
                 object settingsObj;
@@ -915,10 +955,29 @@ namespace Psylaunch
                     {
                         object val;
                         if (values.TryGetValue(kv.Key, out val))
-                            _memory[kv.Value.Id] = MiniJson.DeepClone(val);
+                        {
+                            object prev;
+                            bool had = _memory.TryGetValue(kv.Value.Id, out prev);
+                            if (!had || !MiniJson.ValuesEqual(prev, val))
+                            {
+                                _memory[kv.Value.Id] = MiniJson.DeepClone(val);
+                                changed = true;
+                            }
+                        }
                     }
                 }
             }
+            return changed;
+        }
+
+        public void ReloadAllStores()
+        {
+            try { JsonStore.Load(); } catch { }
+            foreach (var drv in _iniDrivers.Values)
+            {
+                try { drv.Load(); } catch { }
+            }
+            ReloadAdapterManagedSettings();
         }
 
         public void SetGameDir(string gameDir, bool persist = true)
@@ -926,11 +985,13 @@ namespace Psylaunch
             GameDir = Path.GetFullPath(gameDir);
             _iniDrivers.Clear();
             if (persist) State.SetGameDir(GameDir);
+            ReloadAdapterManagedSettings();
         }
 
-        IniDriver IniFor(string relFile)
+        IniDriver IniFor(string relFile, string baseDirKind = "game_dir")
         {
-            string path = ManifestLoader.ResolveSafePath(GameDir, relFile, "bind.file");
+            string root = string.Equals(baseDirKind, "data_dir", StringComparison.Ordinal) ? DataDir : GameDir;
+            string path = ManifestLoader.ResolveSafePath(root, relFile, "bind.file");
             IniDriver drv;
             if (!_iniDrivers.TryGetValue(path, out drv))
             {
@@ -952,7 +1013,9 @@ namespace Psylaunch
                     string file = StrProp(ctrl.Bind, "file", null);
                     if (!string.IsNullOrEmpty(file))
                     {
-                        try { disabled.Add(ManifestLoader.ResolveSafePath(GameDir, file, "bind.file")); }
+                        string baseDirKind = StrProp(ctrl.Bind, "base", "game_dir");
+                        string root = string.Equals(baseDirKind, "data_dir", StringComparison.Ordinal) ? DataDir : GameDir;
+                        try { disabled.Add(ManifestLoader.ResolveSafePath(root, file, "bind.file")); }
                         catch (ManifestException) { }
                     }
                 }
@@ -1030,8 +1093,8 @@ namespace Psylaunch
             }
             if (driver == "ini")
             {
-                var ini = IniFor(StrProp(ctrl.Bind, "file"));
-                return ini.GetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), ctrl.DefaultValue);
+                var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
+                return ini.GetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), ctrl.DefaultValue, BoolProp(ctrl.Bind, "invert"));
             }
             object mem;
             return _memory.TryGetValue(controlId, out mem) ? MiniJson.DeepClone(mem) : MiniJson.DeepClone(ctrl.DefaultValue);
@@ -1092,6 +1155,8 @@ namespace Psylaunch
                     var res = runner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
                     if (!res.Ok)
                         throw new InvalidOperationException(res.ErrorMessage ?? "on_setting_changed failed");
+                    if (res.Result != null && BoolProp(res.Result, "refreshSettings"))
+                        ReloadAllStores();
                 }
                 return;
             }
@@ -1121,8 +1186,8 @@ namespace Psylaunch
             }
             else if (driver == "ini")
             {
-                var ini = IniFor(StrProp(ctrl.Bind, "file"));
-                ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), value, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind));
+                var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
+                ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), value, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
                 if (save) ini.Save();
             }
             else
@@ -1141,6 +1206,17 @@ namespace Psylaunch
             return ManifestLoader.EvaluatePredicate(ctrl.EnabledWhen, GetValue, Manifest.CapabilityEnabled);
         }
 
+        public object EffectiveHostingRuleDefault(HostingRuleSpec rule, string modeId)
+        {
+            if (rule.ModeDefaults != null && rule.ModeDefaults.Count > 0)
+            {
+                object mdVal;
+                if (rule.ModeDefaults.TryGetValue(modeId ?? "", out mdVal)) return MiniJson.DeepClone(mdVal);
+                if (rule.ModeDefaults.TryGetValue("*", out mdVal)) return MiniJson.DeepClone(mdVal);
+            }
+            return MiniJson.DeepClone(rule.DefaultValue);
+        }
+
         public string GetHostingMode()
         {
             var hosting = Manifest.Hosting;
@@ -1157,7 +1233,23 @@ namespace Psylaunch
 
         public void SetHostingMode(string modeId, bool save = true)
         {
-            JsonStore.Set("hosting.mode", modeId ?? "", false);
+            string oldMode = GetHostingMode();
+            string newMode = modeId ?? "";
+            var hosting = Manifest.Hosting;
+            if (hosting != null && !string.Equals(oldMode, newMode, StringComparison.Ordinal))
+            {
+                foreach (var rule in hosting.Rules)
+                {
+                    if (rule.ModeDefaults == null || rule.ModeDefaults.Count == 0) continue;
+                    object oldDef = EffectiveHostingRuleDefault(rule, oldMode);
+                    object newDef = EffectiveHostingRuleDefault(rule, newMode);
+                    string rk = "hosting.rule." + rule.Key;
+                    object existing;
+                    if (!JsonStore.Data.TryGetValue(rk, out existing) || MiniJson.ValuesEqual(existing, oldDef))
+                        JsonStore.Set(rk, newDef, false);
+                }
+            }
+            JsonStore.Set("hosting.mode", newMode, false);
             if (save) JsonStore.Save();
         }
 
@@ -1186,11 +1278,12 @@ namespace Psylaunch
             object defVal = null;
             if (Manifest.Hosting != null)
             {
+                string activeMode = GetHostingMode();
                 foreach (var r in Manifest.Hosting.Rules)
                 {
                     if (string.Equals(r.Key, ruleKey, StringComparison.Ordinal))
                     {
-                        defVal = r.DefaultValue;
+                        defVal = EffectiveHostingRuleDefault(r, activeMode);
                         break;
                     }
                 }
@@ -1232,14 +1325,15 @@ namespace Psylaunch
 
         public int GetHostingPort()
         {
-            object val = JsonStore.Get("hosting.port", 27777);
+            int defPort = Manifest.Hosting != null && Manifest.Hosting.SessionFields != null ? Manifest.Hosting.SessionFields.DefaultPort : 27777;
+            object val = JsonStore.Get("hosting.port", defPort);
             if (MiniJson.IsNumber(val) && !(val is bool))
             {
                 double d = Convert.ToDouble(val, CultureInfo.InvariantCulture);
                 if (!double.IsNaN(d) && !double.IsInfinity(d) && d >= 1 && d <= 65535)
                     return (int)Math.Round(d);
             }
-            return 27777;
+            return defPort;
         }
 
         public void SetHostingPort(int value, bool save = true)
@@ -1292,16 +1386,18 @@ namespace Psylaunch
         {
             var hosting = Manifest.Hosting;
             if (hosting == null) return false;
-            if (hosting.Modes.Count > 0) JsonStore.Set("hosting.mode", hosting.Modes[0].Id, false);
+            string defMode = hosting.Modes.Count > 0 ? hosting.Modes[0].Id : "";
+            int defPort = hosting.SessionFields != null ? hosting.SessionFields.DefaultPort : 27777;
+            if (hosting.Modes.Count > 0) JsonStore.Set("hosting.mode", defMode, false);
             if (hosting.Worlds.Count > 0) JsonStore.Set("hosting.world", hosting.Worlds[0].Id, false);
             JsonStore.Set("hosting.room_name", "", false);
             JsonStore.Set("hosting.visibility", "anyone", false);
-            JsonStore.Set("hosting.port", 27777, false);
+            JsonStore.Set("hosting.port", defPort, false);
             JsonStore.Set("hosting.save_slot", "", false);
             _memory.Remove("hosting_room_code");
             _memory.Remove("hosting_password");
             foreach (var r in hosting.Rules)
-                JsonStore.Set("hosting.rule." + r.Key, r.DefaultValue, false);
+                JsonStore.Set("hosting.rule." + r.Key, EffectiveHostingRuleDefault(r, defMode), false);
             if (save) JsonStore.Save();
             return true;
         }
@@ -1319,14 +1415,26 @@ namespace Psylaunch
                 {
                     if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list" && ctrl.Type != "rebind_table" && ctrl.Type != "controller_diagram")
                         continue;
-                    if (ctrl.Type == "action_row") continue;
-                    object defVal = (ctrl.Type == "rebind_table" && ctrl.Actions != null && ctrl.Actions.Count > 0)
-                        ? InputNames.DefaultBindingsMap(ctrl.Actions) : ctrl.DefaultValue;
+                    if (ctrl.Type == "action_row" || ctrl.Type == "info_row" || ctrl.Type == "subtitle_preview") continue;
+                    object defVal = ctrl.DefaultValue;
+                    if (ctrl.Type == "rebind_table" && ctrl.Actions != null && ctrl.Actions.Count > 0)
+                    {
+                        var rawMap = InputNames.DefaultBindingsMap(ctrl.Actions);
+                        var boxed = new Dictionary<string, object>(StringComparer.Ordinal);
+                        foreach (var kv in rawMap)
+                        {
+                            var sub = new Dictionary<string, object>(StringComparer.Ordinal);
+                            foreach (var skv in kv.Value) sub[skv.Key] = skv.Value;
+                            boxed[kv.Key] = sub;
+                        }
+                        defVal = boxed;
+                    }
                     if (ctrl.Bind == null)
                     {
                         if (ctrl.Id == "appearance") State.SetAppearance(defVal as string ?? "system", save);
                         else if (ctrl.Id == "language") State.SetLanguage(defVal as string ?? "auto", save);
                         else if (ctrl.Id == "update_channel") State.SetUpdateChannel(defVal as string ?? "stable", save);
+                        else if (ctrl.Id == "check_updates_on_start") State.SetCheckUpdatesOnStart(defVal is bool ? (bool)defVal : true, save);
                         else _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                         continue;
                     }
@@ -1348,14 +1456,14 @@ namespace Psylaunch
                         }
                         else
                         {
-                            _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                            _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                         }
                         if (AdapterRunner != null)
                         {
                             var payload = new Dictionary<string, object>(StringComparer.Ordinal)
                             {
                                 { "settingKey", settingKey },
-                                { "value", ctrl.DefaultValue },
+                                { "value", defVal },
                             };
                             var res = AdapterRunner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
                             if (!res.Ok)
@@ -1369,30 +1477,30 @@ namespace Psylaunch
                     else if (driver == "launcher_json")
                     {
                         bool eph = BoolProp(ctrl.Bind, "ephemeral");
-                        JsonStore.Set(StrProp(ctrl.Bind, "key"), ctrl.DefaultValue, eph);
+                        JsonStore.Set(StrProp(ctrl.Bind, "key"), defVal, eph);
                         if (!eph) touchedJson = true;
                     }
                     else if (driver == "launch_plan")
                     {
                         if (BoolProp(ctrl.Bind, "ephemeral"))
                         {
-                            _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                            _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                         }
                         else
                         {
-                            JsonStore.Set("launch_plan." + ctrl.Id, ctrl.DefaultValue, false);
+                            JsonStore.Set("launch_plan." + ctrl.Id, defVal, false);
                             touchedJson = true;
                         }
                     }
                     else if (driver == "ini")
                     {
-                        var ini = IniFor(StrProp(ctrl.Bind, "file"));
-                        ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), ctrl.DefaultValue, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind));
+                        var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
+                        ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), defVal, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
                         touchedIni.Add(ini.FilePath);
                     }
                     else
                     {
-                        _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                        _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                     }
                 }
             }
@@ -1410,7 +1518,7 @@ namespace Psylaunch
             foreach (var kv in Manifest.ControlsById)
             {
                 if (kv.Value.Type == "secret" && !includeSecrets) continue;
-                if (kv.Value.Type == "action_row") continue;
+                if (kv.Value.Type == "action_row" || kv.Value.Type == "info_row" || kv.Value.Type == "subtitle_preview") continue;
                 snap[kv.Key] = GetValue(kv.Key);
             }
             return snap;

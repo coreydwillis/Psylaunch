@@ -86,16 +86,6 @@ namespace Psylaunch.Shell
             base.OnKeyDown(e);
         }
 
-        static string GlyphFor(string icon)
-        {
-            if (icon == "globe") return Theme.GlyphGlobe;
-            if (icon == "people") return Theme.GlyphPeople;
-            if (icon == "settings") return Theme.GlyphSettings;
-            if (icon == "display") return Theme.GlyphDisplay;
-            if (icon == "controller") return Theme.GlyphGamepad;
-            return Theme.GlyphInfo;
-        }
-
         public int MeasureHeightForWidth(int width)
         {
             int rightX = width - Theme.S(14) - Theme.S(22);
@@ -117,7 +107,7 @@ namespace Psylaunch.Shell
             Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.OverlayRadius, hover && Enabled ? Theme.CardLit : Theme.Card, Theme.CardStroke);
             Color fg = Enabled ? Theme.Text : Theme.TextDisabled;
             Color subFg = Enabled ? Theme.TextSecondary : Theme.TextDisabled;
-            Theme.DrawGlyph(e.Graphics, GlyphFor(Spec.Icon), Theme.Icon16, new Rectangle(Theme.S(14), 0, Theme.S(26), Height), fg);
+            Theme.DrawGlyph(e.Graphics, Theme.IconGlyph(Spec.Icon), Theme.Icon16, new Rectangle(Theme.S(14), 0, Theme.S(26), Height), fg);
 
             int rightX = Width - Theme.S(14);
             Theme.DrawGlyph(e.Graphics, Theme.GlyphChevronRight, Theme.Icon12, new Rectangle(rightX - Theme.S(16), 0, Theme.S(16), Height), subFg);

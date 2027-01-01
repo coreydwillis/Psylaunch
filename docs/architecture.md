@@ -101,7 +101,7 @@ Planned `std.*` families:
 
 ## 4. Native Control Catalog
 
-Psylaunch defines a fixed catalog of 11 semantic control primitives so every OS renders native widgets with consistent behavior, keyboard focus and screen-reader labels:
+Psylaunch defines a fixed catalog of 15 semantic control primitives so every OS renders native widgets with consistent behavior, keyboard focus and screen-reader labels:
 
 | Control Type | Windows (C# Fluent WinForms) | macOS (SwiftUI / AppKit) | Linux (GTK 4 / `libadwaita`) |
 | :--- | :--- | :--- | :--- |
@@ -109,23 +109,28 @@ Psylaunch defines a fixed catalog of 11 semantic control primitives so every OS 
 | `choice` | Non-clipping Fluent `ComboBox` row | `Picker` (`.menu`) + subtitle | `Adw.ComboRow` (full-value factory) |
 | `segmented` | Fluent `SegmentedControl` (2-4 options) | `Picker` (`.segmented`) | Linked `Gtk.ToggleButton` row |
 | `slider` | Fluent `Slider` + formatted value badge | `Slider` + value label / `Stepper` | `Gtk.Scale` + value label / `Adw.SpinRow` |
+| `number` | Numeric `FluentTextBox` clamped to `[min, max]` | Numeric `TextField` clamped to `[min, max]` | `Adw.SpinRow` / clamped numeric input |
 | `text` | Validated `TextBox` | `TextField` | `Adw.EntryRow` |
 | `secret` | Masked validated `TextBox` | `SecureField` | `Adw.PasswordEntryRow` |
 | `color` | Swatch pill + color dialog | `ColorPicker` row | `Gtk.ColorDialogButton` in `Adw.ActionRow` |
 | `path_picker` | COM `IFileOpenDialog` + Open in Explorer | `NSOpenPanel` + Show in Finder | Portal-safe `Gtk.FileDialog` + Open Folder |
+| `info_row` | Card row with right-aligned read-only label | `LabeledContent` with secondary text | Focusable `Adw.ActionRow` with value suffix |
+| `subtitle_preview` | Double-buffered `SubtitlePreviewControl` panel | SwiftUI `SubtitlePreviewRow` | Cairo + `PangoCairo` `Gtk.DrawingArea` |
 | `action_row` | Card row + `FluentButton`(s) & status pill | `LabeledContent` + `.bordered` buttons | `Adw.ActionRow` + `Gtk.Button` suffix(es) |
 | `rebind_table` | Conflict-swapping key/pad dialog | Native key/pad capture sheet + presets | Key/pad capture rows with presets |
-| `ordered_list` | Reorderable toggle list (mods/levels) | Reorderable list + import/remove | `Adw.PreferencesGroup` with move/toggle/import |
+| `ordered_list` | Reorderable toggle list with optional subtitle/warning | Reorderable list with subtitle/warning metadata | `Adw.PreferencesGroup` with move/toggle and subtitle/warning |
+| `controller_diagram` | Interactive Xbox / PlayStation SVG diagram | SwiftUI Xbox / PlayStation diagram | Cairo Xbox / PlayStation diagram |
 
 ## 5. Control Bindings and Game Adapter Protocol
 
-Controls connect to game behavior in two ways:
+Controls connect to game behavior in two ways (and any control may specify `bindByPlatform` to pick different bindings per OS):
 
 ### In-Process Config Drivers (approx. 85% of settings)
 
 - **`launcher_json`:** Schema-versioned JSON user store with declarative migrations between versions.
-- **`ini`:** Comment-preserving INI reader/writer supporting boolean formats (`0`/`1`, `true`/`false`), scaled numbers and automatic mtime reload when in-game menus edit the same file.
+- **`ini`:** Comment-preserving INI reader/writer supporting sectionless flat files (`section: ""`), `base: "game_dir"` or `"data_dir"`, boolean formats (`0`/`1`, `true`/`false`), `invert: true`, scaled numbers (`scaled_int`, `scaled_float`) and automatic mtime reload when in-game menus edit the same file.
 - **`launch_plan`:** Maps settings directly to CLI arguments or environment variables passed when launching the game.
+- **Built-in actions:** `action_row` supports `open_link` (with `linkKey` referencing an `https://` entry in `product.links`) alongside `open_game_folder`, `open_saves_folder`, `generate_problem_report` and `check_for_updates`.
 
 ### JSON-over-stdio Game Adapter (approx. 15% custom game logic)
 
@@ -134,8 +139,11 @@ Each game ships one cross-platform adapter executable or script invoked as `<gam
 - `detect_game`: locate candidate installs outside standard store rules.
 - `verify_edition`: check file markers, SHA-256 fingerprints and unsupported/encrypted builds.
 - `prepare_install`: run post-unpack patching, mod deployment or static recompilation, streaming structured progress events on stdout.
-- `on_setting_changed`: handle side effects such as rewriting Lua profiles or installing controller prompt packs.
-- `run_action`: execute button actions defined in `action_row` controls.
+- `read_settings`: return initial/refreshed values for `adapter_managed` controls (such as live status readouts or mod load orders with `subtitle`/`warning` metadata).
+- `on_setting_changed`: handle side effects such as rewriting Lua profiles or installing controller prompt packs. Supports `refreshSettings: true` to reload all stores and UI state.
+- `run_action`: execute button actions defined in `action_row` controls. Supports `refreshSettings: true` to reload all stores and UI state.
+- `list_prompt_packs`: return available controller prompt icon packs for `std.controls.prompt_icons`.
+- `list_local_rooms`: return LAN/local rooms merged into the room browser.
 - `build_launch_plan`: return `{ executable, args, cwd, env, preflightWarnings }`.
 
 All adapter invocations run without shell interpolation, enforce configurable timeouts, keep secrets out of logs and surface structured user-facing errors.
@@ -178,8 +186,8 @@ Within Psylaunch:
 - **Shared Client Layer:** server resolution (`env` override -> remote `psynet.txt` pointer -> fallback `host:port`), `PSYRELAY1|LIST3|<game_id>` and `LIST_CHALLENGE` handling, adaptive `10s`/`30s` polling, `CODE@server` invite parsing, custom URI scheme / Discord Join IPC for cold and running game processes, and secret scrubbing (room passwords kept in memory or OS keychain, never written to logs or exported JSON).
 - **Theme Tokens and Session Handoff:** see [psynet-handoff.md](psynet-handoff.md) for the shared `core/theme_tokens.json` schema, `product.theme` per-game overrides, and `psynet-session.json` / `psynet-status.json` IPC file contracts.
 - **Two Selectable UI Modes:**
-  - `in_game_lobby` (Brain Tumbler pattern): live player-count badge on Home plus a schema-driven *Hosting* tab consuming `hosting-options.json` (modes, worlds, mode-filtered rules, JSON import/export).
-  - `launcher_room_browser` (DCotE pattern): built-in *Public Games* room list plus quick Host/Join controls directly in the launcher.
+  - `in_game_lobby` (Brain Tumbler pattern): live player-count badge on Home plus a schema-driven *Hosting* tab consuming `hosting-options.json` (modes, worlds, mode-filtered rules, JSON import/export). Extended `hosting-options.json` supports `sessionFields` (toggling room name, visibility, room code, password, port, save slot, and `defaultPort`), `group.useModeTitle`, `mode.worldVisibleWhen` (`{ rule, equals }`), and `rule.modeDefaults`. Room codes automatically hide when visibility is `local`.
+  - `launcher_room_browser` (DCotE pattern): built-in *Public Games* room list plus quick Host/Join controls and a direct-join bar (`CODE@host:port`, `host:port`, or bare `CODE`) directly in the launcher.
 
 ## 9. Consumer Packaging and Update Delivery
 
@@ -218,6 +226,6 @@ platforms/
 demo-game/           Zero-copyright stand-in game manifest, strings, assets and mock adapter
 tools/               Gate 1 linter, docs generator, UI-tree differ, release bundler, psylaunch_fetch.py
 packaging/           Consumer templates for .exe, .dmg, .tar.xz and Flatpak/Flathub
-tests/               Cross-OS parity fixtures and local psynet_server integration tests
+tests/               Cross-OS parity fixtures (including mock-brain-tumbler and mock-dcote) and local psynet_server integration tests
 docs/                Architecture, migration guides and generated platform-difference tables
 ```

@@ -996,4 +996,127 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: "demo-", arch: "arm64")?.name, "demo-1.2.0-macos-arm64.dmg")
         XCTAssertEqual(SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: "demo-", arch: "x64")?.name, "demo-1.2.0-macos-x64.dmg")
     }
+
+    func testMockConsumerContracts() throws {
+        let mockBtDir = repoRoot.appendingPathComponent("tests/fixtures/mock-brain-tumbler")
+        let mockDcoteDir = repoRoot.appendingPathComponent("tests/fixtures/mock-dcote")
+
+        let btManifest = try ManifestLoader.load(manifestDir: mockBtDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertEqual(btManifest.tabs.count, 10)
+        XCTAssertEqual(btManifest.hosting?.modes.count, 15)
+        XCTAssertEqual(btManifest.hosting?.worlds.count, 48)
+        XCTAssertEqual(btManifest.hosting?.rules.count, 73)
+        XCTAssertEqual(btManifest.hosting?.sessionFields.showSaveSlot, false)
+        XCTAssertEqual(btManifest.hosting?.sessionFields.defaultPort, 27777)
+
+        func hostingMap(_ session: RuntimeSession) -> [String: SynthesizedControl] {
+            var out: [String: SynthesizedControl] = [:]
+            for sec in UITreeBuilder.synthesizeHostingSections(session: session) {
+                for c in sec.controls { out[c.id] = c }
+            }
+            return out
+        }
+
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            try Data([1]).write(to: gameDir.appendingPathComponent("mock_bt.pak"))
+
+            let runner = try GameAdapterRunner(command: ["python3", "adapter.py"], manifestDir: mockBtDir, platform: "macos", environment: "native", timeoutMs: 10000)
+            let session = try RuntimeSession(manifest: btManifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
+
+            try session.setValue("master_volume", value: 75)
+            let audioIni = try String(contentsOf: gameDir.appendingPathComponent("AudioSettings.ini"), encoding: .utf8)
+            XCTAssertTrue(audioIni.replacingOccurrences(of: " ", with: "").contains("MasterVolume=0.75"))
+            session.reloadAllStores()
+            XCTAssertEqual(JsonValues.asInt(session.getValue("master_volume")), 75)
+
+            session.enableSystemDynamicChoices(monitors: [MonitorInfo(width: 1920, height: 1080, scaleFactor: 1.0, isPrimary: true)])
+            try session.setValue("resolution", value: "custom")
+            let customOpt = session.resolveChoices(btManifest.controlsById["resolution"]!).first { ($0.value as? String) == "custom" }
+            XCTAssertNotNil(customOpt)
+            XCTAssertFalse(customOpt?.label.lowercased().contains("unavailable") == true)
+
+            let initItems = session.getValue("cut_content_items") as? [Any]
+            XCTAssertEqual(initItems?.count, 2)
+            let actRes = try runner.invoke(hook: "run_action", gameDir: gameDir.path, dataDir: dataDir.path, settings: [:], payload: ["actionId": "refresh_cut_content"])
+            XCTAssertTrue(actRes.ok)
+            XCTAssertEqual(JsonValues.asBool(actRes.result?["refreshSettings"]), true)
+            session.reloadAllStores()
+            XCTAssertEqual((session.getValue("cut_content_items") as? [Any])?.count, 3)
+
+            try session.setValue("check_updates_on_start", value: false)
+            _ = try session.restoreTabDefaults("launcher")
+            XCTAssertEqual(session.getValue("check_updates_on_start") as? Bool, true)
+
+            try session.setValue("rebind_table", value: ["jump": ["keyboard": "K"]])
+            _ = try session.restoreTabDefaults("controls")
+            let rb = session.getValue("rebind_table") as? [String: Any]
+            let jump = rb?["jump"] as? [String: Any]
+            XCTAssertEqual(jump?["keyboard"] as? String, "Space")
+
+            try session.setHostingMode("coop")
+            var hc = hostingMap(session)
+            XCTAssertNil(hc["hosting_save_slot"])
+            XCTAssertEqual(hc["hosting_room_code"]?.visible, true)
+            XCTAssertEqual(hc["hosting_world"]?.visible, false)
+            try session.setHostingRule("coop_save_slot", value: "none")
+            hc = hostingMap(session)
+            XCTAssertEqual(hc["hosting_world"]?.visible, true)
+            try session.setHostingVisibility("local")
+            hc = hostingMap(session)
+            XCTAssertEqual(hc["hosting_room_code"]?.visible, false)
+            try session.setHostingVisibility("friends")
+
+            XCTAssertEqual(session.getHostingRule("enemies_attack") as? Bool, true)
+            try session.setHostingRule("attack_passive_animals", value: false)
+            try session.setHostingMode("freeroam")
+            XCTAssertEqual(session.getHostingRule("enemies_attack") as? Bool, false)
+            XCTAssertEqual(session.getHostingRule("peaceful_aggressive_animals") as? Bool, true)
+            XCTAssertEqual(session.getHostingRule("attack_passive_animals") as? Bool, false)
+            try session.setHostingRule("enemies_attack", value: true)
+            try session.setHostingMode("coop")
+            XCTAssertEqual(session.getHostingRule("enemies_attack") as? Bool, true)
+            XCTAssertEqual(session.getHostingRule("peaceful_aggressive_animals") as? Bool, false)
+            XCTAssertEqual(session.getHostingRule("attack_passive_animals") as? Bool, true)
+        }
+
+        let dcMac = try ManifestLoader.load(manifestDir: mockDcoteDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let dcWin = try ManifestLoader.load(manifestDir: mockDcoteDir, platform: "windows", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertEqual(dcMac.tabs.count, 12)
+        XCTAssertEqual(dcWin.tabs.count, 14)
+        XCTAssertEqual(dcMac.controlsById["window_mode"]?.bind?["file"] as? String, "Enhancements.cfg")
+        XCTAssertEqual(dcMac.controlsById["window_mode"]?.bind?["base"] as? String, "data_dir")
+        XCTAssertEqual(dcWin.controlsById["window_mode"]?.bind?["file"] as? String, "CoCHD.ini")
+
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            try Data([1]).write(to: gameDir.appendingPathComponent("mock_dcote.pak"))
+            let cfgURL = dataDir.appendingPathComponent("Enhancements.cfg")
+            try "[Other]\nExisting=1\n".write(to: cfgURL, atomically: true, encoding: .utf8)
+
+            let runner = try GameAdapterRunner(command: ["python3", "adapter.py"], manifestDir: mockDcoteDir, platform: "macos", environment: "native", timeoutMs: 10000)
+            let session = try RuntimeSession(manifest: dcMac, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
+            try session.setValue("film_grain", value: true)
+            let rawCfg = try String(contentsOf: cfgURL, encoding: .utf8)
+            let fgRange = try XCTUnwrap(rawCfg.range(of: "NoFilmGrain"))
+            let secRange = try XCTUnwrap(rawCfg.range(of: "[Other]"))
+            XCTAssertTrue(fgRange.lowerBound < secRange.lowerBound)
+            XCTAssertTrue(rawCfg.replacingOccurrences(of: " ", with: "").contains("NoFilmGrain=0"))
+            XCTAssertEqual(session.getValue("film_grain") as? Bool, true)
+            XCTAssertEqual(session.getValue("controller_status") as? String, "Ready (Synthetic XInput)")
+            XCTAssertEqual(session.getHostingPort(), 39741)
+
+            let winRunner = try GameAdapterRunner(command: ["python3", "adapter.py"], manifestDir: mockDcoteDir, platform: "windows", environment: "native", timeoutMs: 10000)
+            let winSession = try RuntimeSession(manifest: dcWin, dataDir: dataDir, gameDir: gameDir, adapterRunner: winRunner)
+            try winSession.setValue("controller_status", value: "stale")
+            try winSession.setValue("reshade_preset", value: "crisp")
+            XCTAssertEqual(winSession.getValue("controller_status") as? String, "Ready (Synthetic XInput)")
+        }
+    }
 }

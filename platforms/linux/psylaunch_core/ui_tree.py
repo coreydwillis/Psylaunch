@@ -54,7 +54,7 @@ def normalize_control_value(
         return ""
     if ctrl_type == "toggle":
         return bool(raw)
-    if ctrl_type == "slider":
+    if ctrl_type in ("slider", "number"):
         if isinstance(raw, bool) or raw is None:
             return 0
         if isinstance(raw, (int, float)):
@@ -63,8 +63,10 @@ def normalize_control_value(
                 return int(num)
             return num
         return raw
-    if ctrl_type == "text":
+    if ctrl_type in ("text", "info_row"):
         return "" if raw is None else str(raw)
+    if ctrl_type == "subtitle_preview":
+        return ""
     if ctrl_type == "rebind_table":
         return {} if raw is None else raw
     if ctrl_type == "ordered_list":
@@ -95,15 +97,17 @@ def format_control_value(
             if _json_equals(value, opt.value):
                 return opt.label
         return _canonical_scalar_str(value)
-    if ctrl_type == "slider":
+    if ctrl_type in ("slider", "number"):
         num_str = format_number(float(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else "0"
         if not unit:
             return num_str
         if unit == "%":
             return f"{num_str}%"
         return f"{num_str} {unit}"
-    if ctrl_type == "text":
+    if ctrl_type in ("text", "info_row"):
         return "" if value is None else str(value)
+    if ctrl_type == "subtitle_preview":
+        return ""
     if ctrl_type == "secret":
         return "********" if isinstance(value, str) and value else ""
     if ctrl_type == "color":
@@ -137,7 +141,11 @@ def format_control_value(
 
 def hosting_rule_control_type(rule: HostingRuleSpec) -> str:
     if rule.type == "number":
-        return "choice" if rule.choices else "slider"
+        if rule.choices:
+            return "choice"
+        if rule.min_value is not None and rule.max_value is not None:
+            return "slider"
+        return "number"
     if rule.type in ("toggle", "choice", "text"):
         return rule.type
     return "text"
@@ -153,6 +161,14 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
     active_mode_id = session.get_hosting_mode()
     active_mode = next((m for m in hosting.modes if m.id == active_mode_id), hosting.modes[0] if hosting.modes else None)
     active_world_id = session.get_hosting_world()
+
+    sf = hosting.session_fields
+    world_visible = bool(active_mode.picks_world) if active_mode else False
+    if world_visible and active_mode and active_mode.world_visible_when_rule:
+        world_visible = _json_equals(
+            session.get_hosting_rule(active_mode.world_visible_when_rule),
+            active_mode.world_visible_when_equals,
+        )
 
     session_controls: list[dict[str, Any]] = [
         {
@@ -177,7 +193,7 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
             "type": "choice",
             "title": ui["ui.hosting.world"],
             "subtitle": "",
-            "visible": bool(active_mode.picks_world) if active_mode else False,
+            "visible": world_visible,
             "enabled": True,
             "value": active_world_id,
             "choices": tuple(ChoiceOption(value=w.id, label=w.name) for w in hosting.worlds),
@@ -189,113 +205,131 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
             "step": None,
             "placeholder": "",
         },
-        {
-            "id": "hosting_room_name",
-            "type": "text",
-            "title": ui["ui.hosting.room_name"],
-            "subtitle": "",
-            "visible": True,
-            "enabled": True,
-            "value": session.get_hosting_room_name(),
-            "choices": (),
-            "unit": "",
-            "button_label": "",
-            "builtin_action": None,
-            "min": None,
-            "max": None,
-            "step": None,
-            "placeholder": "",
-        },
-        {
-            "id": "hosting_visibility",
-            "type": "choice",
-            "title": ui["ui.hosting.visibility"],
-            "subtitle": "",
-            "visible": True,
-            "enabled": True,
-            "value": session.get_hosting_visibility(),
-            "choices": (
-                ChoiceOption(value="anyone", label=ui["ui.hosting.visibility.anyone"]),
-                ChoiceOption(value="friends", label=ui["ui.hosting.visibility.friends"]),
-                ChoiceOption(value="local", label=ui["ui.hosting.visibility.local"]),
-            ),
-            "unit": "",
-            "button_label": "",
-            "builtin_action": None,
-            "min": None,
-            "max": None,
-            "step": None,
-            "placeholder": "",
-        },
-        {
-            "id": "hosting_room_code",
-            "type": "text",
-            "title": ui["ui.hosting.room_code"],
-            "subtitle": "",
-            "visible": True,
-            "enabled": True,
-            "value": session.get_hosting_room_code(),
-            "choices": (),
-            "unit": "",
-            "button_label": "",
-            "builtin_action": None,
-            "min": None,
-            "max": None,
-            "step": None,
-            "placeholder": "",
-        },
-        {
-            "id": "hosting_password",
-            "type": "secret",
-            "title": ui["ui.hosting.password"],
-            "subtitle": "",
-            "visible": True,
-            "enabled": True,
-            "value": session.get_hosting_password(),
-            "choices": (),
-            "unit": "",
-            "button_label": "",
-            "builtin_action": None,
-            "min": None,
-            "max": None,
-            "step": None,
-            "placeholder": "",
-        },
-        {
-            "id": "hosting_port",
-            "type": "number",
-            "title": ui["ui.hosting.port"],
-            "subtitle": "",
-            "visible": True,
-            "enabled": True,
-            "value": session.get_hosting_port(),
-            "choices": (),
-            "unit": "",
-            "button_label": "",
-            "builtin_action": None,
-            "min": 1,
-            "max": 65535,
-            "step": 1,
-            "placeholder": "",
-        },
-        {
-            "id": "hosting_save_slot",
-            "type": "text",
-            "title": ui["ui.hosting.save_slot"],
-            "subtitle": "",
-            "visible": True,
-            "enabled": True,
-            "value": session.get_hosting_save_slot(),
-            "choices": (),
-            "unit": "",
-            "button_label": "",
-            "builtin_action": None,
-            "min": None,
-            "max": None,
-            "step": None,
-            "placeholder": "",
-        },
     ]
+    if sf.show_room_name:
+        session_controls.append(
+            {
+                "id": "hosting_room_name",
+                "type": "text",
+                "title": ui["ui.hosting.room_name"],
+                "subtitle": "",
+                "visible": True,
+                "enabled": True,
+                "value": session.get_hosting_room_name(),
+                "choices": (),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": None,
+                "max": None,
+                "step": None,
+                "placeholder": "",
+            }
+        )
+    if sf.show_visibility:
+        session_controls.append(
+            {
+                "id": "hosting_visibility",
+                "type": "choice",
+                "title": ui["ui.hosting.visibility"],
+                "subtitle": "",
+                "visible": True,
+                "enabled": True,
+                "value": session.get_hosting_visibility(),
+                "choices": (
+                    ChoiceOption(value="anyone", label=ui["ui.hosting.visibility.anyone"]),
+                    ChoiceOption(value="friends", label=ui["ui.hosting.visibility.friends"]),
+                    ChoiceOption(value="local", label=ui["ui.hosting.visibility.local"]),
+                ),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": None,
+                "max": None,
+                "step": None,
+                "placeholder": "",
+            }
+        )
+    if sf.show_room_code:
+        session_controls.append(
+            {
+                "id": "hosting_room_code",
+                "type": "text",
+                "title": ui["ui.hosting.room_code"],
+                "subtitle": "",
+                "visible": session.get_hosting_visibility() != "local",
+                "enabled": True,
+                "value": session.get_hosting_room_code(),
+                "choices": (),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": None,
+                "max": None,
+                "step": None,
+                "placeholder": "",
+            }
+        )
+    if sf.show_password:
+        session_controls.append(
+            {
+                "id": "hosting_password",
+                "type": "secret",
+                "title": ui["ui.hosting.password"],
+                "subtitle": "",
+                "visible": True,
+                "enabled": True,
+                "value": session.get_hosting_password(),
+                "choices": (),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": None,
+                "max": None,
+                "step": None,
+                "placeholder": "",
+            }
+        )
+    if sf.show_port:
+        session_controls.append(
+            {
+                "id": "hosting_port",
+                "type": "number",
+                "title": ui["ui.hosting.port"],
+                "subtitle": "",
+                "visible": True,
+                "enabled": True,
+                "value": session.get_hosting_port(),
+                "choices": (),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": 1,
+                "max": 65535,
+                "step": 1,
+                "placeholder": "",
+            }
+        )
+    if sf.show_save_slot:
+        session_controls.append(
+            {
+                "id": "hosting_save_slot",
+                "type": "text",
+                "title": ui["ui.hosting.save_slot"],
+                "subtitle": "",
+                "visible": True,
+                "enabled": True,
+                "value": session.get_hosting_save_slot(),
+                "choices": (),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": None,
+                "max": None,
+                "step": None,
+                "placeholder": "",
+            }
+        )
 
     sections: list[dict[str, Any]] = [
         {
@@ -325,8 +359,9 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
         if not rules:
             continue
         if gk in groups_by_key:
-            sec_id = groups_by_key[gk].id
-            sec_title = groups_by_key[gk].title
+            grp = groups_by_key[gk]
+            sec_id = grp.id
+            sec_title = active_mode.name if (grp.use_mode_title and active_mode is not None) else grp.title
         else:
             sec_id = "general"
             sec_title = ui["ui.hosting.section_session"]

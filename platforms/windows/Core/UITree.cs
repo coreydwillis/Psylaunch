@@ -93,7 +93,7 @@ namespace Psylaunch
             }
             if (type == "action_row") return "";
             if (type == "toggle") return raw is bool && (bool)raw;
-            if (type == "slider")
+            if (type == "slider" || type == "number")
             {
                 if (MiniJson.IsNumber(raw))
                 {
@@ -104,7 +104,8 @@ namespace Psylaunch
                 }
                 return 0L;
             }
-            if (type == "text") return raw == null ? "" : Convert.ToString(raw, CultureInfo.InvariantCulture) ?? "";
+            if (type == "text" || type == "info_row") return raw == null ? "" : Convert.ToString(raw, CultureInfo.InvariantCulture) ?? "";
+            if (type == "subtitle_preview") return "";
             if (type == "rebind_table")
             {
                 if (raw is IDictionary<string, object> || raw is IList<object>) return MiniJson.DeepClone(raw);
@@ -150,7 +151,7 @@ namespace Psylaunch
                 }
                 return CanonicalScalarString(value);
             }
-            if (type == "slider")
+            if (type == "slider" || type == "number")
             {
                 string numStr = MiniJson.IsNumber(value)
                     ? CanonicalFormat.FormatNumber(Convert.ToDouble(value, CultureInfo.InvariantCulture))
@@ -159,7 +160,8 @@ namespace Psylaunch
                 if (unit == "%") return numStr + "%";
                 return numStr + " " + unit;
             }
-            if (type == "text") return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+            if (type == "text" || type == "info_row") return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+            if (type == "subtitle_preview") return "";
             if (type == "secret")
             {
                 var s = value as string;
@@ -200,7 +202,12 @@ namespace Psylaunch
 
         public static string HostingRuleControlType(HostingRuleSpec rule)
         {
-            if (rule.Type == "number") return rule.Choices != null && rule.Choices.Count > 0 ? "choice" : "slider";
+            if (rule.Type == "number")
+            {
+                if (rule.Choices != null && rule.Choices.Count > 0) return "choice";
+                if (rule.MinValue.HasValue && rule.MaxValue.HasValue) return "slider";
+                return "number";
+            }
             if (rule.Type == "toggle" || rule.Type == "choice" || rule.Type == "text") return rule.Type;
             return "text";
         }
@@ -219,10 +226,161 @@ namespace Psylaunch
             if (activeMode == null && hosting.Modes.Count > 0) activeMode = hosting.Modes[0];
             string activeWorldId = session.GetHostingWorld();
 
+            var sf = hosting.SessionFields ?? new HostingSessionFields();
+            bool worldVisible = activeMode != null && activeMode.PicksWorld;
+            if (worldVisible && activeMode != null && !string.IsNullOrEmpty(activeMode.WorldVisibleWhenRule))
+            {
+                worldVisible = MiniJson.ValuesEqual(
+                    session.GetHostingRule(activeMode.WorldVisibleWhenRule),
+                    activeMode.WorldVisibleWhenEquals);
+            }
+
             var modeChoices = new List<ChoiceOption>();
             foreach (var m in hosting.Modes) modeChoices.Add(new ChoiceOption { Value = m.Id, Label = m.Name });
             var worldChoices = new List<ChoiceOption>();
             foreach (var w in hosting.Worlds) worldChoices.Add(new ChoiceOption { Value = w.Id, Label = w.Name });
+
+            var sessionControls = new List<SynthesizedControl>
+            {
+                new SynthesizedControl
+                {
+                    Id = "hosting_mode",
+                    Type = "choice",
+                    Title = UiStr(manifest, "ui.hosting.mode", "Game Mode"),
+                    Subtitle = activeMode != null ? activeMode.Help : "",
+                    Visible = true,
+                    Enabled = true,
+                    Value = activeModeId,
+                    Choices = modeChoices,
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                },
+                new SynthesizedControl
+                {
+                    Id = "hosting_world",
+                    Type = "choice",
+                    Title = UiStr(manifest, "ui.hosting.world", "World"),
+                    Subtitle = "",
+                    Visible = worldVisible,
+                    Enabled = true,
+                    Value = activeWorldId,
+                    Choices = worldChoices,
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                },
+            };
+            if (sf.ShowRoomName)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_room_name",
+                    Type = "text",
+                    Title = UiStr(manifest, "ui.hosting.room_name", "Room Name"),
+                    Subtitle = "",
+                    Visible = true,
+                    Enabled = true,
+                    Value = session.GetHostingRoomName(),
+                    Choices = new List<ChoiceOption>(),
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                });
+            }
+            if (sf.ShowVisibility)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_visibility",
+                    Type = "choice",
+                    Title = UiStr(manifest, "ui.hosting.visibility", "Who Can Join"),
+                    Subtitle = "",
+                    Visible = true,
+                    Enabled = true,
+                    Value = session.GetHostingVisibility(),
+                    Choices = new List<ChoiceOption>
+                    {
+                        new ChoiceOption { Value = "anyone", Label = UiStr(manifest, "ui.hosting.visibility.anyone", "Anyone") },
+                        new ChoiceOption { Value = "friends", Label = UiStr(manifest, "ui.hosting.visibility.friends", "Friends") },
+                        new ChoiceOption { Value = "local", Label = UiStr(manifest, "ui.hosting.visibility.local", "Local Network") },
+                    },
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                });
+            }
+            if (sf.ShowRoomCode)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_room_code",
+                    Type = "text",
+                    Title = UiStr(manifest, "ui.hosting.room_code", "Room Code"),
+                    Subtitle = "",
+                    Visible = !string.Equals(session.GetHostingVisibility(), "local", StringComparison.Ordinal),
+                    Enabled = true,
+                    Value = session.GetHostingRoomCode(),
+                    Choices = new List<ChoiceOption>(),
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                });
+            }
+            if (sf.ShowPassword)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_password",
+                    Type = "secret",
+                    Title = UiStr(manifest, "ui.hosting.password", "Password"),
+                    Subtitle = "",
+                    Visible = true,
+                    Enabled = true,
+                    Value = session.GetHostingPassword(),
+                    Choices = new List<ChoiceOption>(),
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                });
+            }
+            if (sf.ShowPort)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_port",
+                    Type = "number",
+                    Title = UiStr(manifest, "ui.hosting.port", "Port"),
+                    Subtitle = "",
+                    Visible = true,
+                    Enabled = true,
+                    Value = session.GetHostingPort(),
+                    Choices = new List<ChoiceOption>(),
+                    Unit = "",
+                    ButtonLabel = "",
+                    MinValue = 1,
+                    MaxValue = 65535,
+                    Step = 1,
+                    Placeholder = "",
+                });
+            }
+            if (sf.ShowSaveSlot)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_save_slot",
+                    Type = "text",
+                    Title = UiStr(manifest, "ui.hosting.save_slot", "Save Slot"),
+                    Subtitle = "",
+                    Visible = true,
+                    Enabled = true,
+                    Value = session.GetHostingSaveSlot(),
+                    Choices = new List<ChoiceOption>(),
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                });
+            }
 
             sections.Add(new SynthesizedSection
             {
@@ -230,129 +388,7 @@ namespace Psylaunch
                 Title = UiStr(manifest, "ui.hosting.section_session", "Session Setup"),
                 Subtitle = "",
                 Visible = true,
-                Controls = new List<SynthesizedControl>
-                {
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_mode",
-                        Type = "choice",
-                        Title = UiStr(manifest, "ui.hosting.mode", "Game Mode"),
-                        Subtitle = activeMode != null ? activeMode.Help : "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = activeModeId,
-                        Choices = modeChoices,
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_world",
-                        Type = "choice",
-                        Title = UiStr(manifest, "ui.hosting.world", "World"),
-                        Subtitle = "",
-                        Visible = activeMode != null && activeMode.PicksWorld,
-                        Enabled = true,
-                        Value = activeWorldId,
-                        Choices = worldChoices,
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_room_name",
-                        Type = "text",
-                        Title = UiStr(manifest, "ui.hosting.room_name", "Room Name"),
-                        Subtitle = "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = session.GetHostingRoomName(),
-                        Choices = new List<ChoiceOption>(),
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_visibility",
-                        Type = "choice",
-                        Title = UiStr(manifest, "ui.hosting.visibility", "Who Can Join"),
-                        Subtitle = "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = session.GetHostingVisibility(),
-                        Choices = new List<ChoiceOption>
-                        {
-                            new ChoiceOption { Value = "anyone", Label = UiStr(manifest, "ui.hosting.visibility.anyone", "Anyone") },
-                            new ChoiceOption { Value = "friends", Label = UiStr(manifest, "ui.hosting.visibility.friends", "Friends") },
-                            new ChoiceOption { Value = "local", Label = UiStr(manifest, "ui.hosting.visibility.local", "Local Network") },
-                        },
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_room_code",
-                        Type = "text",
-                        Title = UiStr(manifest, "ui.hosting.room_code", "Room Code"),
-                        Subtitle = "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = session.GetHostingRoomCode(),
-                        Choices = new List<ChoiceOption>(),
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_password",
-                        Type = "secret",
-                        Title = UiStr(manifest, "ui.hosting.password", "Password"),
-                        Subtitle = "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = session.GetHostingPassword(),
-                        Choices = new List<ChoiceOption>(),
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_port",
-                        Type = "number",
-                        Title = UiStr(manifest, "ui.hosting.port", "Port"),
-                        Subtitle = "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = session.GetHostingPort(),
-                        Choices = new List<ChoiceOption>(),
-                        Unit = "",
-                        ButtonLabel = "",
-                        MinValue = 1,
-                        MaxValue = 65535,
-                        Step = 1,
-                        Placeholder = "",
-                    },
-                    new SynthesizedControl
-                    {
-                        Id = "hosting_save_slot",
-                        Type = "text",
-                        Title = UiStr(manifest, "ui.hosting.save_slot", "Save Slot"),
-                        Subtitle = "",
-                        Visible = true,
-                        Enabled = true,
-                        Value = session.GetHostingSaveSlot(),
-                        Choices = new List<ChoiceOption>(),
-                        Unit = "",
-                        ButtonLabel = "",
-                        Placeholder = "",
-                    },
-                },
+                Controls = sessionControls,
             });
 
             var groupsByKey = new Dictionary<string, HostingGroupSpec>(StringComparer.Ordinal);
@@ -381,6 +417,9 @@ namespace Psylaunch
                 if (rules.Count == 0) continue;
                 HostingGroupSpec grp;
                 bool hasGrp = groupsByKey.TryGetValue(gk, out grp);
+                string secTitle = hasGrp
+                    ? (grp.UseModeTitle && activeMode != null ? activeMode.Name : grp.Title)
+                    : UiStr(manifest, "ui.hosting.section_session", "Session Setup");
                 var ctrls = new List<SynthesizedControl>();
                 foreach (var r in rules)
                 {
@@ -407,7 +446,7 @@ namespace Psylaunch
                 sections.Add(new SynthesizedSection
                 {
                     Id = hasGrp ? grp.Id : "general",
-                    Title = hasGrp ? grp.Title : UiStr(manifest, "ui.hosting.section_session", "Session Setup"),
+                    Title = secTitle,
                     Subtitle = "",
                     Visible = true,
                     Controls = ctrls,

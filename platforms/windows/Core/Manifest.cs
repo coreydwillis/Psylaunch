@@ -45,6 +45,19 @@ namespace Psylaunch
         public List<RebindPresetSpec> Presets { get; set; }
         public string BindingControlId { get; set; }
         public Dictionary<string, string> Callouts { get; set; }
+        public string LinkKey { get; set; }
+        public SubtitlePreviewSpec SubtitlePreview { get; set; }
+    }
+
+    public sealed class SubtitlePreviewSpec
+    {
+        public string Speaker { get; set; }
+        public string Sample { get; set; }
+        public string EnabledControlId { get; set; }
+        public string ColorControlId { get; set; }
+        public string ColorPresetControlId { get; set; }
+        public string SizeControlId { get; set; }
+        public string BackgroundControlId { get; set; }
     }
 
     public sealed class RebindActionSpec
@@ -105,11 +118,34 @@ namespace Psylaunch
         public List<HomeRowSpec> Rows { get; set; }
     }
 
+    public sealed class HostingSessionFields
+    {
+        public bool ShowRoomName { get; set; }
+        public bool ShowVisibility { get; set; }
+        public bool ShowRoomCode { get; set; }
+        public bool ShowPassword { get; set; }
+        public bool ShowPort { get; set; }
+        public bool ShowSaveSlot { get; set; }
+        public int DefaultPort { get; set; }
+
+        public HostingSessionFields()
+        {
+            ShowRoomName = true;
+            ShowVisibility = true;
+            ShowRoomCode = true;
+            ShowPassword = true;
+            ShowPort = true;
+            ShowSaveSlot = true;
+            DefaultPort = 27777;
+        }
+    }
+
     public sealed class HostingGroupSpec
     {
         public string Id { get; set; }
         public string TitleKey { get; set; }
         public string Title { get; set; }
+        public bool UseModeTitle { get; set; }
     }
 
     public sealed class HostingModeSpec
@@ -118,6 +154,8 @@ namespace Psylaunch
         public string Name { get; set; }
         public string Help { get; set; }
         public bool PicksWorld { get; set; }
+        public string WorldVisibleWhenRule { get; set; }
+        public object WorldVisibleWhenEquals { get; set; }
     }
 
     public sealed class HostingWorldSpec
@@ -141,6 +179,7 @@ namespace Psylaunch
         public bool Whole { get; set; }
         public List<ChoiceOption> Choices { get; set; }
         public List<string> Modes { get; set; }
+        public Dictionary<string, object> ModeDefaults { get; set; }
     }
 
     public sealed class HostingSpec
@@ -149,6 +188,7 @@ namespace Psylaunch
         public List<HostingModeSpec> Modes { get; set; }
         public List<HostingWorldSpec> Worlds { get; set; }
         public List<HostingRuleSpec> Rules { get; set; }
+        public HostingSessionFields SessionFields { get; set; }
     }
 
     public sealed class ResolvedManifest
@@ -615,6 +655,30 @@ namespace Psylaunch
             if (!string.IsNullOrEmpty(hostingRel))
             {
                 hostingOptions = LoadJsonObject(ResolveSafePath(root, hostingRel, "hostingOptionsFile"));
+                var rawSf = GetDict(hostingOptions, "sessionFields") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+                object rawPortObj;
+                int defPort = 27777;
+                if (rawSf.TryGetValue("defaultPort", out rawPortObj) && MiniJson.IsNumber(rawPortObj) && !(rawPortObj is bool))
+                {
+                    int p = Convert.ToInt32(rawPortObj, System.Globalization.CultureInfo.InvariantCulture);
+                    if (p >= 1 && p <= 65535) defPort = p;
+                }
+                Func<string, bool> sfBool = key =>
+                {
+                    object fv;
+                    if (rawSf.TryGetValue(key, out fv) && fv is bool) return (bool)fv;
+                    return true;
+                };
+                var sf = new HostingSessionFields
+                {
+                    ShowRoomName = sfBool("showRoomName"),
+                    ShowVisibility = sfBool("showVisibility"),
+                    ShowRoomCode = sfBool("showRoomCode"),
+                    ShowPassword = sfBool("showPassword"),
+                    ShowPort = sfBool("showPort"),
+                    ShowSaveSlot = sfBool("showSaveSlot"),
+                    DefaultPort = defPort,
+                };
                 var hGroups = new List<HostingGroupSpec>();
                 var rawHG = GetList(hostingOptions, "groups");
                 if (rawHG != null)
@@ -624,11 +688,14 @@ namespace Psylaunch
                         var g = gObj as IDictionary<string, object>;
                         if (g == null) continue;
                         string tk = GetString(g, "titleKey", "");
+                        object umtObj;
+                        bool umt = g.TryGetValue("useModeTitle", out umtObj) && umtObj is bool && (bool)umtObj;
                         hGroups.Add(new HostingGroupSpec
                         {
                             Id = GetString(g, "id", ""),
                             TitleKey = tk,
                             Title = StringEntry(tk, strings, stdStrings, false, out unused),
+                            UseModeTitle = umt,
                         });
                     }
                 }
@@ -643,12 +710,17 @@ namespace Psylaunch
                         string hk = GetString(m, "helpKey", null);
                         object pw;
                         bool picksWorld = m.TryGetValue("picksWorld", out pw) && pw is bool && (bool)pw;
+                        var wvw = GetDict(m, "worldVisibleWhen");
+                        object wvwEq = null;
+                        if (wvw != null) wvw.TryGetValue("equals", out wvwEq);
                         hModes.Add(new HostingModeSpec
                         {
                             Id = GetString(m, "id", ""),
                             Name = StringEntry(GetString(m, "nameKey", ""), strings, stdStrings, false, out unused),
                             Help = !string.IsNullOrEmpty(hk) ? StringEntry(hk, strings, stdStrings, false, out unused) : "",
                             PicksWorld = picksWorld,
+                            WorldVisibleWhenRule = wvw != null ? GetString(wvw, "rule", "") : "",
+                            WorldVisibleWhenEquals = MiniJson.DeepClone(wvwEq),
                         });
                     }
                 }
@@ -699,6 +771,11 @@ namespace Psylaunch
                         if (rmList != null)
                             foreach (var mid in rmList)
                                 if (mid is string) rModes.Add((string)mid);
+                        var mDefs = new Dictionary<string, object>(StringComparer.Ordinal);
+                        var rawMd = GetDict(r, "modeDefaults");
+                        if (rawMd != null)
+                            foreach (var kv in rawMd)
+                                mDefs[kv.Key] = MiniJson.DeepClone(kv.Value);
                         object wholeObj, defObj;
                         bool whole = r.TryGetValue("whole", out wholeObj) && wholeObj is bool && (bool)wholeObj;
                         r.TryGetValue("default", out defObj);
@@ -716,6 +793,7 @@ namespace Psylaunch
                             Whole = whole,
                             Choices = rChoices,
                             Modes = rModes,
+                            ModeDefaults = mDefs,
                         });
                     }
                 }
@@ -725,6 +803,7 @@ namespace Psylaunch
                     Modes = hModes,
                     Worlds = hWorlds,
                     Rules = hRules,
+                    SessionFields = sf,
                 };
             }
 
@@ -922,6 +1001,35 @@ namespace Psylaunch
                                 }
                             }
 
+                            IDictionary<string, object> resolvedBind = null;
+                            var bbp = GetDict(merged, "bindByPlatform");
+                            if (bbp != null)
+                                resolvedBind = GetDict(bbp, platform);
+                            if (resolvedBind == null)
+                                resolvedBind = GetDict(merged, "bind");
+
+                            SubtitlePreviewSpec subPreview = null;
+                            var rawSp = GetDict(merged, "subtitlePreview");
+                            if (rawSp != null)
+                            {
+                                List<string> spUnused;
+                                string speakerTxt = StringEntry(GetString(rawSp, "speakerKey", ""), strings, stdStrings, false, out spUnused);
+                                string sampleTxt = StringEntry(GetString(rawSp, "sampleKey", ""), strings, stdStrings, false, out spUnused);
+                                subPreview = new SubtitlePreviewSpec
+                                {
+                                    Speaker = speakerTxt,
+                                    Sample = sampleTxt,
+                                    EnabledControlId = GetString(rawSp, "enabledControlId", ""),
+                                    ColorControlId = GetString(rawSp, "colorControlId", ""),
+                                    ColorPresetControlId = GetString(rawSp, "colorPresetControlId", ""),
+                                    SizeControlId = GetString(rawSp, "sizeControlId", ""),
+                                    BackgroundControlId = GetString(rawSp, "backgroundControlId", ""),
+                                };
+                            }
+
+                            string linkKey = GetString(merged, "linkKey", null);
+                            if (string.IsNullOrEmpty(linkKey)) linkKey = null;
+
                             object defVal = null;
                             bool hasDefault = merged.TryGetValue("default", out defVal);
                             var spec = new ControlSpec
@@ -938,7 +1046,7 @@ namespace Psylaunch
                                 Step = GetDouble(merged, "step"),
                                 Choices = choices,
                                 DynamicSource = dynSrc,
-                                Bind = GetDict(merged, "bind"),
+                                Bind = resolvedBind,
                                 VisibleWhen = GetDict(merged, "visibleWhen"),
                                 EnabledWhen = GetDict(merged, "enabledWhen"),
                                 BuiltinAction = GetString(merged, "builtinAction", null),
@@ -951,6 +1059,8 @@ namespace Psylaunch
                                 Presets = rebindPresets,
                                 BindingControlId = GetString(merged, "bindingControlId", null),
                                 Callouts = callouts,
+                                LinkKey = linkKey,
+                                SubtitlePreview = subPreview,
                             };
                             controls.Add(spec);
                             controlsById[spec.Id] = spec;

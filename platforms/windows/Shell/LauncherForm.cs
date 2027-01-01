@@ -58,6 +58,8 @@ namespace Psylaunch.Shell
         FluentButton _btnBrowserRefresh;
         FluentButton _btnBrowserHost;
         FluentButton _btnBrowserJoin;
+        FluentTextBox _browserDirectBox;
+        FluentButton _btnBrowserDirectJoin;
         List<PsyNetLobby> _browserLobbies = new List<PsyNetLobby>();
         string _browserSelectedKey;
         System.Windows.Forms.Timer _psynetPollTimer;
@@ -274,12 +276,7 @@ namespace Psylaunch.Shell
 
         static string NavGlyph(string icon)
         {
-            if (icon == "home") return Theme.GlyphHome;
-            if (icon == "display") return Theme.GlyphDisplay;
-            if (icon == "controller") return Theme.GlyphGamepad;
-            if (icon == "people") return Theme.GlyphPeople;
-            if (icon == "settings") return Theme.GlyphSettings;
-            return Theme.GlyphInfo;
+            return Theme.IconGlyph(icon);
         }
 
         void BuildNavigationAndTabs()
@@ -377,6 +374,8 @@ namespace Psylaunch.Shell
                         Actions = ctrl.Actions,
                         Presets = ctrl.Presets,
                         Callouts = ctrl.Callouts,
+                        LinkKey = ctrl.LinkKey,
+                        SubtitlePreview = ctrl.SubtitlePreview,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
@@ -534,9 +533,13 @@ namespace Psylaunch.Shell
             UITreeBuilder.DetectGameEditionStatus(_session, out ready, out statusTitle, out statusSub);
             _homePanel.UpdateStatus(statusTitle, statusSub, _launchState, _updateVisible, _updateMessage, _session.IsVisible);
 
+            string firstVisibleTab = null;
+            bool activeTabHidden = false;
             foreach (var tab in _manifest.Tabs)
             {
                 bool tabVis = _session.IsVisible(tab.VisibleWhen);
+                if (tabVis && firstVisibleTab == null) firstVisibleTab = tab.Id;
+                if (tab.Id == _activePage && !tabVis) activeTabHidden = true;
                 NavItem nav;
                 if (_navItems.TryGetValue(tab.Id, out nav))
                 {
@@ -547,6 +550,11 @@ namespace Psylaunch.Shell
             foreach (var rc in _renderedControls.Values) rc.RefreshFromSession();
             RebuildHostingPage();
 
+            if (activeTabHidden)
+            {
+                ShowPage(firstVisibleTab ?? "home");
+                return;
+            }
             LayoutChrome();
             foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
             LayoutActivePage();
@@ -625,6 +633,23 @@ namespace Psylaunch.Shell
             _btnBrowserJoin = new FluentButton { Text = Ui("ui.browser.join"), AccessibleName = Ui("ui.browser.join"), Enabled = false };
             _btnBrowserJoin.Click += (s, e) => OnBrowserJoinClicked();
 
+            _browserDirectBox = new FluentTextBox
+            {
+                Font = Theme.Body,
+                PlaceholderText = Ui("ui.browser.direct_placeholder"),
+                AccessibleName = Ui("ui.browser.direct_placeholder"),
+            };
+            _browserDirectBox.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    OnBrowserDirectJoinClicked();
+                }
+            };
+            _btnBrowserDirectJoin = new FluentButton { Text = Ui("ui.browser.direct_join"), AccessibleName = Ui("ui.browser.direct_join") };
+            _btnBrowserDirectJoin.Click += (s, e) => OnBrowserDirectJoinClicked();
+
             _browserStatusLbl = new InkLabel { Text = Ui("ui.browser.empty"), Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false };
             _browserList = new ListBox
             {
@@ -641,6 +666,8 @@ namespace Psylaunch.Shell
             page.Controls.Add(_btnBrowserRefresh);
             page.Controls.Add(_btnBrowserHost);
             page.Controls.Add(_btnBrowserJoin);
+            page.Controls.Add(_browserDirectBox);
+            page.Controls.Add(_btnBrowserDirectJoin);
             page.Controls.Add(_browserStatusLbl);
             page.Controls.Add(_browserList);
 
@@ -654,6 +681,61 @@ namespace Psylaunch.Shell
             }
 
             return page;
+        }
+
+        void OnBrowserDirectJoinClicked()
+        {
+            if (_browserDirectBox == null) return;
+            string raw = (_browserDirectBox.Text ?? "").Trim();
+            if (raw.Length == 0) return;
+            string code = "";
+            string host = "";
+            int port = 0;
+            string server = "";
+            int atIdx = raw.IndexOf('@');
+            if (atIdx >= 0)
+            {
+                code = raw.Substring(0, atIdx).Trim();
+                string hp = raw.Substring(atIdx + 1).Trim();
+                int colonIdx = hp.LastIndexOf(':');
+                int pNum;
+                if (colonIdx >= 0 && int.TryParse(hp.Substring(colonIdx + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out pNum) && pNum >= 1 && pNum <= 65535)
+                {
+                    host = hp.Substring(0, colonIdx).Trim();
+                    port = pNum;
+                }
+                else
+                {
+                    host = hp;
+                    port = _session.GetHostingPort();
+                }
+                server = host.Length > 0 ? host + ":" + port.ToString(CultureInfo.InvariantCulture) : "";
+            }
+            else
+            {
+                int colonIdx = raw.LastIndexOf(':');
+                int pNum;
+                if (colonIdx >= 0 && int.TryParse(raw.Substring(colonIdx + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out pNum) && pNum >= 1 && pNum <= 65535)
+                {
+                    host = raw.Substring(0, colonIdx).Trim();
+                    port = pNum;
+                    server = raw;
+                }
+                else
+                {
+                    code = raw;
+                }
+            }
+            if (code.Length > 0) _session.SetHostingRoomCode(code);
+            var invite = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "code", code },
+                { "host", host },
+                { "port", (long)port },
+                { "server", server },
+                { "source", "direct_join" },
+            };
+            StartGame("multiplayer_join", invite);
         }
 
         static bool IsDemoOrSnapshot()
@@ -680,6 +762,16 @@ namespace Psylaunch.Shell
             int titleW = Math.Max(Theme.S(80), _btnBrowserRefresh.Left - pad - Theme.S(12));
             _browserTitleLbl.SetBounds(pad, y, titleW, bh);
             y += bh + Theme.S(10);
+
+            if (_browserDirectBox != null && _btnBrowserDirectJoin != null)
+            {
+                int dw = _btnBrowserDirectJoin.IdealWidth(110);
+                int dh = Math.Max(Theme.S(28), _btnBrowserDirectJoin.Height);
+                _btnBrowserDirectJoin.SetBounds(pad + contentW - dw, y, dw, dh);
+                int boxW = Math.Max(Theme.S(80), _btnBrowserDirectJoin.Left - pad - Theme.S(8));
+                _browserDirectBox.SetBounds(pad, y + (dh - Theme.S(28)) / 2, boxW, Theme.S(28));
+                y += dh + Theme.S(10);
+            }
 
             if (_browserStatusLbl.Visible)
             {
@@ -1090,7 +1182,21 @@ namespace Psylaunch.Shell
                 LayoutChrome();
                 return;
             }
-            var hits = SettingsSearch.Search(_manifest, q, 12);
+            var rawHits = SettingsSearch.Search(_manifest, q, Math.Max(24, _manifest.ControlsById.Count));
+            var hits = new List<SearchHit>();
+            foreach (var hit in rawHits)
+            {
+                var tab = _manifest.TabById(hit.TabId);
+                if (tab == null || !_session.IsVisible(tab.VisibleWhen)) continue;
+                SectionSpec sec = null;
+                foreach (var s in tab.Sections) if (s.Id == hit.SectionId) { sec = s; break; }
+                if (sec == null || !_session.IsVisible(sec.VisibleWhen)) continue;
+                ControlSpec ctrl = null;
+                foreach (var c in sec.Controls) if (c.Id == hit.ControlId) { ctrl = c; break; }
+                if (ctrl == null || !_session.IsVisible(ctrl.VisibleWhen)) continue;
+                hits.Add(hit);
+                if (hits.Count >= 12) break;
+            }
             int y = Theme.S(4);
             int w = Math.Max(Theme.S(100), _sidebar.ClientSize.Width - Theme.S(28));
             if (hits.Count == 0)
@@ -1147,9 +1253,17 @@ namespace Psylaunch.Shell
             if (string.IsNullOrEmpty(actionId) || _runner == null) return;
             var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", actionId } };
             var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
-            object msg;
-            if (res.Ok && res.Result != null && res.Result.TryGetValue("message", out msg) && msg != null)
-                SetStatus(msg.ToString());
+            if (res.Ok && res.Result != null)
+            {
+                object msg, refObj;
+                if (res.Result.TryGetValue("message", out msg) && msg != null)
+                    SetStatus(msg.ToString());
+                if (res.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool && (bool)refObj)
+                {
+                    _session.ReloadAllStores();
+                    RefreshAll();
+                }
+            }
             else if (!res.Ok && !string.IsNullOrEmpty(res.ErrorMessage))
                 SetStatus(res.ErrorMessage);
         }
@@ -1160,14 +1274,33 @@ namespace Psylaunch.Shell
             else if (binding.BuiltinAction == "open_saves_folder") OpenFolder(_session.DataDir);
             else if (binding.BuiltinAction == "generate_problem_report") GenerateProblemReport();
             else if (binding.BuiltinAction == "check_for_updates") CheckForUpdates();
+            else if (binding.BuiltinAction == "open_link")
+            {
+                object linksObj, targetObj;
+                var links = _manifest.Product != null && _manifest.Product.TryGetValue("links", out linksObj) ? linksObj as IDictionary<string, object> : null;
+                if (links != null && !string.IsNullOrEmpty(binding.LinkKey) && links.TryGetValue(binding.LinkKey, out targetObj))
+                {
+                    string target = targetObj as string;
+                    if (!string.IsNullOrEmpty(target) && target.StartsWith("https://", StringComparison.Ordinal))
+                        Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                }
+            }
             else if ((binding.ActionId == "prepare_install" || binding.ActionId == "prepare_recomp") && _runner != null) StartPreparation();
             else if (!string.IsNullOrEmpty(binding.ActionId) && _runner != null)
             {
                 var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", binding.ActionId } };
                 var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
-                object msg;
-                if (res.Ok && res.Result != null && res.Result.TryGetValue("message", out msg) && msg != null)
-                    SetStatus(msg.ToString());
+                if (res.Ok && res.Result != null)
+                {
+                    object msg, refObj;
+                    if (res.Result.TryGetValue("message", out msg) && msg != null)
+                        SetStatus(msg.ToString());
+                    if (res.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool && (bool)refObj)
+                    {
+                        _session.ReloadAllStores();
+                        RefreshAll();
+                    }
+                }
                 else if (!res.Ok && !string.IsNullOrEmpty(res.ErrorMessage))
                     SetStatus(res.ErrorMessage);
             }

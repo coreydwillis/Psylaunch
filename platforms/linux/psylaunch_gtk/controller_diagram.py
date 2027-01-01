@@ -19,7 +19,7 @@ def build_controller_diagram_widget(
     ui: dict[str, str],
     callouts: dict[str, str] | None = None,
     default_playstation: bool = False,
-) -> tuple[Gtk.Widget, Gtk.Widget]:
+) -> tuple[Gtk.Widget, Gtk.Widget, Any]:
     state = {"playstation": default_playstation}
     callout_map = dict(callouts or {})
 
@@ -284,6 +284,15 @@ def build_controller_diagram_widget(
         _update_a11y()
         area.queue_draw()
 
+    def _set_playstation(ps: bool) -> None:
+        if state["playstation"] == bool(ps):
+            return
+        state["playstation"] = bool(ps)
+        btn_ps.set_active(bool(ps))
+        btn_xbox.set_active(not bool(ps))
+        _update_a11y()
+        area.queue_draw()
+
     btn_xbox.connect("toggled", _on_toggled)
     btn_ps.connect("toggled", _on_toggled)
-    return outer, btn_xbox
+    return outer, btn_xbox, _set_playstation

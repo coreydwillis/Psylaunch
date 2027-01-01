@@ -25,6 +25,40 @@ struct GenericControlDescriptor {
     var actions: [RebindActionSpec] = []
     var presets: [RebindPresetSpec] = []
     var callouts: [String: String] = [:]
+    var linkKey: String? = nil
+    var subtitlePreview: SubtitlePreviewSpec? = nil
+}
+
+private let subtitlePresetHex: [String: String] = [
+    "original": "#E8ECEF",
+    "white": "#FFFFFF",
+    "yellow": "#FFE14D",
+    "green": "#7CFC8A",
+    "blue": "#66E0FF",
+    "red": "#FF6666",
+    "cyan": "#66E0FF",
+    "amber": "#F0C040",
+]
+
+private func resolveSubtitleHex(session: RuntimeSession, presetId: String, colorId: String) -> String {
+    func normHex(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let s = str.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard s.count == 6, UInt32(s, radix: 16) != nil else { return nil }
+        return "#\(s.uppercased())"
+    }
+    if !presetId.isEmpty {
+        let pv = session.getValue(presetId)
+        let ps = (pv as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if ps == "custom" {
+            if !colorId.isEmpty, let hx = normHex(session.getValue(colorId)) { return hx }
+            return "#FFFFFF"
+        }
+        if let hx = normHex(pv) { return hx }
+        if let mapped = subtitlePresetHex[ps] { return mapped }
+    }
+    if !colorId.isEmpty, let hx = normHex(session.getValue(colorId)) { return hx }
+    return "#FFFFFF"
 }
 
 private func colorFromHex(_ hex: String) -> Color {
@@ -42,6 +76,78 @@ private func hexFromColor(_ color: Color) -> String {
     let g = max(0, min(255, Int((ns.greenComponent * 255.0).rounded())))
     let b = max(0, min(255, Int((ns.blueComponent * 255.0).rounded())))
     return String(format: "#%02X%02X%02X", r, g, b)
+}
+
+struct SubtitlePreviewRow: View {
+    let title: String
+    let spec: SubtitlePreviewSpec?
+    @ObservedObject var vm: LauncherViewModel
+
+    var body: some View {
+        let _ = vm.revision
+        let enabled: Bool = {
+            guard let id = spec?.enabledControlId, !id.isEmpty else { return true }
+            return JsonValues.asBool(vm.session.getValue(id)) == true
+        }()
+        let hex = resolveSubtitleHex(
+            session: vm.session,
+            presetId: spec?.colorPresetControlId ?? "",
+            colorId: spec?.colorControlId ?? ""
+        )
+        let sizePct: Double = {
+            guard let id = spec?.sizeControlId, !id.isEmpty,
+                  let n = JsonValues.asNumber(vm.session.getValue(id)) else { return 100.0 }
+            return max(50.0, min(200.0, n))
+        }()
+        let fontPx = max(10.0, min(26.0, 14.0 * sizePct / 100.0))
+        let bgPct: Double = {
+            guard let id = spec?.backgroundControlId, !id.isEmpty,
+                  let n = JsonValues.asNumber(vm.session.getValue(id)) else { return 80.0 }
+            return max(0.0, min(100.0, n))
+        }()
+        let speaker = spec?.speaker ?? ""
+        let sample = spec?.sample ?? ""
+        VStack(alignment: .leading, spacing: 6) {
+            if !title.isEmpty {
+                Text(title).font(.headline)
+            }
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: Double(0x1C) / 255.0, green: Double(0x26) / 255.0, blue: Double(0x21) / 255.0),
+                        Color(red: Double(0x0F) / 255.0, green: Double(0x15) / 255.0, blue: Double(0x12) / 255.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if !enabled {
+                    Text(vm.ui("ui.subtitle_preview.off"))
+                        .font(.callout)
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                } else {
+                    Group {
+                        if !speaker.isEmpty {
+                            (Text("\(speaker): ").bold() + Text(sample))
+                        } else {
+                            Text(sample)
+                        }
+                    }
+                    .font(.system(size: fontPx))
+                    .foregroundStyle(colorFromHex(hex))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(bgPct / 100.0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(10)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 120)
+        }
+        .padding(.vertical, 2)
+    }
 }
 
 struct GenericControlRow: View {
@@ -240,10 +346,20 @@ struct GenericControlRow: View {
                     }
                 }
             }
+        case "info_row":
+            LabeledContent {
+                Text(formattedValue)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } label: {
+                labelStack
+            }
+        case "subtitle_preview":
+            SubtitlePreviewRow(title: desc.title, spec: desc.subtitlePreview, vm: vm)
         case "action_row":
             LabeledContent {
                 Button(desc.buttonLabel.isEmpty ? desc.title : desc.buttonLabel) {
-                    vm.runAction(builtinAction: desc.builtinAction, actionId: desc.actionId)
+                    vm.runAction(builtinAction: desc.builtinAction, actionId: desc.actionId, linkKey: desc.linkKey)
                 }
                 .buttonStyle(.bordered)
             } label: {
@@ -321,7 +437,18 @@ struct GenericControlRow: View {
                     let entry = items[idx]
                     let dict = entry as? [String: Any]
                     let label = (dict?["name"] as? String) ?? (dict?["id"] as? String) ?? String(describing: entry)
+                    let sub = (dict?["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let warn = (dict?["warning"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let isOn = JsonValues.asBool(dict?["enabled"]) ?? true
+                    let itemLabels = VStack(alignment: .leading, spacing: 2) {
+                        Text(label).fixedSize(horizontal: false, vertical: true)
+                        if !sub.isEmpty {
+                            Text(sub).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !warn.isEmpty {
+                            Text(warn).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     HStack(spacing: 8) {
                         if dict != nil {
                             Toggle(isOn: Binding(
@@ -334,10 +461,10 @@ struct GenericControlRow: View {
                                     desc.setValue(copy)
                                 }
                             )) {
-                                Text(label).fixedSize(horizontal: false, vertical: true)
+                                itemLabels
                             }
                         } else {
-                            Text(label).fixedSize(horizontal: false, vertical: true)
+                            itemLabels
                             Spacer()
                         }
                         Button(vm.ui("ui.list.move_up")) {

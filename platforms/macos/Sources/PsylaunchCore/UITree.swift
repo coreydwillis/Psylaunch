@@ -75,7 +75,7 @@ public enum UITreeBuilder {
             return ""
         case "toggle":
             return JsonValues.asBool(raw) == true
-        case "slider":
+        case "slider", "number":
             if let n = JsonValues.asNumber(raw) {
                 if n.isFinite && n.rounded(.towardZero) == n && abs(n) < 1e15 {
                     return Int(n)
@@ -83,8 +83,10 @@ public enum UITreeBuilder {
                 return n
             }
             return 0
-        case "text":
+        case "text", "info_row":
             return raw.flatMap { $0 is NSNull ? nil : String(describing: $0) } ?? ""
+        case "subtitle_preview":
+            return ""
         case "rebind_table":
             if let d = raw as? [String: Any] { return d }
             if let a = raw as? [Any] { return a }
@@ -120,13 +122,15 @@ public enum UITreeBuilder {
                 return opt.label
             }
             return canonicalScalarString(value)
-        case "slider":
+        case "slider", "number":
             let numStr = JsonValues.asNumber(value).map(CanonicalFormat.formatNumber) ?? "0"
             if unit.isEmpty { return numStr }
             if unit == "%" { return "\(numStr)%" }
             return "\(numStr) \(unit)"
-        case "text":
+        case "text", "info_row":
             return value is NSNull ? "" : String(describing: value)
+        case "subtitle_preview":
+            return ""
         case "secret":
             if let s = value as? String, !s.isEmpty { return "********" }
             return ""
@@ -163,7 +167,9 @@ public enum UITreeBuilder {
     public static func hostingRuleControlType(_ rule: HostingRuleSpec) -> String {
         switch rule.type {
         case "number":
-            return rule.choices.isEmpty ? "slider" : "choice"
+            if !rule.choices.isEmpty { return "choice" }
+            if rule.minValue != nil && rule.maxValue != nil { return "slider" }
+            return "number"
         case "toggle", "choice", "text":
             return rule.type
         default:
@@ -179,7 +185,16 @@ public enum UITreeBuilder {
         let activeMode = hosting.modes.first(where: { $0.id == activeModeId }) ?? hosting.modes.first
         let activeWorldId = session.getHostingWorld()
 
-        let sessionControls: [SynthesizedControl] = [
+        let sf = hosting.sessionFields
+        var worldVisible = activeMode?.picksWorld ?? false
+        if worldVisible, let mode = activeMode, !mode.worldVisibleWhenRule.isEmpty {
+            worldVisible = JsonValues.equals(
+                session.getHostingRule(mode.worldVisibleWhenRule),
+                mode.worldVisibleWhenEquals
+            )
+        }
+
+        var sessionControls: [SynthesizedControl] = [
             SynthesizedControl(
                 id: "hosting_mode",
                 ruleKey: nil,
@@ -204,7 +219,7 @@ public enum UITreeBuilder {
                 type: "choice",
                 title: ManifestLoader.uiText(ui, "ui.hosting.world"),
                 subtitle: "",
-                visible: activeMode?.picksWorld ?? false,
+                visible: worldVisible,
                 enabled: true,
                 value: activeWorldId,
                 choices: hosting.worlds.map { ChoiceOption(value: $0.id, label: $0.name) },
@@ -216,7 +231,9 @@ public enum UITreeBuilder {
                 step: nil,
                 placeholder: ""
             ),
-            SynthesizedControl(
+        ]
+        if sf.showRoomName {
+            sessionControls.append(SynthesizedControl(
                 id: "hosting_room_name",
                 ruleKey: nil,
                 type: "text",
@@ -233,8 +250,10 @@ public enum UITreeBuilder {
                 maxValue: nil,
                 step: nil,
                 placeholder: ""
-            ),
-            SynthesizedControl(
+            ))
+        }
+        if sf.showVisibility {
+            sessionControls.append(SynthesizedControl(
                 id: "hosting_visibility",
                 ruleKey: nil,
                 type: "choice",
@@ -255,14 +274,16 @@ public enum UITreeBuilder {
                 maxValue: nil,
                 step: nil,
                 placeholder: ""
-            ),
-            SynthesizedControl(
+            ))
+        }
+        if sf.showRoomCode {
+            sessionControls.append(SynthesizedControl(
                 id: "hosting_room_code",
                 ruleKey: nil,
                 type: "text",
                 title: ManifestLoader.uiText(ui, "ui.hosting.room_code"),
                 subtitle: "",
-                visible: true,
+                visible: session.getHostingVisibility() != "local",
                 enabled: true,
                 value: session.getHostingRoomCode(),
                 choices: [],
@@ -273,8 +294,10 @@ public enum UITreeBuilder {
                 maxValue: nil,
                 step: nil,
                 placeholder: ""
-            ),
-            SynthesizedControl(
+            ))
+        }
+        if sf.showPassword {
+            sessionControls.append(SynthesizedControl(
                 id: "hosting_password",
                 ruleKey: nil,
                 type: "secret",
@@ -291,8 +314,10 @@ public enum UITreeBuilder {
                 maxValue: nil,
                 step: nil,
                 placeholder: ""
-            ),
-            SynthesizedControl(
+            ))
+        }
+        if sf.showPort {
+            sessionControls.append(SynthesizedControl(
                 id: "hosting_port",
                 ruleKey: nil,
                 type: "number",
@@ -309,8 +334,10 @@ public enum UITreeBuilder {
                 maxValue: 65535,
                 step: 1,
                 placeholder: ""
-            ),
-            SynthesizedControl(
+            ))
+        }
+        if sf.showSaveSlot {
+            sessionControls.append(SynthesizedControl(
                 id: "hosting_save_slot",
                 ruleKey: nil,
                 type: "text",
@@ -327,8 +354,8 @@ public enum UITreeBuilder {
                 maxValue: nil,
                 step: nil,
                 placeholder: ""
-            ),
-        ]
+            ))
+        }
 
         var sections: [SynthesizedSection] = [
             SynthesizedSection(
@@ -359,8 +386,15 @@ public enum UITreeBuilder {
 
         for gk in groupOrder {
             guard let rules = groupedRules[gk], !rules.isEmpty else { continue }
-            let secId = groupsByKey[gk]?.id ?? "general"
-            let secTitle = groupsByKey[gk]?.title ?? (ManifestLoader.uiText(ui, "ui.hosting.section_session"))
+            let secId: String
+            let secTitle: String
+            if let grp = groupsByKey[gk] {
+                secId = grp.id
+                secTitle = (grp.useModeTitle && activeMode != nil) ? activeMode!.name : grp.title
+            } else {
+                secId = "general"
+                secTitle = ManifestLoader.uiText(ui, "ui.hosting.section_session")
+            }
             let ctrls = rules.map { rule -> SynthesizedControl in
                 let vis = rule.modes.isEmpty || rule.modes.contains(activeModeId)
                 return SynthesizedControl(

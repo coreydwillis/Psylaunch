@@ -7,10 +7,21 @@ private func sfSymbol(for key: String) -> String {
     switch key {
     case "home": return "house"
     case "display": return "display"
+    case "graphics": return "paintbrush"
+    case "audio": return "speaker.wave.2"
     case "controller": return "gamecontroller"
+    case "keyboard": return "keyboard"
+    case "accessibility": return "accessibility"
+    case "gameplay": return "dice"
+    case "fixes": return "wrench.and.screwdriver"
+    case "cheats": return "star"
+    case "mods": return "puzzlepiece.extension"
+    case "launch": return "play.circle"
     case "people": return "person.2"
-    case "settings": return "gearshape"
     case "globe": return "globe"
+    case "museum": return "photo.on.rectangle"
+    case "info": return "info.circle"
+    case "settings": return "gearshape"
     default: return "square.grid.2x2"
     }
 }
@@ -579,7 +590,9 @@ struct MainLauncherView: View {
                             setValue: { vm.setControlValue(ctrl.id, value: $0) },
                             actions: ctrl.actions,
                             presets: ctrl.presets,
-                            callouts: ctrl.callouts
+                            callouts: ctrl.callouts,
+                            linkKey: ctrl.linkKey,
+                            subtitlePreview: ctrl.subtitlePreview
                         )
                         GenericControlRow(desc: desc, vm: vm)
                     }
@@ -685,6 +698,19 @@ struct MainLauncherView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!vm.canJoinSelectedLobby || !vm.editionStatus.ready || vm.launchState != .idle)
+            }
+            HStack(spacing: 8) {
+                TextField(vm.ui("ui.browser.direct_placeholder"), text: $vm.directJoinText)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(vm.ui("ui.browser.direct_placeholder"))
+                    .onSubmit {
+                        vm.directJoinLobby()
+                    }
+                Button(vm.ui("ui.browser.direct_join")) {
+                    vm.directJoinLobby()
+                }
+                .buttonStyle(.bordered)
+                .disabled(vm.directJoinText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.editionStatus.ready || vm.launchState != .idle)
             }
             if !vm.browserStatus.isEmpty {
                 Text(vm.browserStatus)

@@ -1,0 +1,1013 @@
+{
+  "schemaVersion": 1,
+  "stringsFile": "strings.json",
+  "hostingOptionsFile": "hosting-options.json",
+  "product": {
+    "id": "mock_brain_tumbler",
+    "nameKey": "product.name",
+    "eyebrowKey": "product.eyebrow",
+    "subtitleKey": "product.subtitle",
+    "appId": "io.github.coreydwillis.MockBrainTumbler",
+    "version": "0.1.0",
+    "repository": "coreydwillis/Psylaunch",
+    "license": "MIT",
+    "icon": "assets/icon.svg",
+    "uriScheme": "mockbt",
+    "links": {
+      "guide": "https://github.com/coreydwillis/Psylaunch/blob/main/docs/architecture.md",
+      "issues": "https://github.com/coreydwillis/Psylaunch/issues",
+      "mods": "https://github.com/coreydwillis/Psylaunch"
+    }
+  },
+  "capabilities": {
+    "multiplayer": {
+      "enabled": true,
+      "uiMode": "in_game_lobby",
+      "psynetGameId": "mock_bt",
+      "defaultServer": "127.0.0.1:27779",
+      "serverEnvVar": "MOCK_BT_PSYNET_SERVER",
+      "protocolVersion": 1,
+      "localRoomsFromAdapter": true
+    },
+    "mods": {
+      "enabled": true,
+      "supportsLoadOrder": true
+    },
+    "updater": {
+      "enabled": true,
+      "assetPrefix": "mock_bt_",
+      "supportsPrerelease": true
+    },
+    "installer": {
+      "enabled": true,
+      "fileMarkers": [
+        "mock_bt.pak"
+      ],
+      "editions": [
+        {
+          "id": "mock_bt_std",
+          "labelKey": "edition.mock_bt_std",
+          "status": "supported"
+        }
+      ]
+    },
+    "recomp": {
+      "enabled": false
+    },
+    "problemReport": {
+      "enabled": true,
+      "redactPatterns": [
+        "MOCK_BT_TOKEN=[^\\s]+"
+      ]
+    }
+  },
+  "settingsSchema": {
+    "version": 2,
+    "storeFile": "settings.json",
+    "migrations": [
+      {
+        "fromVersion": 1,
+        "toVersion": 2,
+        "operations": [
+          {
+            "op": "setDefault",
+            "key": "fixes.alt_tab",
+            "value": true
+          }
+        ]
+      }
+    ]
+  },
+  "adapter": {
+    "command": [
+      "python3",
+      "adapter.py"
+    ],
+    "protocolVersion": 1,
+    "timeoutMs": 10000
+  },
+  "home": {
+    "launchButton": {
+      "titleKey": "home.launch.title",
+      "subtitleKey": "home.launch.subtitle"
+    },
+    "launchModes": [
+      "default",
+      "multiplayer_join",
+      "multiplayer_host"
+    ],
+    "rows": [
+      {
+        "id": "join_game",
+        "titleKey": "home.join.title",
+        "subtitleKey": "home.join.subtitle",
+        "badgeKey": "home.join.badge",
+        "icon": "globe",
+        "dynamicBadge": "psynet_online_players",
+        "action": {
+          "kind": "launch_mode",
+          "target": "multiplayer_join"
+        },
+        "visibleWhen": {
+          "capability": "multiplayer",
+          "equals": true
+        }
+      },
+      {
+        "id": "host_game",
+        "titleKey": "home.host.title",
+        "subtitleKey": "home.host.subtitle",
+        "icon": "people",
+        "action": {
+          "kind": "open_tab",
+          "target": "hosting"
+        },
+        "visibleWhen": {
+          "capability": "multiplayer",
+          "equals": true
+        }
+      },
+      {
+        "id": "open_settings",
+        "titleKey": "home.settings.title",
+        "subtitleKey": "home.settings.subtitle",
+        "icon": "settings",
+        "action": {
+          "kind": "open_tab",
+          "target": "display"
+        }
+      }
+    ]
+  },
+  "tabs": [
+    {
+      "id": "display",
+      "titleKey": "tab.display",
+      "icon": "display",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "screen",
+          "titleKey": "section.display.screen",
+          "controls": [
+            {
+              "id": "resolution",
+              "use": "std.display.resolution",
+              "choices": [
+                {
+                  "value": "auto",
+                  "labelKey": "opt.res.auto"
+                },
+                {
+                  "value": "custom",
+                  "labelKey": "opt.res.custom"
+                }
+              ],
+              "default": "auto",
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "Resolution",
+                "format": "string"
+              }
+            },
+            {
+              "id": "window_mode",
+              "use": "std.display.window_mode",
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "WindowMode",
+                "format": "string"
+              }
+            },
+            {
+              "id": "vsync",
+              "use": "std.display.vsync",
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "VSync",
+                "format": "bool_01"
+              }
+            },
+            {
+              "id": "frame_rate_cap",
+              "use": "std.display.frame_rate_cap",
+              "min": 30,
+              "max": 240,
+              "default": 60,
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "FrameCap",
+                "format": "int"
+              }
+            },
+            {
+              "id": "gamma",
+              "use": "std.display.gamma",
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "Gamma",
+                "format": "float"
+              }
+            },
+            {
+              "id": "show_fps",
+              "use": "std.display.show_fps",
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_SHOW_FPS"
+              }
+            }
+          ]
+        },
+        {
+          "id": "custom_res",
+          "titleKey": "section.display.custom",
+          "visibleWhen": {
+            "setting": "resolution",
+            "equals": "custom"
+          },
+          "controls": [
+            {
+              "id": "custom_width",
+              "type": "number",
+              "titleKey": "ctrl.custom_width.title",
+              "subtitleKey": "ctrl.custom_width.subtitle",
+              "min": 640,
+              "max": 7680,
+              "step": 1,
+              "default": 1920,
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "CustomWidth",
+                "format": "int"
+              }
+            },
+            {
+              "id": "custom_height",
+              "type": "number",
+              "titleKey": "ctrl.custom_height.title",
+              "subtitleKey": "ctrl.custom_height.subtitle",
+              "min": 480,
+              "max": 4320,
+              "step": 1,
+              "default": 1080,
+              "bind": {
+                "driver": "ini",
+                "file": "DisplaySettings.ini",
+                "section": "Display",
+                "key": "CustomHeight",
+                "format": "int"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "graphics",
+      "titleKey": "tab.graphics",
+      "icon": "graphics",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "rendering",
+          "titleKey": "section.graphics.quality",
+          "controls": [
+            {
+              "id": "anti_aliasing",
+              "use": "std.graphics.anti_aliasing",
+              "choices": [
+                {
+                  "value": 0,
+                  "labelKey": "opt.aa.off"
+                },
+                {
+                  "value": 1,
+                  "labelKey": "opt.aa.fxaa"
+                },
+                {
+                  "value": 4,
+                  "labelKey": "opt.aa.msaa4"
+                }
+              ],
+              "default": 0,
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_GFX_AA"
+              }
+            },
+            {
+              "id": "anisotropic_filtering",
+              "use": "std.graphics.anisotropic_filtering",
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_GFX_AF"
+              }
+            },
+            {
+              "id": "texture_quality",
+              "type": "segmented",
+              "titleKey": "ctrl.texture_quality.title",
+              "choices": [
+                {
+                  "value": "low",
+                  "labelKey": "opt.tex.low"
+                },
+                {
+                  "value": "medium",
+                  "labelKey": "opt.tex.medium"
+                },
+                {
+                  "value": "high",
+                  "labelKey": "opt.tex.high"
+                }
+              ],
+              "default": "high",
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_GFX_TEX"
+              }
+            },
+            {
+              "id": "shadows",
+              "type": "toggle",
+              "titleKey": "ctrl.shadows.title",
+              "default": true,
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_GFX_SHADOWS"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "controls",
+      "titleKey": "tab.controls",
+      "icon": "controller",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "bindings",
+          "titleKey": "section.controls.bindings",
+          "controls": [
+            {
+              "id": "rebind_table",
+              "use": "std.controls.rebind_table",
+              "actions": [
+                {
+                  "id": "move_forward",
+                  "labelKey": "rebind.bt.move_forward",
+                  "group": "Movement",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "W",
+                    "gamepad": "PadDPadUp"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "move_back",
+                  "labelKey": "rebind.bt.move_back",
+                  "group": "Movement",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "S",
+                    "gamepad": "PadDPadDown"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "move_left",
+                  "labelKey": "rebind.bt.move_left",
+                  "group": "Movement",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "A",
+                    "gamepad": "PadDPadLeft"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "move_right",
+                  "labelKey": "rebind.bt.move_right",
+                  "group": "Movement",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "D",
+                    "gamepad": "PadDPadRight"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "jump",
+                  "labelKey": "rebind.bt.jump",
+                  "group": "Movement",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Space",
+                    "gamepad": "PadA"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "crouch",
+                  "labelKey": "rebind.bt.crouch",
+                  "group": "Movement",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "LeftControl",
+                    "gamepad": "PadRStick"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "attack",
+                  "labelKey": "rebind.bt.attack",
+                  "group": "Combat",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "mouse": "MouseLeft",
+                    "gamepad": "PadX"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "psi_power",
+                  "labelKey": "rebind.bt.psi_power",
+                  "group": "Combat",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "mouse": "MouseRight",
+                    "gamepad": "PadY"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "lock_on",
+                  "labelKey": "rebind.bt.lock_on",
+                  "group": "Combat",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "LeftShift",
+                    "gamepad": "PadLT"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "levitate",
+                  "labelKey": "rebind.bt.levitate",
+                  "group": "Combat",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "E",
+                    "gamepad": "PadRT"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "power_prev",
+                  "labelKey": "rebind.bt.power_prev",
+                  "group": "Powers",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Q",
+                    "gamepad": "PadLB"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "power_next",
+                  "labelKey": "rebind.bt.power_next",
+                  "group": "Powers",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "R",
+                    "gamepad": "PadRB"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "power_slot_1",
+                  "labelKey": "rebind.bt.power_slot_1",
+                  "group": "Powers",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Digit1"
+                  },
+                  "allowEmpty": true
+                },
+                {
+                  "id": "power_slot_2",
+                  "labelKey": "rebind.bt.power_slot_2",
+                  "group": "Powers",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Digit2"
+                  },
+                  "allowEmpty": true
+                },
+                {
+                  "id": "power_slot_3",
+                  "labelKey": "rebind.bt.power_slot_3",
+                  "group": "Powers",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Digit3"
+                  },
+                  "allowEmpty": true
+                },
+                {
+                  "id": "open_map",
+                  "labelKey": "rebind.bt.open_map",
+                  "group": "Interface",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Tab",
+                    "gamepad": "PadBack"
+                  },
+                  "allowEmpty": false
+                },
+                {
+                  "id": "pause",
+                  "labelKey": "rebind.bt.pause",
+                  "group": "Interface",
+                  "allowedDevices": [
+                    "keyboard",
+                    "mouse",
+                    "wheel",
+                    "gamepad"
+                  ],
+                  "defaultBindings": {
+                    "keyboard": "Escape",
+                    "gamepad": "PadStart"
+                  },
+                  "allowEmpty": false
+                }
+              ],
+              "presets": [
+                {
+                  "id": "standard",
+                  "labelKey": "preset.default.label",
+                  "bindings": {
+                    "move_forward": {
+                      "keyboard": "W"
+                    },
+                    "move_back": {
+                      "keyboard": "S"
+                    }
+                  }
+                },
+                {
+                  "id": "lefty",
+                  "labelKey": "preset.lefty.label",
+                  "bindings": {
+                    "move_forward": {
+                      "keyboard": "I"
+                    },
+                    "move_back": {
+                      "keyboard": "K"
+                    }
+                  }
+                },
+                {
+                  "id": "compact",
+                  "labelKey": "preset.compact.label",
+                  "bindings": {
+                    "jump": {
+                      "keyboard": "Space"
+                    },
+                    "levitate": {
+                      "keyboard": "F"
+                    }
+                  }
+                }
+              ],
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controls.bindings"
+              }
+            },
+            {
+              "id": "invert_y",
+              "use": "std.controls.invert_y",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controls.invertY"
+              }
+            }
+          ]
+        },
+        {
+          "id": "controller_section",
+          "titleKey": "section.controls.controller",
+          "controls": [
+            {
+              "id": "prompt_icons",
+              "use": "std.controls.prompt_icons",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controls.prompts"
+              }
+            },
+            {
+              "id": "controller_diagram",
+              "type": "controller_diagram",
+              "titleKey": "ctrl.diagram.title",
+              "bindingControlId": "prompt_icons",
+              "callouts": {
+                "L2": "callout.l2",
+                "L1": "callout.l1",
+                "View": "callout.view",
+                "LeftStick": "callout.left_stick",
+                "Dpad": "callout.dpad",
+                "R2": "callout.r2",
+                "R1": "callout.r1",
+                "Menu": "callout.menu",
+                "Face": "callout.face",
+                "RightStick": "callout.right_stick"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "accessibility",
+      "titleKey": "tab.accessibility",
+      "icon": "accessibility",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "audio_levels",
+          "titleKey": "section.accessibility.audio",
+          "controls": [
+            {
+              "id": "master_volume",
+              "use": "std.audio.master_volume",
+              "bind": {
+                "driver": "ini",
+                "file": "AudioSettings.ini",
+                "section": "Audio",
+                "key": "MasterVolume",
+                "format": "scaled_float",
+                "scale": 0.01
+              }
+            },
+            {
+              "id": "music_volume",
+              "use": "std.audio.music_volume",
+              "bind": {
+                "driver": "ini",
+                "file": "AudioSettings.ini",
+                "section": "Audio",
+                "key": "MusicVolume",
+                "format": "scaled_float",
+                "scale": 0.01
+              }
+            },
+            {
+              "id": "sfx_volume",
+              "use": "std.audio.sfx_volume",
+              "bind": {
+                "driver": "ini",
+                "file": "AudioSettings.ini",
+                "section": "Audio",
+                "key": "SfxVolume",
+                "format": "scaled_float",
+                "scale": 0.01
+              }
+            }
+          ]
+        },
+        {
+          "id": "subtitles_sec",
+          "titleKey": "section.accessibility.subtitles",
+          "controls": [
+            {
+              "id": "subtitles",
+              "use": "std.accessibility.subtitles",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "accessibility.subtitles"
+              }
+            },
+            {
+              "id": "subtitle_size",
+              "use": "std.accessibility.subtitle_size",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "accessibility.subtitleSize"
+              }
+            },
+            {
+              "id": "subtitle_color",
+              "use": "std.accessibility.subtitle_color",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "accessibility.subtitleColor"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gameplay",
+      "titleKey": "tab.gameplay",
+      "icon": "gameplay",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "tweaks",
+          "titleKey": "section.gameplay.tweaks",
+          "controls": [
+            {
+              "id": "shared_brain",
+              "type": "toggle",
+              "titleKey": "ctrl.shared_brain.title",
+              "subtitleKey": "ctrl.shared_brain.subtitle",
+              "default": true,
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "BT_SHARED_BRAIN"
+              }
+            },
+            {
+              "id": "skip_movies",
+              "type": "toggle",
+              "titleKey": "ctrl.skip_movies.title",
+              "default": false,
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_TWEAKS_SKIP_MOVIES"
+              }
+            },
+            {
+              "id": "fast_travel",
+              "type": "toggle",
+              "titleKey": "ctrl.fast_travel.title",
+              "default": true,
+              "bind": {
+                "driver": "launch_plan",
+                "envVar": "PSY_TWEAKS_FAST_TRAVEL"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixes",
+      "titleKey": "tab.fixes",
+      "icon": "fixes",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "patches",
+          "titleKey": "section.fixes.patches",
+          "controls": [
+            {
+              "id": "fix_alt_tab",
+              "type": "toggle",
+              "titleKey": "ctrl.fix_alt_tab.title",
+              "default": true,
+              "bind": {
+                "driver": "launcher_json",
+                "key": "fixes.alt_tab"
+              }
+            },
+            {
+              "id": "fix_mouse_accel",
+              "type": "toggle",
+              "titleKey": "ctrl.fix_mouse_accel.title",
+              "default": true,
+              "bind": {
+                "driver": "launcher_json",
+                "key": "fixes.mouse_accel"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "launch",
+      "titleKey": "tab.launch",
+      "icon": "launch",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "launch_opts",
+          "titleKey": "section.launch.options",
+          "controls": [
+            {
+              "id": "extra_args",
+              "type": "text",
+              "titleKey": "ctrl.extra_args.title",
+              "placeholderKey": "ctrl.extra_args.placeholder",
+              "default": "",
+              "bind": {
+                "driver": "launch_plan",
+                "argTemplate": "{value}"
+              }
+            },
+            {
+              "id": "open_guide",
+              "type": "action_row",
+              "titleKey": "ctrl.open_guide.title",
+              "subtitleKey": "ctrl.open_guide.subtitle",
+              "buttonLabelKey": "ctrl.open_guide.button",
+              "builtinAction": "open_link",
+              "linkKey": "guide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hosting",
+      "titleKey": "tab.hosting",
+      "icon": "people",
+      "kind": "hosting",
+      "restoreDefaults": false
+    },
+    {
+      "id": "cut_content",
+      "titleKey": "tab.cut_content",
+      "icon": "museum",
+      "kind": "settings",
+      "restoreDefaults": false,
+      "sections": [
+        {
+          "id": "restored_list",
+          "titleKey": "section.cut_content.list",
+          "controls": [
+            {
+              "id": "cut_content_items",
+              "type": "ordered_list",
+              "titleKey": "ctrl.cut_content_items.title",
+              "subtitleKey": "ctrl.cut_content_items.subtitle",
+              "default": [],
+              "bind": {
+                "driver": "adapter",
+                "settingKey": "cut_content_items",
+                "storage": "adapter_managed"
+              }
+            },
+            {
+              "id": "refresh_cut_content",
+              "type": "action_row",
+              "titleKey": "ctrl.refresh_cut_content.title",
+              "buttonLabelKey": "ctrl.refresh_cut_content.button",
+              "actionId": "refresh_cut_content"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "launcher",
+      "titleKey": "tab.launcher",
+      "icon": "settings",
+      "kind": "settings",
+      "restoreDefaults": true,
+      "sections": [
+        {
+          "id": "prefs",
+          "titleKey": "section.launcher.prefs",
+          "controls": [
+            {
+              "id": "appearance",
+              "use": "std.launcher.appearance"
+            },
+            {
+              "id": "language",
+              "use": "std.launcher.language"
+            },
+            {
+              "id": "check_updates_on_start",
+              "use": "std.launcher.check_updates_on_start"
+            },
+            {
+              "id": "update_channel",
+              "use": "std.launcher.update_channel"
+            },
+            {
+              "id": "install_location",
+              "use": "std.game.install_location"
+            },
+            {
+              "id": "saves_folder",
+              "use": "std.game.saves_folder"
+            },
+            {
+              "id": "problem_report",
+              "use": "std.launcher.problem_report"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

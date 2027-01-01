@@ -117,6 +117,7 @@ namespace Psylaunch.Shell
                 else if (a == "--launch-plan-out" && i + 1 < args.Length) planOut = args[++i];
                 else if (a == "--dump-ui-tree" && i + 1 < args.Length) dumpPath = args[++i];
                 else if (a == "--snapshot" && i + 1 < args.Length) snapDir = args[++i];
+                else if (a == "--join" && i + 1 < args.Length) i++;
             }
 
             string root = FindRepoRoot();
@@ -256,32 +257,116 @@ namespace Psylaunch.Shell
                 if (!isDemo && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir))
                     session.EnableSystemDynamicChoices();
 
-                using (var form = new LauncherForm(session, runner, effectiveTheme))
+                bool useSingleInstance = !isDemo && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir);
+                string pipeName = "psylaunch-ipc-" + manifest.Id;
+                object uObj;
+                string scheme = (manifest.Product != null && manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
+                string[] allowedSchemes = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
+                PsyNetInvite cliInvite = JoinIpc.ExtractInviteArg(args, allowedSchemes);
+
+                System.Threading.Mutex instanceMutex = null;
+                bool createdNew = true;
+                if (useSingleInstance)
                 {
-                    if (!string.IsNullOrEmpty(dumpPath))
+                    instanceMutex = new System.Threading.Mutex(true, "Local\\Psylaunch-" + manifest.Id, out createdNew);
+                    if (!createdNew)
                     {
-                        form.CreateControl();
-                        var tree = form.BuildVerifiedUITree();
-                        AtomicFiles.WriteText(dumpPath, MiniJson.Write(tree, true));
+                        try
+                        {
+                            using (var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.Out))
+                            {
+                                client.Connect(1000);
+                                using (var writer = new StreamWriter(client, new UTF8Encoding(false)))
+                                {
+                                    writer.WriteLine(cliInvite != null ? (cliInvite.Code + "@" + cliInvite.Server) : string.Empty);
+                                    writer.Flush();
+                                }
+                            }
+                        }
+                        catch (Exception) { }
+                        instanceMutex.Dispose();
                         return 0;
                     }
-                    if (!string.IsNullOrEmpty(snapDir))
+                }
+
+                try
+                {
+                    using (var form = new LauncherForm(session, runner, effectiveTheme))
                     {
-                        form.Show();
-                        Application.DoEvents();
-                        return form.SaveSnapshots(snapDir);
-                    }
-                    if (!isDemo)
-                    {
-                        form.Shown += (s, e) =>
+                        if (!string.IsNullOrEmpty(dumpPath))
                         {
-                            txManager.MarkStartupHealthy();
-                            form.StartBackgroundDiscoveryIfNeeded();
-                            form.CheckUpdatesOnStartupIfNeeded();
-                        };
+                            form.CreateControl();
+                            var tree = form.BuildVerifiedUITree();
+                            AtomicFiles.WriteText(dumpPath, MiniJson.Write(tree, true));
+                            return 0;
+                        }
+                        if (!string.IsNullOrEmpty(snapDir))
+                        {
+                            form.Show();
+                            Application.DoEvents();
+                            return form.SaveSnapshots(snapDir);
+                        }
+                        var pipeCts = useSingleInstance ? new System.Threading.CancellationTokenSource() : null;
+                        if (useSingleInstance)
+                        {
+                            var pipeThread = new System.Threading.Thread(() =>
+                            {
+                                while (!pipeCts.IsCancellationRequested)
+                                {
+                                    try
+                                    {
+                                        using (var server = new System.IO.Pipes.NamedPipeServerStream(pipeName, System.IO.Pipes.PipeDirection.In))
+                                        {
+                                            server.WaitForConnection();
+                                            using (var reader = new StreamReader(server, Encoding.UTF8))
+                                            {
+                                                string line = (reader.ReadLine() ?? string.Empty).Trim();
+                                                if (!form.IsDisposed && form.IsHandleCreated)
+                                                {
+                                                    form.BeginInvoke((Action)(() =>
+                                                    {
+                                                        form.Activate();
+                                                        if (!string.IsNullOrEmpty(line))
+                                                            form.HandleIncomingInviteRaw(line);
+                                                    }));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    catch (Exception)
+                                    {
+                                        if (pipeCts.IsCancellationRequested) break;
+                                        System.Threading.Thread.Sleep(200);
+                                    }
+                                }
+                            });
+                            pipeThread.IsBackground = true;
+                            pipeThread.Start();
+                        }
+                        if (!isDemo)
+                        {
+                            form.Shown += (s, e) =>
+                            {
+                                txManager.MarkStartupHealthy();
+                                form.StartBackgroundDiscoveryIfNeeded();
+                                form.CheckUpdatesOnStartupIfNeeded();
+                                form.StartDiscordListenerIfNeeded();
+                                if (cliInvite != null)
+                                    form.HandleIncomingInvite(cliInvite);
+                            };
+                        }
+                        Application.Run(form);
+                        if (pipeCts != null) pipeCts.Cancel();
+                        return 0;
                     }
-                    Application.Run(form);
-                    return 0;
+                }
+                finally
+                {
+                    if (instanceMutex != null)
+                    {
+                        try { instanceMutex.ReleaseMutex(); } catch { }
+                        instanceMutex.Dispose();
+                    }
                 }
             }
             catch (Exception ex)

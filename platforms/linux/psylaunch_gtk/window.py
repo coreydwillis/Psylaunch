@@ -21,18 +21,26 @@ from psylaunch_core import (  # noqa: E402
     STEAM_KEYBOARD_URI,
     ControllerNavProcessor,
     ControllerState,
+    DiscordJoinListener,
     GameAdapterRunner,
     PreparationCoordinator,
+    PsyNetFiles,
+    PsyNetInvite,
     ReleaseUpdate,
     RuntimeSession,
     UpdateTransactionManager,
+    build_join_launch_invite,
+    build_join_session_payload,
     build_ui_tree,
     check_for_updates,
     detect_game_edition_status,
     detect_install_mode,
+    discover_psynet_server,
     extract_gog_installer,
+    extract_invite_arg,
     generate_problem_report,
     inspect_gog_installer,
+    invite_uses_custom_server,
     is_steam_gamepad_ui,
     resolve_chosen_game_dir,
     resolve_launch_executable,
@@ -683,6 +691,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             GLib.source_remove(self._pad_source)
             self._pad_source = None
         self._pad_poller.close()
+        listener = getattr(self, "_discord_listener", None)
+        if listener is not None:
+            listener.stop()
+            self._discord_listener = None
         return False
 
     def _poll_controller(self) -> bool:
@@ -1388,6 +1400,66 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._refresh_all()
         return False
 
+    def start_discord_listener_if_needed(self) -> None:
+        mp = self.session.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True or self.is_demo:
+            return
+        discord_id = str(self.session.manifest.product.get("discordAppId") or "").strip()
+        if not discord_id or getattr(self, "_discord_listener", None) is not None:
+            return
+        scheme = str(self.session.manifest.product.get("uriScheme") or "").strip()
+        allowed = [scheme] if scheme else None
+        listener = DiscordJoinListener(
+            discord_id,
+            lambda inv: GLib.idle_add(self.handle_incoming_invite, inv),
+            allowed_schemes=allowed,
+        )
+        self._discord_listener = listener
+        listener.start()
+
+    def handle_incoming_invite(self, invite: PsyNetInvite) -> bool:
+        mp = self.session.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True:
+            return False
+
+        def _proceed() -> None:
+            if self._game_proc is not None and self._game_proc.poll() is None:
+                pv = int(mp.get("protocolVersion") or 1)
+                gid = str(mp.get("psynetGameId") or "demo")
+                PsyNetFiles.write_session(
+                    self.session.data_dir,
+                    build_join_session_payload(invite, game_id=gid, protocol_version=pv),
+                )
+            else:
+                self._start_game(launch_mode="multiplayer_join", invite=build_join_launch_invite(invite))
+
+        configured = discover_psynet_server(self.session.manifest.capabilities, data_dir=self.session.data_dir)
+        if invite_uses_custom_server(invite, configured):
+            dlg = Gtk.Window(
+                title=self.session.manifest.product_name,
+                transient_for=self,
+                modal=True,
+                default_width=420,
+            )
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            msg = self.ui["ui.psynet.server_changed"].format(server=invite.server)
+            lbl = Gtk.Label(label=msg, wrap=True, xalign=0)
+            box.append(lbl)
+            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+            cancel_btn = Gtk.Button(label=self.ui["ui.launch.warnings.cancel"])
+            cancel_btn.connect("clicked", lambda _b: dlg.close())
+            cont_btn = Gtk.Button(label=self.ui["ui.launch.warnings.continue"])
+            cont_btn.add_css_class("suggested-action")
+            cont_btn.connect("clicked", lambda _b: (dlg.close(), _proceed()))
+            btns.append(cancel_btn)
+            btns.append(cont_btn)
+            box.append(btns)
+            dlg.set_child(box)
+            dlg.present()
+        else:
+            _proceed()
+        return False
+
     @staticmethod
     def _has_focusable_descendant(widget: Gtk.Widget) -> bool:
         stack = [widget]
@@ -1714,7 +1786,9 @@ class PsylaunchApp(Adw.Application):
         install_path: Path | None = None,
     ) -> None:
         app_id = str(session.manifest.product.get("appId") or "io.github.coreydwillis.Psylaunch")
-        super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        isolated = bool(is_demo or dump_ui_tree or snapshot_dir)
+        flags = Gio.ApplicationFlags.NON_UNIQUE if isolated else Gio.ApplicationFlags.HANDLES_COMMAND_LINE
+        super().__init__(application_id=app_id, flags=flags)
         self.session = session
         self.runner = runner
         self.theme = theme
@@ -1723,8 +1797,30 @@ class PsylaunchApp(Adw.Application):
         self.is_demo = is_demo
         self.install_path = install_path
         self.exit_code = 0
+        self._main_window: PsylaunchWindow | None = None
+        self._pending_invite: PsyNetInvite | None = None
+
+    def _allowed_schemes(self) -> list[str] | None:
+        scheme = str(self.session.manifest.product.get("uriScheme") or "").strip()
+        return [scheme] if scheme else None
+
+    def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
+        args = [str(a) for a in command_line.get_arguments()]
+        invite = extract_invite_arg(args[1:] if len(args) > 1 else [], allowed_schemes=self._allowed_schemes())
+        if self._main_window is not None:
+            self._main_window.present()
+            if invite is not None:
+                self._main_window.handle_incoming_invite(invite)
+            return 0
+        if invite is not None:
+            self._pending_invite = invite
+        self.activate()
+        return 0
 
     def do_activate(self) -> None:
+        if self._main_window is not None:
+            self._main_window.present()
+            return
         _load_css(self.session.manifest.product_theme)
         sm = Adw.StyleManager.get_default()
         if self.theme == "dark":
@@ -1745,6 +1841,7 @@ class PsylaunchApp(Adw.Application):
             is_demo=self.is_demo,
             install_path=self.install_path,
         )
+        self._main_window = win
         win.present()
 
         if self.dump_ui_tree:
@@ -1771,7 +1868,12 @@ class PsylaunchApp(Adw.Application):
                 return False
 
             GLib.timeout_add(1000, _mark_healthy)
-            up_cap = self.manifest.capabilities.get("updater") or {}
+            win.start_discord_listener_if_needed()
+            if self._pending_invite is not None:
+                inv = self._pending_invite
+                self._pending_invite = None
+                GLib.idle_add(win.handle_incoming_invite, inv)
+            up_cap = self.session.manifest.capabilities.get("updater") or {}
             if up_cap.get("enabled") and self.session.launcher_state.should_auto_check_updates():
                 win._on_check_for_updates(quiet=True)
             if not self.session.launcher_state.game_dir and not self.session.game_dir.is_dir():
@@ -1814,6 +1916,7 @@ def run_gtk_app(
     snapshot_dir: str | None,
     is_demo: bool = False,
     install_path: Path | None = None,
+    raw_argv: list[str] | None = None,
 ) -> int:
     app = PsylaunchApp(
         session,
@@ -1824,5 +1927,7 @@ def run_gtk_app(
         is_demo=is_demo,
         install_path=install_path,
     )
-    rc = app.run([])
+    isolated = bool(is_demo or dump_ui_tree or snapshot_dir)
+    run_args = [] if isolated else ["psylaunch", *(raw_argv or [])]
+    rc = app.run(run_args)
     return app.exit_code if app.exit_code != 0 else int(rc)

@@ -887,4 +887,28 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(listRes.lobbies.map { $0.isCompatible }, [true, false])
         XCTAssertEqual(listRes.expectedCount, 2)
     }
+
+    func testJoinIpcAndDiscordFraming() throws {
+        let inv = try XCTUnwrap(JoinIpc.extractInviteArg(["--foo", "braintumbler://198.51.100.9:27779/JOIN99#FP123"], allowedSchemes: ["braintumbler"]))
+        XCTAssertEqual(inv.code, "JOIN99")
+        XCTAssertEqual(inv.fingerprint, "FP123")
+        XCTAssertTrue(JoinIpc.inviteUsesCustomServer(inv, configured: PsyNetEndpoint(host: "127.0.0.1", port: 27779, source: "default", isCustom: false)))
+        XCTAssertFalse(JoinIpc.inviteUsesCustomServer(inv, configured: PsyNetEndpoint(host: "198.51.100.9", port: 27779, source: "default", isCustom: false)))
+
+        let payload = JoinIpc.buildJoinSessionPayload(invite: inv, protocolVersion: 2)
+        XCTAssertNotNil(PsyNetFiles.validateSession(payload))
+        XCTAssertEqual(payload["role"] as? String, "join")
+        let launchInv = JoinIpc.buildJoinLaunchInvite(inv)
+        XCTAssertEqual(launchInv["code"] as? String, "JOIN99")
+
+        let frame = try JoinIpc.encodeDiscordFrame(
+            opcode: JoinIpc.discordOpFrame,
+            payload: ["cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": ["secret": "ABCD@127.0.0.1:27779"]]
+        )
+        let decoded = try XCTUnwrap(JoinIpc.decodeDiscordFrame(frame))
+        XCTAssertEqual(decoded.opcode, JoinIpc.discordOpFrame)
+        XCTAssertEqual(decoded.consumed, frame.count)
+        let parsed = try XCTUnwrap(JoinIpc.parseDiscordActivityJoin(decoded.payload))
+        XCTAssertEqual(parsed.code, "ABCD")
+    }
 }

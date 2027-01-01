@@ -46,6 +46,7 @@ func parseArgs(_ argv: [String]) -> CliOptions {
         case "--launch-plan-out": opts.launchPlanOut = nextValue()
         case "--dump-ui-tree": opts.dumpUITree = nextValue()
         case "--snapshot": opts.snapshotDir = nextValue()
+        case "--join": _ = nextValue()
         default: break
         }
         i += 1
@@ -145,6 +146,16 @@ if let sc = opts.stdCatalog {
     stdURL = URL(fileURLWithPath: sc)
 } else {
     stdURL = repoRoot.appendingPathComponent("core/std_controls.json")
+}
+
+final class AppleUrlHandler: NSObject {
+    private let handler: (String) -> Void
+    init(handler: @escaping (String) -> Void) { self.handler = handler }
+    @objc func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        if let urlStr = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue {
+            handler(urlStr)
+        }
+    }
 }
 
 func runCLI() -> Int32 {
@@ -288,14 +299,35 @@ func runCLI() -> Int32 {
             let window = SnapshotRenderer.makeWindow(vm: vm)
             window.makeKeyAndOrderFront(nil)
             app.activate(ignoringOtherApps: true)
+            let urlHandler = AppleUrlHandler { raw in
+                DispatchQueue.main.async {
+                    vm.handleIncomingInviteRaw(raw)
+                }
+            }
+            NSAppleEventManager.shared().setEventHandler(
+                urlHandler,
+                andSelector: #selector(AppleUrlHandler.handleGetURL(_:withReplyEvent:)),
+                forEventClass: AEEventClass(kInternetEventClass),
+                andEventID: AEEventID(kAEGetURL)
+            )
             if !opts.isDemo {
                 DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
                     txManager.markStartupHealthy()
                 }
                 vm.startBackgroundDiscoveryIfNeeded()
                 vm.checkUpdatesOnStartupIfNeeded()
+                vm.startDiscordListenerIfNeeded()
+                let scheme = (manifest.product["uriScheme"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let allowed = scheme.isEmpty ? nil : [scheme]
+                if let inv = JoinIpc.extractInviteArg(Array(CommandLine.arguments.dropFirst()), allowedSchemes: allowed) {
+                    DispatchQueue.main.async {
+                        vm.handleIncomingInvite(inv)
+                    }
+                }
             }
-            app.run()
+            withExtendedLifetime(urlHandler) {
+                app.run()
+            }
             return 0
         }
     } catch {

@@ -114,6 +114,23 @@ from .psynet_client import (
     parse_server_packet,
     sanitize_psynet_text,
 )
+from .join_ipc import (
+    DISCORD_MAX_FRAME_BYTES,
+    DISCORD_OP_CLOSE,
+    DISCORD_OP_FRAME,
+    DISCORD_OP_HANDSHAKE,
+    DISCORD_OP_PING,
+    DISCORD_OP_PONG,
+    DiscordJoinListener,
+    build_join_launch_invite,
+    build_join_session_payload,
+    candidate_discord_ipc_paths,
+    decode_discord_frame,
+    encode_discord_frame,
+    extract_invite_arg,
+    invite_uses_custom_server,
+    parse_discord_activity_join,
+)
 
 __all__ = [
     "ALLOWED_UPDATE_HOSTS",
@@ -209,4 +226,19 @@ __all__ = [
     "parse_psynet_invite",
     "parse_server_packet",
     "sanitize_psynet_text",
+    "DISCORD_MAX_FRAME_BYTES",
+    "DISCORD_OP_CLOSE",
+    "DISCORD_OP_FRAME",
+    "DISCORD_OP_HANDSHAKE",
+    "DISCORD_OP_PING",
+    "DISCORD_OP_PONG",
+    "DiscordJoinListener",
+    "build_join_launch_invite",
+    "build_join_session_payload",
+    "candidate_discord_ipc_paths",
+    "decode_discord_frame",
+    "encode_discord_frame",
+    "extract_invite_arg",
+    "invite_uses_custom_server",
+    "parse_discord_activity_join",
 ]

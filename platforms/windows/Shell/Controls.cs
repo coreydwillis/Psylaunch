@@ -274,8 +274,8 @@ namespace Psylaunch.Shell
             {
                 var sw = new ToggleSwitch
                 {
-                    OnText = Ui(ui, "ui.value.on", "On"),
-                    OffText = Ui(ui, "ui.value.off", "Off"),
+                    OnText = Ui(ui, "ui.value.on"),
+                    OffText = Ui(ui, "ui.value.off"),
                     Size = new Size(Theme.S(92), Theme.S(28)),
                 };
                 sw.CheckedChanged += (s, e) => apply(sw.Checked);
@@ -449,9 +449,9 @@ namespace Psylaunch.Shell
 
             if (type == "path_picker")
             {
-                var btnBrowse = new FluentButton { Text = Ui(ui, "ui.path.browse", "Browse") };
+                var btnBrowse = new FluentButton { Text = Ui(ui, "ui.path.browse") };
                 btnBrowse.Width = btnBrowse.IdealWidth(76);
-                var btnOpen = new FluentButton { Text = Ui(ui, "ui.path.open_folder", "Open Folder") };
+                var btnOpen = new FluentButton { Text = Ui(ui, "ui.path.open_folder") };
                 btnOpen.Width = btnOpen.IdealWidth(96);
                 btnBrowse.Click += (s, e) =>
                 {
@@ -488,7 +488,7 @@ namespace Psylaunch.Shell
 
             if (type == "rebind_table")
             {
-                var btn = new FluentButton { Text = Ui(ui, "ui.rebind.configure", "Configure Bindings") };
+                var btn = new FluentButton { Text = Ui(ui, "ui.rebind.configure") };
                 btn.Width = btn.IdealWidth(136);
                 btn.Click += (s, e) => ShowRebindDialog(owner, binding, ui, onChanged);
                 RowCard cardRef = null;
@@ -499,7 +499,7 @@ namespace Psylaunch.Shell
                     var l = v as IList<object>;
                     if (d != null && d.Count > 0) cardRef.SubtitleLabel.Text = d.Count + " bindings";
                     else if (l != null && l.Count > 0) cardRef.SubtitleLabel.Text = l.Count + " bindings";
-                    else cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(binding.Subtitle) ? binding.Subtitle : Ui(ui, "ui.rebind.default_summary", "Default bindings");
+                    else cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(binding.Subtitle) ? binding.Subtitle : Ui(ui, "ui.rebind.default_summary");
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
                 return cardRef;
             }
@@ -522,7 +522,7 @@ namespace Psylaunch.Shell
             subPanel.Controls.Clear();
             if (rawItems == null || rawItems.Count == 0)
             {
-                var empty = new InkLabel { Text = Ui(ui, "ui.list.empty", "No items configured"), Font = Theme.Caption, Ink = Ink.Tertiary, AutoSize = false };
+                var empty = new InkLabel { Text = Ui(ui, "ui.list.empty"), Font = Theme.Caption, Ink = Ink.Tertiary, AutoSize = false };
                 subPanel.Controls.Add(empty);
                 subPanel.ResumeLayout();
                 return;
@@ -550,9 +550,9 @@ namespace Psylaunch.Shell
 
                 var row = new Panel { BackColor = Theme.CardLit };
                 var lbl = new InkLabel { Text = label, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false };
-                var btnUp = new FluentButton { Text = Ui(ui, "ui.list.move_up", "Move Up"), Enabled = idx > 0 };
+                var btnUp = new FluentButton { Text = Ui(ui, "ui.list.move_up"), Enabled = idx > 0 };
                 btnUp.Width = btnUp.IdealWidth(76);
-                var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down", "Move Down"), Enabled = idx + 1 < rawItems.Count };
+                var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down"), Enabled = idx + 1 < rawItems.Count };
                 btnDown.Width = btnDown.IdealWidth(88);
 
                 btnUp.Click += (s, e) =>
@@ -573,7 +573,7 @@ namespace Psylaunch.Shell
                 row.Controls.Add(lbl);
                 if (hasToggle)
                 {
-                    var sw = new ToggleSwitch { Checked = enabled, OnText = Ui(ui, "ui.value.on", "On"), OffText = Ui(ui, "ui.value.off", "Off"), Size = new Size(Theme.S(76), Theme.S(26)) };
+                    var sw = new ToggleSwitch { Checked = enabled, OnText = Ui(ui, "ui.value.on"), OffText = Ui(ui, "ui.value.off"), Size = new Size(Theme.S(76), Theme.S(26)) };
                     sw.CheckedChanged += (s, e) =>
                     {
                         var copy = (List<object>)MiniJson.DeepClone(rawItems);
@@ -802,11 +802,12 @@ namespace Psylaunch.Shell
                     Font = Theme.Body,
                     Location = new Point(Theme.S(14), Theme.S(10)),
                     Size = new Size(Theme.S(330), Theme.S(28)),
-                    AccessibleName = "Action name",
+                    PlaceholderText = Ui(ui, "ui.rebind.action_placeholder"),
+                    AccessibleName = Ui(ui, "ui.rebind.action_placeholder"),
                 };
                 var btnAdd = new FluentButton
                 {
-                    Text = "Add",
+                    Text = Ui(ui, "ui.rebind.add"),
                     Location = new Point(Theme.S(354), Theme.S(8)),
                     Width = Theme.S(96),
                 };
@@ -827,7 +828,7 @@ namespace Psylaunch.Shell
                         {
                             object val;
                             string text = working.TryGetValue(capturingAct, out val) && val != null ? val.ToString() : "";
-                            prevBtn.Text = string.IsNullOrEmpty(text) ? "Unbound" : text;
+                            prevBtn.Text = string.IsNullOrEmpty(text) ? Ui(ui, "ui.rebind.unbound") : text;
                         }
                         capturingAct = null;
                     }
@@ -849,7 +850,7 @@ namespace Psylaunch.Shell
                     {
                         object v;
                         string t = working.TryGetValue(kv.Key, out v) && v != null ? v.ToString() : "";
-                        kv.Value.Text = string.IsNullOrEmpty(t) ? "Unbound" : t;
+                        kv.Value.Text = string.IsNullOrEmpty(t) ? Ui(ui, "ui.rebind.unbound") : t;
                     }
                     onChanged();
                     stopCapture();
@@ -863,7 +864,7 @@ namespace Psylaunch.Shell
                     rowButtons.Clear();
                     if (working.Count == 0)
                     {
-                        panel.Controls.Add(new InkLabel { Text = Ui(ui, "ui.rebind.default_summary", "Default bindings"), Font = Theme.Body, Ink = Ink.Secondary, AutoSize = true });
+                        panel.Controls.Add(new InkLabel { Text = Ui(ui, "ui.rebind.default_summary"), Font = Theme.Body, Ink = Ink.Secondary, AutoSize = true });
                     }
                     else
                     {
@@ -875,7 +876,7 @@ namespace Psylaunch.Shell
                             string curKey = working[act] == null ? "" : working[act].ToString();
                             var row = new Panel { Width = Theme.S(426), Height = Theme.S(38), BackColor = Theme.Card, Margin = new Padding(0, 0, 0, Theme.S(6)) };
                             var lbl = new InkLabel { Text = act, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(9)), Size = new Size(Theme.S(230), Theme.S(22)) };
-                            var btn = new FluentButton { Text = string.IsNullOrEmpty(curKey) ? "Unbound" : curKey, Location = new Point(Theme.S(256), Theme.S(3)), Width = Theme.S(156) };
+                            var btn = new FluentButton { Text = string.IsNullOrEmpty(curKey) ? Ui(ui, "ui.rebind.unbound") : curKey, Location = new Point(Theme.S(256), Theme.S(3)), Width = Theme.S(156) };
                             rowButtons[act] = btn;
                             btn.Click += (s, e) =>
                             {

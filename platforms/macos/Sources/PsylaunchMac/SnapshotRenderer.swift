@@ -223,12 +223,68 @@ enum SnapshotRenderer {
         }
         window.close()
 
+        let dialogs = ["rebind", "choose-game", "prep", "whats-new"]
+        vm.prepStep = "check"
+        vm.prepMessage = vm.ui("ui.prep.starting")
+        vm.prepProgress = 0.45
+        vm.availableUpdate = ReleaseUpdate(
+            tag: "v0.1.0",
+            title: "v0.1.0",
+            notes: "\(vm.manifest.productName) v0.1.0",
+            htmlURL: "https://example.com",
+            prerelease: false,
+            assets: []
+        )
+        let rootView = MainLauncherView(vm: vm)
+        for dname in dialogs {
+            let dlgSize = dname == "whats-new" ? NSSize(width: 480, height: 340) : NSSize(width: 440, height: 260)
+            let hosting = NSHostingView(rootView: rootView.snapshotDialogView(kind: dname))
+            hosting.frame = NSRect(origin: .zero, size: dlgSize)
+            let dlgWin = NSWindow(
+                contentRect: NSRect(origin: .zero, size: dlgSize),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            dlgWin.isReleasedWhenClosed = false
+            dlgWin.contentView = hosting
+            dlgWin.setContentSize(dlgSize)
+            dlgWin.center()
+            dlgWin.makeKeyAndOrderFront(nil)
+            pumpRunLoop(seconds: 0.3)
+            if let content = dlgWin.contentView {
+                content.layoutSubtreeIfNeeded()
+                content.displayIfNeeded()
+                problems.append(contentsOf: walkLayoutProblems(view: content, pageId: "dialog-\(dname)"))
+                var captureView = content.superview ?? content
+                captureView.layoutSubtreeIfNeeded()
+                var rep = captureView.bitmapImageRepForCachingDisplay(in: captureView.bounds)
+                if rep == nil && captureView !== content {
+                    captureView = content
+                    captureView.layoutSubtreeIfNeeded()
+                    rep = captureView.bitmapImageRepForCachingDisplay(in: captureView.bounds)
+                }
+                if let validRep = rep {
+                    captureView.cacheDisplay(in: captureView.bounds, to: validRep)
+                    if let png = validRep.representation(using: .png, properties: [:]) {
+                        try png.write(to: outDir.appendingPathComponent("macos-dialog-\(dname)-\(resolvedTheme).png"))
+                    } else {
+                        problems.append("dialog-\(dname): PNG encoding failed")
+                    }
+                } else {
+                    problems.append("dialog-\(dname): bitmapImageRepForCachingDisplay returned nil")
+                }
+            }
+            dlgWin.close()
+        }
+
         let report: [String: Any] = [
             "ok": problems.isEmpty,
             "platform": "macos",
             "theme": resolvedTheme,
             "scale": 1.0,
             "pages": pages,
+            "dialogs": dialogs,
             "problems": problems,
         ]
         let reportData = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])

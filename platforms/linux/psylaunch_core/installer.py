@@ -456,7 +456,7 @@ def verify_game_edition(
 ) -> EditionVerification:
     """Verify file markers and SHA-256 edition fingerprints for a game directory."""
     ui = manifest.ui_strings
-    missing_title = ui.get("ui.home.status.missing_game", "No game folder selected")
+    missing_title = ui["ui.home.status.missing_game"]
     if game_dir is None:
         return EditionVerification(False, "missing", None, missing_title, "")
 
@@ -479,12 +479,12 @@ def verify_game_edition(
                 summary = str(res.result.get("summary") or "")
                 ed_label = manifest.editions.get(str(ed_id), summary) if ed_id else summary
                 if st == "supported":
-                    return EditionVerification(True, "supported", str(ed_id) if ed_id else None, ui.get("ui.home.status.ready", "Ready to launch"), ed_label or "<GAME_DIR>")
+                    return EditionVerification(True, "supported", str(ed_id) if ed_id else None, ui["ui.home.status.ready"], ed_label or "<GAME_DIR>")
                 if st == "compatible":
-                    return EditionVerification(True, "compatible", str(ed_id) if ed_id else None, ui.get("ui.home.status.compatible", "Compatible game copy"), ed_label or "<GAME_DIR>")
+                    return EditionVerification(True, "compatible", str(ed_id) if ed_id else None, ui["ui.home.status.compatible"], ed_label or "<GAME_DIR>")
                 if st == "unsupported":
-                    return EditionVerification(False, "unsupported", str(ed_id) if ed_id else None, ui.get("ui.home.status.unsupported", "Unsupported or encrypted game copy"), ed_label or summary)
-                return EditionVerification(True, "unknown", None, ui.get("ui.home.status.unknown_edition", "Unverified game copy"), ed_label or "<GAME_DIR>")
+                    return EditionVerification(False, "unsupported", str(ed_id) if ed_id else None, ui["ui.home.status.unsupported"], ed_label or summary)
+                return EditionVerification(True, "unknown", None, ui["ui.home.status.unknown_edition"], ed_label or "<GAME_DIR>")
         except Exception:
             pass
 
@@ -517,10 +517,10 @@ def verify_game_edition(
             label = manifest.editions.get(ed_id, ed_id)
             st = str(ed.get("status") or "supported")
             if st == "supported":
-                return EditionVerification(True, "supported", ed_id, ui.get("ui.home.status.ready", "Ready to launch"), label or "<GAME_DIR>")
+                return EditionVerification(True, "supported", ed_id, ui["ui.home.status.ready"], label or "<GAME_DIR>")
             if st == "compatible":
-                return EditionVerification(True, "compatible", ed_id, ui.get("ui.home.status.compatible", "Compatible game copy"), label or "<GAME_DIR>")
-            return EditionVerification(False, "unsupported", ed_id, ui.get("ui.home.status.unsupported", "Unsupported or encrypted game copy"), label or ed_id)
+                return EditionVerification(True, "compatible", ed_id, ui["ui.home.status.compatible"], label or "<GAME_DIR>")
+            return EditionVerification(False, "unsupported", ed_id, ui["ui.home.status.unsupported"], label or ed_id)
 
     if not hashed_editions:
         for ed in fallback_editions:
@@ -528,14 +528,14 @@ def verify_game_edition(
             label = manifest.editions.get(ed_id, ed_id)
             st = str(ed.get("status") or "supported")
             if st == "supported":
-                return EditionVerification(True, "supported", ed_id, ui.get("ui.home.status.ready", "Ready to launch"), label or "<GAME_DIR>")
+                return EditionVerification(True, "supported", ed_id, ui["ui.home.status.ready"], label or "<GAME_DIR>")
             if st == "compatible":
-                return EditionVerification(True, "compatible", ed_id, ui.get("ui.home.status.compatible", "Compatible game copy"), label or "<GAME_DIR>")
-            return EditionVerification(False, "unsupported", ed_id, ui.get("ui.home.status.unsupported", "Unsupported or encrypted game copy"), label or ed_id)
+                return EditionVerification(True, "compatible", ed_id, ui["ui.home.status.compatible"], label or "<GAME_DIR>")
+            return EditionVerification(False, "unsupported", ed_id, ui["ui.home.status.unsupported"], label or ed_id)
 
     if hashed_editions:
-        return EditionVerification(True, "unknown", None, ui.get("ui.home.status.unknown_edition", "Unverified game copy"), "<GAME_DIR>")
-    return EditionVerification(True, "supported", None, ui.get("ui.home.status.ready", "Ready to launch"), "<GAME_DIR>")
+        return EditionVerification(True, "unknown", None, ui["ui.home.status.unknown_edition"], "<GAME_DIR>")
+    return EditionVerification(True, "supported", None, ui["ui.home.status.ready"], "<GAME_DIR>")
 
 
 MAX_GOG_BIN_PARTS = 128
@@ -680,7 +680,7 @@ def extract_gog_installer(
                 unar = which_fn("unar")
                 if not unar:
                     ui = manifest.ui_strings
-                    raise RuntimeError(ui.get("ui.installer.missing_extractor", "Install innoextract and unar to unpack GOG offline installers"))
+                    raise RuntimeError(ui["ui.installer.missing_extractor"])
                 lsar = which_fn("lsar")
                 if not lsar:
                     raise RuntimeError("lsar is required to validate archive entries before running unar")

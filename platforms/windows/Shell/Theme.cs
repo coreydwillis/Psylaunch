@@ -743,8 +743,8 @@ namespace Psylaunch.Shell
             DoubleBuffered = true;
             Height = Theme.S(48);
             BackColor = Theme.InfoBack;
-            BtnNotes = new FluentButton { Text = "What's New", Visible = false };
-            BtnAction = new FluentButton { Text = "Open Release Page", Visible = false, Accent = true };
+            BtnNotes = new FluentButton { Text = "", Visible = false };
+            BtnAction = new FluentButton { Text = "", Visible = false, Accent = true };
             BtnNotes.Click += (s, e) => { if (NotesClicked != null) NotesClicked(); };
             BtnAction.Click += (s, e) => { if (ActionClicked != null) ActionClicked(); };
             Controls.Add(BtnNotes);

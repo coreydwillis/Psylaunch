@@ -135,8 +135,8 @@ namespace Psylaunch
         {
             if (type == "toggle")
             {
-                string onStr = uiStrings != null && uiStrings.ContainsKey("ui.value.on") ? uiStrings["ui.value.on"] : "On";
-                string offStr = uiStrings != null && uiStrings.ContainsKey("ui.value.off") ? uiStrings["ui.value.off"] : "Off";
+                string onStr = ManifestLoader.UiText(uiStrings, "ui.value.on");
+                string offStr = ManifestLoader.UiText(uiStrings, "ui.value.off");
                 return (value is bool && (bool)value) ? onStr : offStr;
             }
             if (type == "choice" || type == "segmented")
@@ -168,18 +168,29 @@ namespace Psylaunch
             if (type == "action_row") return buttonLabel ?? "";
             if (type == "rebind_table")
             {
-                string fallback = uiStrings != null && uiStrings.ContainsKey("ui.rebind.default_summary")
-                    ? uiStrings["ui.rebind.default_summary"] : "Default bindings";
+                string fallback = ManifestLoader.UiText(uiStrings, "ui.rebind.default_summary");
                 var d = value as IDictionary<string, object>;
-                if (d != null) return d.Count == 0 ? fallback : d.Count + " bindings";
+                if (d != null)
+                {
+                    if (d.Count == 0) return fallback;
+                    string key = d.Count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other";
+                    return ManifestLoader.UiText(uiStrings, key, new KeyValuePair<string, string>("count", d.Count.ToString(CultureInfo.InvariantCulture)));
+                }
                 var l = value as IList<object>;
-                if (l != null) return l.Count == 0 ? fallback : l.Count + " bindings";
+                if (l != null)
+                {
+                    if (l.Count == 0) return fallback;
+                    string key = l.Count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other";
+                    return ManifestLoader.UiText(uiStrings, key, new KeyValuePair<string, string>("count", l.Count.ToString(CultureInfo.InvariantCulture)));
+                }
                 return fallback;
             }
             if (type == "ordered_list")
             {
                 var l = value as IList<object>;
-                return (l == null ? 0 : l.Count) + " items";
+                int count = l == null ? 0 : l.Count;
+                string key = count == 1 ? "ui.list.count_one" : "ui.list.count_other";
+                return ManifestLoader.UiText(uiStrings, key, new KeyValuePair<string, string>("count", count.ToString(CultureInfo.InvariantCulture)));
             }
             return CanonicalScalarString(value);
         }

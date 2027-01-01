@@ -528,3 +528,12 @@ def load_manifest(
         home=home_spec,
         hosting=hosting_spec,
     )
+
+
+def ui_text(ui_strings: dict[str, str], key: str, **params: Any) -> str:
+    if key not in ui_strings:
+        raise ManifestError(f"Missing uiString: {key}")
+    text = ui_strings[key]
+    for k, v in params.items():
+        text = text.replace("{" + str(k) + "}", str(v))
+    return text

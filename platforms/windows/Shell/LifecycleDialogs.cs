@@ -12,11 +12,11 @@ namespace Psylaunch.Shell
     {
         public WhatsNewDialog(ReleaseUpdate update, Dictionary<string, string> ui, Action openRelease, string actionLabel = null)
         {
-            string whatsNew = ui != null && ui.ContainsKey("ui.update.whats_new") ? ui["ui.update.whats_new"] : "What's New";
+            string whatsNew = ManifestLoader.UiText(ui, "ui.update.whats_new");
             string openLabel = !string.IsNullOrEmpty(actionLabel)
                 ? actionLabel
-                : (ui != null && ui.ContainsKey("ui.update.open_release") ? ui["ui.update.open_release"] : "Open Release Page");
-            string closeLabel = ui != null && ui.ContainsKey("ui.prep.close") ? ui["ui.prep.close"] : "Close";
+                : (ManifestLoader.UiText(ui, "ui.update.open_release"));
+            string closeLabel = ManifestLoader.UiText(ui, "ui.prep.close");
 
             Text = whatsNew + " (" + update.Tag + ")";
             BackColor = Theme.Window;
@@ -84,7 +84,7 @@ namespace Psylaunch.Shell
         readonly Dictionary<string, string> _ui;
         bool _finished;
 
-        string Ui(string key, string fallback)
+        string Ui(string key)
         {
             string v;
             return _ui != null && _ui.TryGetValue(key, out v) && !string.IsNullOrEmpty(v) ? v : fallback;
@@ -105,7 +105,7 @@ namespace Psylaunch.Shell
             _ui = ui;
             _onStatus = onStatus;
 
-            Text = Ui("ui.prep.title", "First-Run Preparation");
+            Text = Ui("ui.prep.title");
             BackColor = Theme.Window;
             Font = Theme.Body;
             StartPosition = FormStartPosition.CenterParent;
@@ -120,7 +120,7 @@ namespace Psylaunch.Shell
             int w = ClientSize.Width - pad * 2;
             _stepLbl = new InkLabel
             {
-                Text = Ui("ui.prep.starting", "Preparing game files..."),
+                Text = Ui("ui.prep.starting"),
                 Font = Theme.BodyStrong,
                 Ink = Ink.Primary,
                 AutoSize = false,
@@ -142,21 +142,21 @@ namespace Psylaunch.Shell
                 Bounds = new Rectangle(pad, _bar.Bottom + Theme.S(10), w, Theme.S(40)),
             };
 
-            _btnCancel = new FluentButton { Text = Ui("ui.prep.cancel", "Cancel"), Accent = true };
+            _btnCancel = new FluentButton { Text = Ui("ui.prep.cancel"), Accent = true };
             _btnCancel.Width = _btnCancel.IdealWidth(84);
             _btnCancel.Click += (s, e) => { if (_finished) Close(); else _coord.Cancel(); };
 
-            _btnHide = new FluentButton { Text = Ui("ui.prep.hide", "Hide") };
+            _btnHide = new FluentButton { Text = Ui("ui.prep.hide") };
             _btnHide.Width = _btnHide.IdealWidth(76);
             _btnHide.Click += (s, e) => Hide();
 
-            _btnExport = new FluentButton { Text = Ui("ui.prep.export_log", "Export Failure Log"), Visible = false };
+            _btnExport = new FluentButton { Text = Ui("ui.prep.export_log"), Visible = false };
             _btnExport.Width = _btnExport.IdealWidth(136);
             _btnExport.Click += (s, e) =>
             {
                 string outPath = Path.Combine(_dataDir, "prepare-failure.log");
                 _coord.ExportFailureLog(outPath, _secrets);
-                if (_onStatus != null) _onStatus(Ui("ui.prep.export_log", "Export Failure Log") + ": prepare-failure.log");
+                if (_onStatus != null) _onStatus(Ui("ui.prep.export_log") + ": prepare-failure.log");
             };
 
             int by = ClientSize.Height - pad - Theme.S(32);
@@ -199,20 +199,20 @@ namespace Psylaunch.Shell
                             if (res.Ok)
                             {
                                 _bar.Value = 100;
-                                if (_onStatus != null) _onStatus(Ui("ui.home.status.ready", "Ready to launch"));
+                                if (_onStatus != null) _onStatus(Ui("ui.home.status.ready"));
                                 Close();
                             }
                             else if (res.Canceled)
                             {
-                                if (_onStatus != null) _onStatus(Ui("ui.prep.canceled", "Preparation canceled"));
+                                if (_onStatus != null) _onStatus(Ui("ui.prep.canceled"));
                                 Close();
                             }
                             else
                             {
-                                _stepLbl.Text = Ui("ui.prep.failed", "Preparation failed");
+                                _stepLbl.Text = Ui("ui.prep.failed");
                                 _msgLbl.Text = res.ErrorMessage;
                                 _btnExport.Visible = true;
-                                _btnCancel.Text = Ui("ui.prep.close", "Close");
+                                _btnCancel.Text = Ui("ui.prep.close");
                             }
                         }));
                     }

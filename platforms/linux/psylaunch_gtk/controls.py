@@ -361,10 +361,10 @@ def build_control_widget(
     if ctype == "path_picker":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
-        btn_browse = Gtk.Button(label=ui.get("ui.path.browse", "Browse"), valign=Gtk.Align.CENTER)
-        btn_open = Gtk.Button(label=ui.get("ui.path.open_folder", "Open Folder"), valign=Gtk.Align.CENTER)
-        _set_a11y(btn_browse, f"{binding.title}: {ui.get('ui.path.browse', 'Browse')}")
-        _set_a11y(btn_open, f"{binding.title}: {ui.get('ui.path.open_folder', 'Open Folder')}")
+        btn_browse = Gtk.Button(label=ui["ui.path.browse"], valign=Gtk.Align.CENTER)
+        btn_open = Gtk.Button(label=ui["ui.path.open_folder"], valign=Gtk.Align.CENTER)
+        _set_a11y(btn_browse, f"{binding.title}: {ui["ui.path.browse"]}")
+        _set_a11y(btn_open, f"{binding.title}: {ui["ui.path.open_folder"]}")
 
         def _on_browse(_btn) -> None:
             fd = Gtk.FileDialog(title=binding.title)
@@ -415,15 +415,18 @@ def build_control_widget(
 
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
-        btn = Gtk.Button(label=ui.get("ui.rebind.configure", "Configure Bindings"), valign=Gtk.Align.CENTER)
+        btn = Gtk.Button(label=ui["ui.rebind.configure"], valign=Gtk.Align.CENTER)
         btn.connect("clicked", lambda _b: _open_rebind_dialog(parent_window, binding, ui, on_changed))
         row.add_suffix(btn)
 
         def _refresh(val: Any) -> None:
             if not val:
-                row.set_subtitle(binding.subtitle or ui.get("ui.rebind.default_summary", "Default bindings"))
+                row.set_subtitle(binding.subtitle or ui["ui.rebind.default_summary"])
             elif isinstance(val, (dict, list)):
-                row.set_subtitle(f"{len(val)} bindings")
+                from psylaunch_core.manifest import ui_text
+
+                n = len(val)
+                row.set_subtitle(ui_text(ui, "ui.rebind.count_one" if n == 1 else "ui.rebind.count_other", count=n))
 
         return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
@@ -439,7 +442,7 @@ def build_control_widget(
             while (child := list_box.get_first_child()) is not None:
                 list_box.remove(child)
             if not items:
-                empty_row = Adw.ActionRow(title=ui.get("ui.list.empty", "No items configured"), sensitive=False, use_markup=False)
+                empty_row = Adw.ActionRow(title=ui["ui.list.empty"], sensitive=False, use_markup=False)
                 list_box.append(empty_row)
                 return
             for idx, entry in enumerate(items):
@@ -451,8 +454,8 @@ def build_control_widget(
                     enabled = True
                 erow = Adw.ActionRow(title=label, title_lines=0, use_markup=False)
                 sw = Gtk.Switch(active=enabled, valign=Gtk.Align.CENTER)
-                btn_up = Gtk.Button(label=ui.get("ui.list.move_up", "Move Up"), valign=Gtk.Align.CENTER)
-                btn_down = Gtk.Button(label=ui.get("ui.list.move_down", "Move Down"), valign=Gtk.Align.CENTER)
+                btn_up = Gtk.Button(label=ui["ui.list.move_up"], valign=Gtk.Align.CENTER)
+                btn_down = Gtk.Button(label=ui["ui.list.move_down"], valign=Gtk.Align.CENTER)
                 btn_up.set_sensitive(idx > 0)
                 btn_down.set_sensitive(idx + 1 < len(items))
 
@@ -583,7 +586,8 @@ def _open_rebind_dialog(
 ) -> None:
     dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=460, default_height=360)
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
-    rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    rows_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    rows_box.add_css_class("boxed-list")
     outer.append(rows_box)
 
     raw = binding.getter()
@@ -602,7 +606,7 @@ def _open_rebind_dialog(
             w.remove_controller(ctrl)
             active_key_ctrl[0] = None
         if active_action[0] is not None and active_action[0] in row_refs:
-            row_refs[active_action[0]][1].set_label(cur_map.get(active_action[0], "") or "Unbound")
+            row_refs[active_action[0]][1].set_label(cur_map.get(active_action[0], "") or ui["ui.rebind.unbound"])
         active_action[0] = None
 
     def _commit_binding(act: str, new_input: str) -> None:
@@ -615,7 +619,7 @@ def _open_rebind_dialog(
         for k, (erow, button) in row_refs.items():
             val = cur_map.get(k, "")
             erow.set_subtitle(val)
-            button.set_label(val or "Unbound")
+            button.set_label(val or ui["ui.rebind.unbound"])
         on_changed()
 
     def _on_pad_input(name: str) -> None:
@@ -635,11 +639,11 @@ def _open_rebind_dialog(
             rows_box.remove(child)
             child = nxt
         if not cur_map:
-            rows_box.append(Adw.ActionRow(title=ui.get("ui.rebind.default_summary", "Default bindings"), sensitive=False, use_markup=False))
+            rows_box.append(Adw.ActionRow(title=ui["ui.rebind.default_summary"], sensitive=False, use_markup=False))
             return
         for action_name, key_name in sorted(cur_map.items()):
             erow = Adw.ActionRow(title=action_name, subtitle=key_name, use_markup=False)
-            btn = Gtk.Button(label=key_name or "Unbound", valign=Gtk.Align.CENTER)
+            btn = Gtk.Button(label=key_name or ui["ui.rebind.unbound"], valign=Gtk.Align.CENTER)
             row_refs[action_name] = (erow, btn)
 
             def _start_capture(_b, act=action_name, button=btn) -> None:
@@ -666,8 +670,8 @@ def _open_rebind_dialog(
             rows_box.append(erow)
 
     add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, margin_top=6)
-    add_entry = Gtk.Entry(placeholder_text="Action name", hexpand=True)
-    add_btn = Gtk.Button(label="Add")
+    add_entry = Gtk.Entry(placeholder_text=ui["ui.rebind.action_placeholder"], hexpand=True)
+    add_btn = Gtk.Button(label=ui["ui.rebind.add"])
 
     def _on_add(_w=None) -> None:
         name = add_entry.get_text().strip()
@@ -690,3 +694,4 @@ def _open_rebind_dialog(
     _rebuild_rows()
     dlg.set_child(outer)
     dlg.present()
+    return dlg

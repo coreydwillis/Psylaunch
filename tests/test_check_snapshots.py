@@ -45,6 +45,9 @@ class CheckSnapshotsTests(unittest.TestCase):
             for idx, page in enumerate(pages):
                 seed = idx + (0 if same_light_dark else theme_idx * 40)
                 _write_png(folder / f"{platform}-{page}-{theme}.png", 80, 60, seed)
+            for idx, dpage in enumerate(("dialog-rebind", "dialog-choose-game", "dialog-prep", "dialog-whats-new")):
+                seed = 100 + idx + (0 if same_light_dark else theme_idx * 40)
+                _write_png(folder / f"{platform}-{dpage}-{theme}.png", 260, 140, seed)
 
     def test_valid_snapshot_set_passes(self) -> None:
         with tempfile.TemporaryDirectory() as td:

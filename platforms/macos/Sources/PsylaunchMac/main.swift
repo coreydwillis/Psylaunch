@@ -112,7 +112,8 @@ func runHeadlessPlay(
     }
     let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
     guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
-        FileHandle.standardError.write(Data("Launch executable not found: \(plan.executable)\n".utf8))
+        let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.exe_not_found", ["executable": plan.executable])
+        FileHandle.standardError.write(Data((msg + "\n").utf8))
         return 1
     }
     let proc = Process()
@@ -225,10 +226,10 @@ func runCLI() -> Int32 {
         if !opts.isDemo {
             let txStatus = txManager.onStartupCheck()
             if txStatus == "rolled_back" {
-                FileHandle.standardError.write(Data("Psylaunch rolled back a previous update after repeated startup failures.\n".utf8))
+                FileHandle.standardError.write(Data((ManifestLoader.uiText(manifest.uiStrings, "ui.update.rolled_back") + "\n").utf8))
             } else if txStatus == "rollback_failed" {
                 let repo = (manifest.product["repository"] as? String) ?? "coreydwillis/Psylaunch"
-                let msg = "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/\(repo)/releases or remove \(txManager.stateURL.path) after verifying your installation."
+                let msg = ManifestLoader.uiText(manifest.uiStrings, "ui.update.rollback_failed", ["repo": repo, "state_path": txManager.stateURL.path])
                 FileHandle.standardError.write(Data((msg + "\n").utf8))
                 if !opts.play && opts.dumpUITree == nil && opts.snapshotDir == nil {
                     MainActor.assumeIsolated {

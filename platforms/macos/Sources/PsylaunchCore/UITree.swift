@@ -111,8 +111,8 @@ public enum UITreeBuilder {
         switch type {
         case "toggle":
             return JsonValues.asBool(value) == true
-                ? (uiStrings["ui.value.on"] ?? "On")
-                : (uiStrings["ui.value.off"] ?? "Off")
+                ? (ManifestLoader.uiText(uiStrings, "ui.value.on"))
+                : (ManifestLoader.uiText(uiStrings, "ui.value.off"))
         case "choice", "segmented":
             for opt in choices where JsonValues.equals(value, opt.value) {
                 return opt.label
@@ -135,17 +135,22 @@ public enum UITreeBuilder {
         case "action_row":
             return buttonLabel
         case "rebind_table":
-            let fallback = uiStrings["ui.rebind.default_summary"] ?? "Default bindings"
+            let fallback = ManifestLoader.uiText(uiStrings, "ui.rebind.default_summary")
             if let d = value as? [String: Any] {
-                return d.isEmpty ? fallback : "\(d.count) bindings"
+                if d.isEmpty { return fallback }
+                let key = d.count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other"
+                return ManifestLoader.uiText(uiStrings, key, ["count": "\(d.count)"])
             }
             if let a = value as? [Any] {
-                return a.isEmpty ? fallback : "\(a.count) bindings"
+                if a.isEmpty { return fallback }
+                let key = a.count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other"
+                return ManifestLoader.uiText(uiStrings, key, ["count": "\(a.count)"])
             }
             return fallback
         case "ordered_list":
             let count = (value as? [Any])?.count ?? 0
-            return "\(count) items"
+            let key = count == 1 ? "ui.list.count_one" : "ui.list.count_other"
+            return ManifestLoader.uiText(uiStrings, key, ["count": "\(count)"])
         default:
             return canonicalScalarString(value)
         }

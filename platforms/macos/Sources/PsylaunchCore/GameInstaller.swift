@@ -614,7 +614,7 @@ public enum GameInstaller {
             let (erc, _, eerr) = runCmd([unar, "-force-overwrite", "-no-directory", "-output-directory", staging.path, exe.path])
             guard erc == 0 else { throw ManifestError("unar failed (\(erc)): \(eerr)") }
         } else {
-            throw ManifestError(manifest.uiStrings["ui.installer.missing_extractor"] ?? "Install innoextract and unar to unpack GOG offline installers")
+            throw ManifestError(manifest.ManifestLoader.uiText(uiStrings, "ui.installer.missing_extractor"))
         }
 
         // Reject escaping symlinks inside staging

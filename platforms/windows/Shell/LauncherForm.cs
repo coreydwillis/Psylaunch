@@ -70,9 +70,9 @@ namespace Psylaunch.Shell
             ReleaseAsset asset;
             bool canSelfInstall = CanSelfInstallUpdate(out asset);
             string actionLabel = canSelfInstall
-                ? Ui("ui.update.install_restart", "Install & Restart")
-                : Ui("ui.update.open_release", "Open Release Page");
-            _homePanel.ConfigureUpdateActions(visible && _availableUpdate != null, Ui("ui.update.whats_new", "What's New"), actionLabel);
+                ? Ui("ui.update.install_restart")
+                : Ui("ui.update.open_release");
+            _homePanel.ConfigureUpdateActions(visible && _availableUpdate != null, Ui("ui.update.whats_new"), actionLabel);
             RefreshAll();
         }
 
@@ -84,7 +84,7 @@ namespace Psylaunch.Shell
                 SetUpdateBanner(false, "");
                 return;
             }
-            SetUpdateBanner(true, Ui("ui.update.available", "Update available") + ": " + update.Tag);
+            SetUpdateBanner(true, Ui("ui.update.available") + ": " + update.Tag);
         }
 
         public LauncherForm(RuntimeSession session, GameAdapterRunner runner, string themeArg)
@@ -109,8 +109,8 @@ namespace Psylaunch.Shell
             _searchBox = new FluentTextBox
             {
                 Font = Theme.Body,
-                PlaceholderText = Ui("ui.search.placeholder", "Search settings"),
-                AccessibleName = Ui("ui.search.placeholder", "Search settings"),
+                PlaceholderText = Ui("ui.search.placeholder"),
+                AccessibleName = Ui("ui.search.placeholder"),
             };
             _searchBox.TextChanged += (s, e) => RefreshSearchResults();
             _searchResults = new Panel { BackColor = Theme.Card, Visible = false, AutoScroll = true };
@@ -125,14 +125,14 @@ namespace Psylaunch.Shell
             var hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Divider };
             _btnBack = new FluentButton
             {
-                Text = Ui("ui.nav.back", "Back"),
-                AccessibleName = Ui("ui.nav.back", "Back"),
+                Text = Ui("ui.nav.back"),
+                AccessibleName = Ui("ui.nav.back"),
                 Visible = false,
             };
             _btnBack.Width = _btnBack.IdealWidth(76);
             _btnBack.Click += (s, e) => ShowPage("home");
-            _headerTitle = new InkLabel { Text = Ui("ui.nav.home", "Home"), Font = Theme.Subtitle, Ink = Ink.Primary, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
-            _btnRestore = new FluentButton { Text = Ui("ui.tab.restore_defaults", "Restore Defaults"), Visible = false };
+            _headerTitle = new InkLabel { Text = Ui("ui.nav.home"), Font = Theme.Subtitle, Ink = Ink.Primary, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+            _btnRestore = new FluentButton { Text = Ui("ui.tab.restore_defaults"), Visible = false };
             _btnRestore.Width = _btnRestore.IdealWidth(128);
             _btnRestore.Click += (s, e) => RestoreCurrentTabDefaults();
             _header.Controls.Add(_btnBack);
@@ -201,7 +201,7 @@ namespace Psylaunch.Shell
                     {
                         using (var dlg = new Form
                         {
-                            Text = Ui("ui.home.choose_game", "Choose Game"),
+                            Text = Ui("ui.home.choose_game"),
                             StartPosition = FormStartPosition.CenterParent,
                             Width = Theme.S(480),
                             Height = Theme.S(260),
@@ -228,7 +228,7 @@ namespace Psylaunch.Shell
             t.Start();
         }
 
-        string Ui(string key, string fallback)
+        string Ui(string key)
         {
             string v;
             return _manifest.UiStrings != null && _manifest.UiStrings.TryGetValue(key, out v) && v != null ? v : fallback;
@@ -438,9 +438,9 @@ namespace Psylaunch.Shell
                 _tabSections[hostingTabId] = sections;
             _btnStartHosting = new FluentButton
             {
-                Text = Ui("ui.hosting.start", "Start Hosting"),
+                Text = Ui("ui.hosting.start"),
                 Accent = true,
-                AccessibleName = Ui("ui.hosting.start", "Start Hosting"),
+                AccessibleName = Ui("ui.hosting.start"),
             };
             _btnStartHosting.Click += (s, e) => StartGame("multiplayer_host");
             _hostingPage.Controls.Add(_btnStartHosting);
@@ -586,7 +586,7 @@ namespace Psylaunch.Shell
 
             if (isHome)
             {
-                _headerTitle.Text = Ui("ui.nav.home", "Home");
+                _headerTitle.Text = Ui("ui.nav.home");
                 _btnRestore.Visible = false;
             }
             else
@@ -614,7 +614,7 @@ namespace Psylaunch.Shell
             int w = Math.Max(Theme.S(100), _sidebar.ClientSize.Width - Theme.S(28));
             if (hits.Count == 0)
             {
-                var empty = new InkLabel { Text = Ui("ui.search.empty", "No matching settings"), Font = Theme.Caption, Ink = Ink.Secondary, Location = new Point(Theme.S(6), y), Size = new Size(w, Theme.S(24)) };
+                var empty = new InkLabel { Text = Ui("ui.search.empty"), Font = Theme.Caption, Ink = Ink.Secondary, Location = new Point(Theme.S(6), y), Size = new Size(w, Theme.S(24)) };
                 _searchResults.Controls.Add(empty);
             }
             else
@@ -705,7 +705,7 @@ namespace Psylaunch.Shell
                 _session.CollectSecretValues());
             string outPath = Path.Combine(_session.DataDir, "problem-report.txt");
             ProblemReportGenerator.Write(outPath, report);
-            SetStatus(Ui("ui.report.saved", "Saved redacted problem report") + ": problem-report.txt");
+            SetStatus(Ui("ui.report.saved") + ": problem-report.txt");
         }
 
         public void CheckUpdatesOnStartupIfNeeded()
@@ -726,7 +726,7 @@ namespace Psylaunch.Shell
             bool enabled = upCap != null && upCap.TryGetValue("enabled", out enObj) && enObj is bool && (bool)enObj;
             if (string.IsNullOrEmpty(repo) || !enabled)
             {
-                if (!quiet) SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
+                if (!quiet) SetStatus(Ui("ui.update.up_to_date"));
                 return;
             }
             string prefix = upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
@@ -744,7 +744,7 @@ namespace Psylaunch.Shell
                         if (found == null)
                         {
                             SetAvailableUpdate(null);
-                            if (!quiet) SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
+                            if (!quiet) SetStatus(Ui("ui.update.up_to_date"));
                         }
                         else
                         {
@@ -785,7 +785,7 @@ namespace Psylaunch.Shell
                 string[] rawArgs = Environment.GetCommandLineArgs();
                 var forwardArgs = new List<string>();
                 for (int i = 1; i < rawArgs.Length; i++) forwardArgs.Add(rawArgs[i]);
-                SetStatus(Ui("ui.update.available", "Update available") + ": " + upd.Tag);
+                SetStatus(Ui("ui.update.available") + ": " + upd.Tag);
                 var t = new System.Threading.Thread(() =>
                 {
                     bool handoffScheduled = false;
@@ -842,18 +842,18 @@ namespace Psylaunch.Shell
         void ShowOverflowMenu(Control anchor)
         {
             var menu = new ContextMenuStrip();
-            menu.Items.Add(Ui("ui.home.menu.settings", "Settings"), null, (s, e) =>
+            menu.Items.Add(Ui("ui.home.menu.settings"), null, (s, e) =>
             {
                 foreach (var tab in _manifest.Tabs)
                 {
                     if (_session.IsVisible(tab.VisibleWhen)) { ShowPage(tab.Id); return; }
                 }
             });
-            menu.Items.Add(Ui("ui.home.menu.whats_new", "What's New"), null, (s, e) => OpenGuide());
-            menu.Items.Add(Ui("ui.home.menu.problem_report", "Report a Problem"), null, (s, e) => GenerateProblemReport());
-            menu.Items.Add(Ui("ui.home.menu.open_game_folder", "Open Game Folder"), null, (s, e) => OpenFolder(EffectiveGameDir()));
+            menu.Items.Add(Ui("ui.home.menu.whats_new"), null, (s, e) => OpenGuide());
+            menu.Items.Add(Ui("ui.home.menu.problem_report"), null, (s, e) => GenerateProblemReport());
+            menu.Items.Add(Ui("ui.home.menu.open_game_folder"), null, (s, e) => OpenFolder(EffectiveGameDir()));
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(Ui("ui.home.menu.about", "About"), null, (s, e) => MessageBox.Show(this, _manifest.ProductName + " v" + _manifest.ProductVersion + "\n" + _manifest.ProductSubtitle, _manifest.ProductName));
+            menu.Items.Add(Ui("ui.home.menu.about"), null, (s, e) => MessageBox.Show(this, _manifest.ProductName + " v" + _manifest.ProductVersion + "\n" + _manifest.ProductSubtitle, _manifest.ProductName));
             menu.Show(anchor, new Point(0, anchor.Height));
         }
 
@@ -863,8 +863,8 @@ namespace Psylaunch.Shell
             {
                 ReleaseAsset asset;
                 string actionLabel = CanSelfInstallUpdate(out asset)
-                    ? Ui("ui.update.install_restart", "Install & Restart")
-                    : Ui("ui.update.open_release", "Open Release Page");
+                    ? Ui("ui.update.install_restart")
+                    : Ui("ui.update.open_release");
                 using (var dlg = new WhatsNewDialog(_availableUpdate, _manifest.UiStrings, OpenUpdateAction, actionLabel))
                     dlg.ShowDialog(this);
                 return;
@@ -892,10 +892,10 @@ namespace Psylaunch.Shell
             {
                 if (!gog.Complete)
                 {
-                    SetStatus(Ui("ui.installer.missing_parts", "Missing GOG installer .bin parts") + ": " + string.Join(", ", gog.MissingParts.ToArray()));
+                    SetStatus(Ui("ui.installer.missing_parts") + ": " + string.Join(", ", gog.MissingParts.ToArray()));
                     return;
                 }
-                SetStatus(Ui("ui.installer.extracting", "Unpacking GOG offline installer..."));
+                SetStatus(Ui("ui.installer.extracting"));
                 var t = new System.Threading.Thread(() =>
                 {
                     try
@@ -905,7 +905,7 @@ namespace Psylaunch.Shell
                         BeginInvoke((Action)(() =>
                         {
                             _session.SetGameDir(dest);
-                            SetStatus(Ui("ui.installer.complete", "Game unpacked to user folder"));
+                            SetStatus(Ui("ui.installer.complete"));
                             RefreshAll();
                         }));
                     }
@@ -926,7 +926,7 @@ namespace Psylaunch.Shell
 
         void OnChooseGame()
         {
-            string picked = FolderPicker.Pick(this, Ui("ui.home.choose_game", "Choose Game"), EffectiveGameDir(), true);
+            string picked = FolderPicker.Pick(this, Ui("ui.home.choose_game"), EffectiveGameDir(), true);
             if (!string.IsNullOrEmpty(picked)) HandleSelectedSource(picked);
         }
 
@@ -963,7 +963,7 @@ namespace Psylaunch.Shell
         {
             using (var dlg = new Form())
             {
-                dlg.Text = Ui("ui.launch.warnings.title", "Launch Warnings");
+                dlg.Text = Ui("ui.launch.warnings.title");
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.MaximizeBox = false;
@@ -983,12 +983,12 @@ namespace Psylaunch.Shell
                 };
                 var btnCancel = new FluentButton
                 {
-                    Text = Ui("ui.launch.warnings.cancel", "Cancel"),
+                    Text = Ui("ui.launch.warnings.cancel"),
                 };
                 btnCancel.Width = btnCancel.IdealWidth(80);
                 var btnCont = new FluentButton
                 {
-                    Text = Ui("ui.launch.warnings.continue", "Continue"),
+                    Text = Ui("ui.launch.warnings.continue"),
                     Accent = true,
                 };
                 btnCont.Width = btnCont.IdealWidth(90);
@@ -1010,7 +1010,7 @@ namespace Psylaunch.Shell
             string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
             {
-                SetStatus("Launch executable not found: " + plan.Executable);
+                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.launch.exe_not_found", new KeyValuePair<string, string>("executable", plan.Executable)));
                 return;
             }
             _launchState = "starting";
@@ -1218,6 +1218,22 @@ namespace Psylaunch.Shell
                 }
             }
 
+            var dialogs = new List<string> { "rebind", "choose-game", "prep", "whats-new" };
+            foreach (var dname in dialogs)
+            {
+                using (var dlg = BuildDialogForSnapshot(dname))
+                {
+                    dlg.Show(this);
+                    for (int i = 0; i < 4; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(25); }
+                    using (var bmp = new Bitmap(dlg.Width, dlg.Height))
+                    {
+                        dlg.DrawToBitmap(bmp, new Rectangle(Point.Empty, dlg.Size));
+                        bmp.Save(Path.Combine(folder, "windows-dialog-" + dname + "-" + mode + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    dlg.Close();
+                }
+            }
+
             var pageObjs = new List<object>();
             foreach (var p in pages) pageObjs.Add(p);
             var probObjs = new List<object>();
@@ -1233,6 +1249,60 @@ namespace Psylaunch.Shell
             };
             AtomicFiles.WriteText(Path.Combine(folder, "windows-layout-" + mode + ".json"), MiniJson.Write(report, true));
             return problems.Count == 0 ? 0 : 1;
+        }
+
+        Form BuildDialogForSnapshot(string name)
+        {
+            if (name == "rebind")
+            {
+                var dlg = new Form
+                {
+                    Text = Ui("ui.rebind.configure"),
+                    BackColor = Theme.Window,
+                    Font = Theme.Body,
+                    ClientSize = new Size(Theme.S(460), Theme.S(260)),
+                    FormBorderStyle = FormBorderStyle.FixedDialog,
+                    StartPosition = FormStartPosition.CenterParent,
+                    MaximizeBox = false,
+                    MinimizeBox = false,
+                };
+                var row = new Panel { Location = new Point(Theme.S(16), Theme.S(16)), Size = new Size(Theme.S(428), Theme.S(40)), BackColor = Theme.Card };
+                row.Controls.Add(new InkLabel { Text = Ui("ui.rebind.default_summary"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(10)), Size = new Size(Theme.S(200), Theme.S(20)) });
+                row.Controls.Add(new FluentButton { Text = Ui("ui.rebind.unbound"), Location = new Point(Theme.S(250), Theme.S(4)), Width = Theme.S(164) });
+                var txt = new FluentTextBox { Font = Theme.Body, Location = new Point(Theme.S(16), Theme.S(210)), Size = new Size(Theme.S(320), Theme.S(28)), PlaceholderText = Ui("ui.rebind.action_placeholder") };
+                var add = new FluentButton { Text = Ui("ui.rebind.add"), Location = new Point(Theme.S(346), Theme.S(208)), Width = Theme.S(98) };
+                dlg.Controls.Add(row);
+                dlg.Controls.Add(txt);
+                dlg.Controls.Add(add);
+                return dlg;
+            }
+            if (name == "choose-game")
+            {
+                var dlg = new Form
+                {
+                    Text = Ui("ui.home.choose_game"),
+                    BackColor = Theme.Window,
+                    Font = Theme.Body,
+                    ClientSize = new Size(Theme.S(380), Theme.S(160)),
+                    FormBorderStyle = FormBorderStyle.FixedDialog,
+                    StartPosition = FormStartPosition.CenterParent,
+                    MaximizeBox = false,
+                    MinimizeBox = false,
+                };
+                var b1 = new FluentButton { Text = Ui("ui.installer.choose_folder"), Location = new Point(Theme.S(20), Theme.S(24)), Width = Theme.S(340) };
+                var b2 = new FluentButton { Text = Ui("ui.installer.choose_installer"), Location = new Point(Theme.S(20), Theme.S(72)), Width = Theme.S(340) };
+                dlg.Controls.Add(b1);
+                dlg.Controls.Add(b2);
+                return dlg;
+            }
+            if (name == "prep")
+            {
+                var pd = new PreparationDialog(_manifest.UiStrings, () => { });
+                pd.UpdateProgress(0.45, Ui("ui.prep.starting"), "check");
+                return pd;
+            }
+            var upd = new ReleaseUpdate { Tag = "v0.1.0", Title = "v0.1.0", Notes = _manifest.ProductName + " v0.1.0", HtmlUrl = "https://example.com" };
+            return new WhatsNewDialog(upd, _manifest.UiStrings, () => { }, Ui("ui.update.open_release"));
         }
 
         protected override void WndProc(ref Message m)

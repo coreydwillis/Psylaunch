@@ -707,10 +707,7 @@ final class GoldenContractTests: XCTestCase {
     }
 
     func testPsyNetProtocolAndClient() throws {
-        let root = Self.repoRoot()
-        let goldenURL = root.appendingPathComponent("tests/golden/psynet_protocol.json")
-        let data = try Data(contentsOf: goldenURL)
-        let golden = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let golden = try loadGolden("psynet_protocol.json")
 
         let validLobbies = try XCTUnwrap(golden["valid_lobbies"] as? [[String: Any]])
         for item in validLobbies {

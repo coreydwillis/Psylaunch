@@ -20,13 +20,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Swift is omitted because CodeQL's Swift extractor hangs on macos-15 swift build;
+        # Swift compilation and tests are covered by Parity CI (macos-parity).
         include:
           - language: python
             os: ubuntu-24.04
           - language: csharp
             os: windows-latest
-          - language: swift
-            os: macos-15
 
     steps:
       - name: Checkout repository
@@ -49,11 +49,6 @@ jobs:
         run: |
           dotnet build platforms/windows/Tests/PsylaunchCoreTests.csproj
           ./platforms/windows/build.ps1
-
-      - name: Build Swift package
-        if: matrix.language == 'swift'
-        working-directory: platforms/macos
-        run: swift build
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3

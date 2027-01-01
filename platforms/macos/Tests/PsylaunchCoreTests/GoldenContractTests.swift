@@ -752,8 +752,17 @@ final class GoldenContractTests: XCTestCase {
                 }
             case "RATE_LIMIT":
                 XCTAssertEqual(parsed, .rateLimit)
+            case "ROOM_CLOSED":
+                XCTAssertEqual(parsed, .roomClosed)
+            case "INVALID_ROOM":
+                XCTAssertEqual(parsed, .invalidRoom)
+            case "BLOCKED_NAME":
+                XCTAssertEqual(parsed, .blockedName)
             default:
                 XCTFail("Unexpected kind \(kind)")
+            }
+            if let expectedKey = item["error_key"] as? String {
+                XCTAssertEqual(PsyNetClient.errorKeyForCode(kind.lowercased()), expectedKey)
             }
         }
 

@@ -1213,6 +1213,10 @@ namespace PsylaunchTests
                 {
                     Assert(parsed.MinVersion == (string)item["min_version"], "Expected min_version");
                 }
+                if (item.ContainsKey("error_key"))
+                {
+                    Assert(PsyNetClient.ErrorKeyForCode(((string)item["kind"]).ToLowerInvariant()) == (string)item["error_key"], "Expected error_key");
+                }
             }
 
             foreach (object invObj in (golden["valid_invites"] as List<object>))

@@ -217,6 +217,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._hosting_controls: dict[str, RenderedControl] = {}
         self._hosting_built_mode: str | None = None
         self._home_rows: dict[str, tuple[Adw.ActionRow, Any]] = {}
+        self._home_row_badges: dict[str, tuple[Gtk.Label, str]] = {}
         self._status_bar_label: Gtk.Label | None = None
         self._controller_hints_label: Gtk.Label | None = None
         self._browser_lobbies: list[PsyNetLobby] = []
@@ -457,10 +458,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 use_markup=False,
             )
             arow.add_prefix(Gtk.Image.new_from_icon_name(_icon_name(row_spec.icon)))
-            if row_spec.badge:
-                badge = Gtk.Label(label=row_spec.badge, valign=Gtk.Align.CENTER)
+            if row_spec.badge or row_spec.dynamic_badge == "psynet_online_players":
+                badge = Gtk.Label(label=row_spec.badge or "", valign=Gtk.Align.CENTER)
                 badge.add_css_class("psylaunch-badge")
+                badge.set_visible(bool(row_spec.badge))
                 arow.add_suffix(badge)
+                if row_spec.dynamic_badge == "psynet_online_players":
+                    self._home_row_badges[row_spec.id] = (badge, row_spec.badge or "")
             arow.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
             arow.update_property(
                 [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
@@ -1935,6 +1939,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         interval_ms = 10000 if active else 30000
         self._psynet_poll_source = GLib.timeout_add(interval_ms, self._on_psynet_timer)
 
+    def _set_players_online_text(self, text: str) -> None:
+        clean = (text or "").strip()
+        self._players_online_lbl.set_label(clean)
+        self._players_online_lbl.set_visible(bool(clean))
+        for badge_lbl, static_text in self._home_row_badges.values():
+            effective = clean or static_text
+            badge_lbl.set_label(effective)
+            badge_lbl.set_visible(bool(effective))
+
     def _on_psynet_timer(self) -> bool:
         self._psynet_poll_source = None
         self._poll_psynet_once()
@@ -1983,7 +1996,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 def _clear() -> bool:
                     self._psynet_poll_in_flight = False
                     self._browser_relay_endpoint = None
-                    self._players_online_lbl.set_visible(False)
+                    self._set_players_online_text("")
                     if self._browser_list is not None:
                         self._render_browser_lobbies(
                             local_rooms,
@@ -2002,13 +2015,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     self._browser_relay_endpoint = ep
                     merged = merge_lobbies(res.lobbies, local_rooms)
                     count = compute_players_online(res.lobbies)
-                    self._players_online_lbl.set_label(format_players_online(self.manifest, count))
-                    self._players_online_lbl.set_visible(True)
+                    self._set_players_online_text(format_players_online(self.manifest, count))
                     if self._browser_list is not None:
                         self._render_browser_lobbies(merged, status_text="")
                 else:
                     self._browser_relay_endpoint = None
-                    self._players_online_lbl.set_visible(False)
+                    self._set_players_online_text("")
                     if self._browser_list is not None:
                         err_key = res.error_string_key or error_key_for_code(res.error_code or "offline")
                         err_msg = self.ui.get(err_key, self.ui["ui.psynet.offline"])

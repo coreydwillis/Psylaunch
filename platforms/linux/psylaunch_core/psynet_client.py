@@ -327,6 +327,9 @@ def error_key_for_code(error_code: str) -> str:
         "unsupported_game": "ui.psynet.unsupported_game",
         "update_required": "ui.psynet.update_required",
         "rate_limit": "ui.psynet.rate_limit",
+        "room_closed": "ui.psynet.room_closed",
+        "invalid_room": "ui.psynet.invalid_room",
+        "blocked_name": "ui.psynet.blocked_name",
         "offline": "ui.psynet.offline",
     }
     return mapping.get(error_code, "ui.psynet.offline")
@@ -438,6 +441,8 @@ def parse_server_packet(packet: str) -> dict[str, Any]:
         }
     if kind == "RATE_LIMIT":
         return {"kind": "RATE_LIMIT"}
+    if kind in ("ROOM_CLOSED", "INVALID_ROOM", "BLOCKED_NAME"):
+        return {"kind": kind}
     return {"kind": "UNKNOWN", "raw_kind": sanitize_psynet_text(kind, 32)}
 
 
@@ -579,6 +584,14 @@ class PsyNetClient:
                         error_string_key=error_key_for_code("rate_limit"),
                         retried=retried,
                     )
+                elif kind in ("ROOM_CLOSED", "INVALID_ROOM", "BLOCKED_NAME"):
+                    err_code = str(kind).lower()
+                    return PsyNetListResult(
+                        ok=False,
+                        error_code=err_code,
+                        error_string_key=error_key_for_code(err_code),
+                        retried=retried,
+                    )
 
             challenged_req = f"{PSYNET_PROTOCOL_PREFIX}|LIST3|{game_id}|{token}".encode("utf-8")
             if len(challenged_req) > PSYNET_MAX_PACKET_BYTES:
@@ -699,5 +712,13 @@ class PsyNetClient:
                         ok=False,
                         error_code="rate_limit",
                         error_string_key=error_key_for_code("rate_limit"),
+                        retried=retried,
+                    )
+                elif kind in ("ROOM_CLOSED", "INVALID_ROOM", "BLOCKED_NAME"):
+                    err_code = str(kind).lower()
+                    return PsyNetListResult(
+                        ok=False,
+                        error_code=err_code,
+                        error_string_key=error_key_for_code(err_code),
                         retried=retried,
                     )

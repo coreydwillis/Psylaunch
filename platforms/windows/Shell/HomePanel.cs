@@ -61,7 +61,18 @@ namespace Psylaunch.Shell
     {
         public HomeRowSpec Spec { get; private set; }
         public bool DesiredVisible { get; set; }
+        public string DynamicBadgeText { get; set; }
         bool hover;
+
+        public string EffectiveBadge
+        {
+            get
+            {
+                if (Spec.DynamicBadge == "psynet_online_players" && !string.IsNullOrEmpty(DynamicBadgeText))
+                    return DynamicBadgeText;
+                return Spec.Badge ?? "";
+            }
+        }
 
         public HomeRowCard(HomeRowSpec spec)
         {
@@ -89,9 +100,10 @@ namespace Psylaunch.Shell
         public int MeasureHeightForWidth(int width)
         {
             int rightX = width - Theme.S(14) - Theme.S(22);
-            if (!string.IsNullOrEmpty(Spec.Badge))
+            string badge = EffectiveBadge;
+            if (!string.IsNullOrEmpty(badge))
             {
-                int bw = TextRenderer.MeasureText(Spec.Badge, Theme.Caption, new Size(int.MaxValue, Theme.S(22)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(16);
+                int bw = TextRenderer.MeasureText(badge, Theme.Caption, new Size(int.MaxValue, Theme.S(22)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(16);
                 rightX -= bw + Theme.S(10);
             }
             int tx = Theme.S(48);
@@ -113,13 +125,14 @@ namespace Psylaunch.Shell
             Theme.DrawGlyph(e.Graphics, Theme.GlyphChevronRight, Theme.Icon12, new Rectangle(rightX - Theme.S(16), 0, Theme.S(16), Height), subFg);
             rightX -= Theme.S(22);
 
-            if (!string.IsNullOrEmpty(Spec.Badge))
+            string badge = EffectiveBadge;
+            if (!string.IsNullOrEmpty(badge))
             {
-                int bw = TextRenderer.MeasureText(Spec.Badge, Theme.Caption, new Size(int.MaxValue, Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(16);
+                int bw = TextRenderer.MeasureText(badge, Theme.Caption, new Size(int.MaxValue, Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(16);
                 int bh = Theme.S(22);
                 var pill = new Rectangle(rightX - bw, (Height - bh) / 2, bw, bh);
                 Theme.DrawSurface(e.Graphics, pill, bh / 2f, Theme.Selection, null);
-                TextRenderer.DrawText(e.Graphics, Spec.Badge, Theme.Caption, pill, Theme.AccentText,
+                TextRenderer.DrawText(e.Graphics, badge, Theme.Caption, pill, Theme.AccentText,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 rightX -= bw + Theme.S(10);
             }
@@ -160,6 +173,17 @@ namespace Psylaunch.Shell
             _lblPlayersOnline.Text = clean;
             _lblPlayersOnline.AccessibleName = clean;
             _lblPlayersOnline.Visible = !string.IsNullOrEmpty(clean);
+            if (RowCards != null)
+            {
+                foreach (var card in RowCards)
+                {
+                    if (card.Spec.DynamicBadge == "psynet_online_players")
+                    {
+                        card.DynamicBadgeText = clean;
+                        card.Invalidate();
+                    }
+                }
+            }
             LayoutChildren();
             Invalidate();
         }

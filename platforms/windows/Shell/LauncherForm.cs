@@ -606,10 +606,17 @@ namespace Psylaunch.Shell
             try
             {
                 LayoutChrome();
+                if (!_allPagesLaidOut)
+                {
+                    foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
+                    _allPagesLaidOut = true;
+                }
                 LayoutActivePage();
             }
             finally { ResumeLayout(false); }
         }
+
+        bool _allPagesLaidOut;
 
         void LayoutChrome()
         {

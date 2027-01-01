@@ -31,7 +31,10 @@ from psylaunch_core.ui_tree import synthesize_hosting_sections  # noqa: E402
 MOCK_BT = ROOT / "tests" / "fixtures" / "mock-brain-tumbler"
 MOCK_DCOTE = ROOT / "tests" / "fixtures" / "mock-dcote"
 SIBLING_BT_HOSTING = Path(
-    "/home/antigravity/coreydwillis/brain-tumbler/brain-tumbler/brain_tumbler/core/hosting-options.json"
+    os.environ.get(
+        "BT_HOSTING_OPTIONS_PATH",
+        str(ROOT.parent / "brain-tumbler" / "brain-tumbler" / "brain_tumbler" / "core" / "hosting-options.json"),
+    )
 )
 
 
@@ -287,12 +290,26 @@ class MockConsumerContractTests(unittest.TestCase):
                     # Controller diagram widget updates when prompt_icons changes
                     session.set_value("prompt_icons", "playstation")
                     win._refresh_all()
-                    # Confirm info_row and subtitle_preview exist in UI tree
-                    tabs_by_id = {t["id"]: t for t in build_ui_tree(session, theme="dark")["tabs"]}
+                    # Confirm info_row, subtitle_preview, and exact visible tabOrder sequences
+                    tabs_by_id = {t["id"]: t for t in tree["tabs"]}
                     ctrl_types = {c["type"] for s in tabs_by_id["accessibility"]["sections"] for c in s["controls"]}
                     self.assertIn("subtitle_preview", ctrl_types)
                     pad_types = {c["type"] for s in tabs_by_id["controller"]["sections"] for c in s["controls"]}
                     self.assertIn("info_row", pad_types)
+                    controller_orders = [
+                        c["tabOrder"]
+                        for s in tabs_by_id["controller"]["sections"]
+                        for c in s["controls"]
+                        if c["visible"]
+                    ]
+                    self.assertEqual(controller_orders, [0, 1, 2, 3])
+                    mods_orders = [
+                        c["tabOrder"]
+                        for s in tabs_by_id["mods"]["sections"]
+                        for c in s["controls"]
+                        if c["visible"]
+                    ]
+                    self.assertEqual(mods_orders, [0, 1])
                     win.close()
                 except BaseException as exc:  # pragma: no cover - surfaced below
                     errors.append(exc)

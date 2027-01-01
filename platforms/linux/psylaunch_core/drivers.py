@@ -763,8 +763,6 @@ class RuntimeSession:
                 continue
             if driver.reload_if_modified():
                 changed = True
-        if self.reload_adapter_managed_settings():
-            changed = True
         return changed
 
     def get_value(self, control_id: str) -> Any:

@@ -157,6 +157,12 @@ def make_non_truncating_combo_row(title: str, subtitle: str, labels: list[str]) 
     return row
 
 
+def _wrap_in_preferences_row(child: Gtk.Widget) -> Adw.PreferencesRow:
+    row = Adw.PreferencesRow(activatable=False, selectable=False, focusable=False)
+    row.set_child(child)
+    return row
+
+
 def build_control_widget(
     binding: ControlBinding,
     *,
@@ -462,7 +468,8 @@ def build_control_widget(
                 elif sval == "xbox":
                     set_ps(False)
 
-        return RenderedControl(binding, widget, focus_w, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+        row = _wrap_in_preferences_row(widget)
+        return RenderedControl(binding, row, focus_w, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "info_row":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -590,7 +597,8 @@ def build_control_widget(
         def _refresh(_val: Any) -> None:
             area.queue_draw()
 
-        return RenderedControl(binding, outer, area, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+        row = _wrap_in_preferences_row(outer)
+        return RenderedControl(binding, row, area, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
@@ -610,9 +618,16 @@ def build_control_widget(
         return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "ordered_list":
-        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        header = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
+        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=6, margin_bottom=6)
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=12, margin_end=12, margin_top=6, margin_bottom=4)
         header.set_focusable(True)
+        hdr_title = Gtk.Label(label=binding.title, xalign=0.0, wrap=True)
+        header.append(hdr_title)
+        if binding.subtitle:
+            hdr_sub = Gtk.Label(label=binding.subtitle, xalign=0.0, wrap=True)
+            hdr_sub.add_css_class("dim-label")
+            hdr_sub.add_css_class("caption")
+            header.append(hdr_sub)
         list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         container.append(header)
         container.append(list_box)
@@ -621,8 +636,17 @@ def build_control_widget(
             while (child := list_box.get_first_child()) is not None:
                 list_box.remove(child)
             if not items:
-                empty_row = Adw.ActionRow(title=ui["ui.list.empty"], sensitive=False, use_markup=False)
-                list_box.append(empty_row)
+                empty_lbl = Gtk.Label(
+                    label=ui["ui.list.empty"],
+                    xalign=0.0,
+                    wrap=True,
+                    margin_start=12,
+                    margin_end=12,
+                    margin_top=4,
+                    margin_bottom=6,
+                )
+                empty_lbl.add_css_class("dim-label")
+                list_box.append(empty_lbl)
                 return
             for idx, entry in enumerate(items):
                 if isinstance(entry, dict):
@@ -635,7 +659,15 @@ def build_control_widget(
                     label = str(entry)
                     enabled = True
                     meta = ""
-                erow = Adw.ActionRow(title=label, subtitle=meta, title_lines=0, subtitle_lines=0, use_markup=False)
+                erow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
+                text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
+                text_col.append(Gtk.Label(label=label, xalign=0.0, wrap=True))
+                if meta:
+                    meta_lbl = Gtk.Label(label=meta, xalign=0.0, wrap=True)
+                    meta_lbl.add_css_class("dim-label")
+                    meta_lbl.add_css_class("caption")
+                    text_col.append(meta_lbl)
+                erow.append(text_col)
                 sw = Gtk.Switch(active=enabled, valign=Gtk.Align.CENTER)
                 btn_up = Gtk.Button(label=ui["ui.list.move_up"], valign=Gtk.Align.CENTER)
                 btn_down = Gtk.Button(label=ui["ui.list.move_down"], valign=Gtk.Align.CENTER)
@@ -662,16 +694,17 @@ def build_control_widget(
                 btn_up.connect("clicked", lambda b, i=idx, arr=items: _move_item(b, i, -1, arr))
                 btn_down.connect("clicked", lambda b, i=idx, arr=items: _move_item(b, i, 1, arr))
                 if isinstance(entry, dict):
-                    erow.add_suffix(sw)
-                erow.add_suffix(btn_up)
-                erow.add_suffix(btn_down)
+                    erow.append(sw)
+                erow.append(btn_up)
+                erow.append(btn_down)
                 list_box.append(erow)
 
         def _refresh(val: Any) -> None:
             items = list(val) if isinstance(val, (list, tuple)) else []
             _rebuild(items)
 
-        return RenderedControl(binding, container, header, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+        row = _wrap_in_preferences_row(container)
+        return RenderedControl(binding, row, header, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     # Fallback for unexpected future control type (should be rejected by Gate 1)
     row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)

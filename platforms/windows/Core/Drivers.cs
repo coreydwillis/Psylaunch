@@ -1032,7 +1032,6 @@ namespace Psylaunch
                 if (disabled.Contains(kv.Key)) continue;
                 if (kv.Value.ReloadIfModified()) changed = true;
             }
-            if (ReloadAdapterManagedSettings()) changed = true;
             return changed;
         }
 

@@ -19,7 +19,7 @@ def build_controller_diagram_widget(
     ui: dict[str, str],
     callouts: dict[str, str] | None = None,
     default_playstation: bool = False,
-) -> tuple[Gtk.Widget, Gtk.Widget]:
+) -> tuple[Gtk.Widget, Gtk.Widget, Any]:
     state = {"playstation": default_playstation}
     callout_map = dict(callouts or {})
 

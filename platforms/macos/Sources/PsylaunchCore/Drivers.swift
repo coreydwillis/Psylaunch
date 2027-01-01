@@ -778,7 +778,6 @@ public final class RuntimeSession {
             if disabled.contains(url) { continue }
             if try drv.reloadIfModified() { changed = true }
         }
-        if reloadAdapterManagedSettings() { changed = true }
         return changed
     }
 

@@ -514,17 +514,17 @@ final class GoldenContractTests: XCTestCase {
             MonitorInfo(width: 1920, height: 1080, scaleFactor: 1.0, isPrimary: false),
             MonitorInfo(width: 3440, height: 1440, scaleFactor: 1.0, isPrimary: true, modes: [(1920, 1080), (3440, 1440)]),
         ]
-        XCTAssertEqual(DisplayModes.buildChoices(monitors: uw).map { $0.value }, ["auto", "1920x1080", "3440x1440"])
+        XCTAssertEqual(DisplayModes.buildChoices(monitors: uw).compactMap { $0.value as? String }, ["auto", "1920x1080", "3440x1440"])
 
         let scaled = [MonitorInfo(width: 1280, height: 720, scaleFactor: 1.5, isPrimary: true)]
-        let scaledVals = DisplayModes.buildChoices(monitors: scaled).map { $0.value }
+        let scaledVals = DisplayModes.buildChoices(monitors: scaled).compactMap { $0.value as? String }
         XCTAssertTrue(scaledVals.contains("1920x1080"))
         XCTAssertFalse(scaledVals.contains("3840x2160"))
 
-        let deckVals = DisplayModes.buildChoices(monitors: [], environment: "steam_deck", gamescopeSize: (1280, 800)).map { $0.value }
+        let deckVals = DisplayModes.buildChoices(monitors: [], environment: "steam_deck", gamescopeSize: (1280, 800)).compactMap { $0.value as? String }
         XCTAssertEqual(deckVals, ["auto", "1280x800"])
 
-        XCTAssertEqual(DisplayModes.buildChoices(monitors: []).map { $0.value }, ["auto"])
+        XCTAssertEqual(DisplayModes.buildChoices(monitors: []).compactMap { $0.value as? String }, ["auto"])
 
         let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
         try withTempDir { td in

@@ -589,7 +589,7 @@ public final class RuntimeSession {
     public func resolveChoices(_ ctrl: ControlSpec) -> [ChoiceOption] {
         if ctrl.dynamicSource == "display_modes" && useSystemDynamicChoices {
             let mons = systemMonitors ?? DisplayModes.detectSystemMonitors()
-            let autoLabel = (ctrl.choices.first?.value == "auto" ? ctrl.choices.first?.label : nil) ?? "Automatic"
+            let autoLabel = ((ctrl.choices.first?.value as? String) == "auto" ? ctrl.choices.first?.label : nil) ?? "Automatic"
             return DisplayModes.buildChoices(
                 monitors: mons,
                 savedValue: getValue(ctrl.id),
@@ -600,7 +600,7 @@ public final class RuntimeSession {
         }
         if ctrl.dynamicSource == "controller_prompts" {
             var out = ctrl.choices
-            var seen = Set(out.map { $0.value })
+            var seen = Set(out.compactMap { $0.value as? String })
             if let extra = manifest.capabilities["controllerPrompts"] as? [[String: Any]] {
                 for raw in extra {
                     guard let val = raw["value"] as? String, !val.isEmpty, seen.insert(val).inserted else { continue }

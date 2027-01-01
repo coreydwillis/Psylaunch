@@ -49,6 +49,9 @@ namespace Psylaunch.Shell
         readonly Dictionary<string, IDictionary<string, object>> _sectionPredicates = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
         Panel _hostingPage;
         FluentButton _btnStartHosting;
+        FluentButton _btnImportHosting;
+        FluentButton _btnExportHosting;
+        System.Windows.Forms.Timer _psynetPollTimer;
         string _activePage = "home";
         bool _updateVisible = false;
         string _updateMessage = "";
@@ -418,6 +421,36 @@ namespace Psylaunch.Shell
                         getter = () => _session.GetHostingWorld();
                         setter = v => _session.SetHostingWorld(Convert.ToString(v, CultureInfo.InvariantCulture), true);
                     }
+                    else if (captured.Id == "hosting_room_name")
+                    {
+                        getter = () => _session.GetHostingRoomName();
+                        setter = v => _session.SetHostingRoomName(Convert.ToString(v, CultureInfo.InvariantCulture), true);
+                    }
+                    else if (captured.Id == "hosting_visibility")
+                    {
+                        getter = () => _session.GetHostingVisibility();
+                        setter = v => _session.SetHostingVisibility(Convert.ToString(v, CultureInfo.InvariantCulture), true);
+                    }
+                    else if (captured.Id == "hosting_room_code")
+                    {
+                        getter = () => _session.GetHostingRoomCode();
+                        setter = v => _session.SetHostingRoomCode(Convert.ToString(v, CultureInfo.InvariantCulture));
+                    }
+                    else if (captured.Id == "hosting_password")
+                    {
+                        getter = () => _session.GetHostingPassword();
+                        setter = v => _session.SetHostingPassword(Convert.ToString(v, CultureInfo.InvariantCulture));
+                    }
+                    else if (captured.Id == "hosting_port")
+                    {
+                        getter = () => _session.GetHostingPort();
+                        setter = v => _session.SetHostingPort(Convert.ToInt32(v, CultureInfo.InvariantCulture), true);
+                    }
+                    else if (captured.Id == "hosting_save_slot")
+                    {
+                        getter = () => _session.GetHostingSaveSlot();
+                        setter = v => _session.SetHostingSaveSlot(Convert.ToString(v, CultureInfo.InvariantCulture), true);
+                    }
                     else
                     {
                         getter = () => _session.GetHostingRule(captured.RuleKey);
@@ -452,6 +485,20 @@ namespace Psylaunch.Shell
             }
             if (!string.IsNullOrEmpty(hostingTabId))
                 _tabSections[hostingTabId] = sections;
+            _btnImportHosting = new FluentButton
+            {
+                Text = Ui("ui.hosting.import_setup"),
+                AccessibleName = Ui("ui.hosting.import_setup"),
+            };
+            _btnImportHosting.Click += (s, e) => ImportHostingSetup();
+            _hostingPage.Controls.Add(_btnImportHosting);
+            _btnExportHosting = new FluentButton
+            {
+                Text = Ui("ui.hosting.export_setup"),
+                AccessibleName = Ui("ui.hosting.export_setup"),
+            };
+            _btnExportHosting.Click += (s, e) => ExportHostingSetup();
+            _hostingPage.Controls.Add(_btnExportHosting);
             _btnStartHosting = new FluentButton
             {
                 Text = Ui("ui.hosting.start"),
@@ -583,6 +630,20 @@ namespace Psylaunch.Shell
                 _btnStartHosting.SetBounds(pad + contentW - bw, y, bw, _btnStartHosting.Height);
                 _btnStartHosting.TabIndex = tabIdx++;
                 _btnStartHosting.Enabled = GameReady() && _launchState == "idle";
+                int rx = _btnStartHosting.Left - Theme.S(8);
+                if (_btnExportHosting != null)
+                {
+                    int ew = _btnExportHosting.IdealWidth(100);
+                    _btnExportHosting.SetBounds(rx - ew, y, ew, _btnExportHosting.Height);
+                    _btnExportHosting.TabIndex = tabIdx++;
+                    rx = _btnExportHosting.Left - Theme.S(8);
+                }
+                if (_btnImportHosting != null)
+                {
+                    int iw = _btnImportHosting.IdealWidth(100);
+                    _btnImportHosting.SetBounds(rx - iw, y, iw, _btnImportHosting.Height);
+                    _btnImportHosting.TabIndex = tabIdx++;
+                }
                 y += _btnStartHosting.Height + Theme.S(10);
             }
             page.AutoScrollMinSize = new Size(0, y + Theme.S(16));
@@ -1623,8 +1684,139 @@ namespace Psylaunch.Shell
             }
         }
 
+        public void StartPsyNetPollingIfNeeded()
+        {
+            object mpObj;
+            if (_manifest.Capabilities == null || !_manifest.Capabilities.TryGetValue("multiplayer", out mpObj)) return;
+            var mp = mpObj as IDictionary<string, object>;
+            object enObj;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
+            if (_psynetPollTimer != null) return;
+            _psynetPollTimer = new System.Windows.Forms.Timer();
+            _psynetPollTimer.Tick += (s, e) =>
+            {
+                _psynetPollTimer.Stop();
+                PollPsyNetOnce();
+            };
+            PollPsyNetOnce();
+        }
+
+        void ScheduleNextPsyNetPoll()
+        {
+            if (_psynetPollTimer == null || IsDisposed) return;
+            bool active = _activePage == "home" || _activePage == "hosting" || _activePage == "public_games";
+            _psynetPollTimer.Interval = active ? 10000 : 30000;
+            _psynetPollTimer.Start();
+        }
+
+        void PollPsyNetOnce()
+        {
+            object mpObj;
+            if (_manifest.Capabilities == null || !_manifest.Capabilities.TryGetValue("multiplayer", out mpObj)) return;
+            var mp = mpObj as IDictionary<string, object>;
+            object enObj;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
+
+            if (_launchState != "idle" || !Visible || WindowState == FormWindowState.Minimized)
+            {
+                ScheduleNextPsyNetPoll();
+                return;
+            }
+            var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir);
+            object gidObj;
+            string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
+            if (ep == null || string.IsNullOrEmpty(gameId))
+            {
+                ScheduleNextPsyNetPoll();
+                return;
+            }
+            long pv = 1;
+            object pvObj;
+            if (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
+                pv = Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture));
+
+            var t = new System.Threading.Thread(() =>
+            {
+                var res = PsyNetClient.ListLobbies(ep.Host, ep.Port, gameId, 1.5, pv);
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (res.Ok)
+                            {
+                                int count = HostingIO.ComputePlayersOnline(res.Lobbies);
+                                _homePanel.SetPlayersOnline(HostingIO.FormatPlayersOnline(_manifest, count));
+                            }
+                            else
+                            {
+                                _homePanel.SetPlayersOnline("");
+                            }
+                            ScheduleNextPsyNetPoll();
+                        }));
+                    }
+                }
+                catch (Exception) { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void ExportHostingSetup()
+        {
+            var ctx = _session.BuildHostingContext() ?? new Dictionary<string, object>();
+            bool hasSecrets = !string.IsNullOrEmpty(_session.GetHostingRoomCode()) || !string.IsNullOrEmpty(_session.GetHostingPassword());
+            bool includeSecrets = false;
+            if (hasSecrets)
+            {
+                includeSecrets = MessageBox.Show(this, Ui("ui.hosting.include_secrets_prompt"), Ui("ui.hosting.export_setup"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            }
+            using (var dlg = new SaveFileDialog { FileName = "hosting-setup.json", Filter = "JSON (*.json)|*.json" })
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    var doc = HostingIO.ExportSetup(_manifest, ctx, includeSecrets, _session.GetHostingRoomCode(), _session.GetHostingPassword());
+                    AtomicFiles.WriteText(dlg.FileName, MiniJson.Write(doc, true));
+                }
+            }
+        }
+
+        void ImportHostingSetup()
+        {
+            using (var dlg = new OpenFileDialog { Filter = "JSON (*.json)|*.json" })
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    byte[] raw = File.ReadAllBytes(dlg.FileName);
+                    var imp = HostingIO.ImportSetup(_manifest, raw);
+                    if (!imp.Ok) return;
+                    if (imp.Mode != null) _session.SetHostingMode(imp.Mode, false);
+                    if (imp.World != null) _session.SetHostingWorld(imp.World, false);
+                    if (imp.RoomName != null) _session.SetHostingRoomName(imp.RoomName, false);
+                    if (imp.Visibility != null) _session.SetHostingVisibility(imp.Visibility, false);
+                    if (imp.Port.HasValue) _session.SetHostingPort(imp.Port.Value, false);
+                    if (imp.SaveSlot != null) _session.SetHostingSaveSlot(imp.SaveSlot, false);
+                    if (imp.RoomCode != null) _session.SetHostingRoomCode(imp.RoomCode);
+                    if (imp.Password != null) _session.SetHostingPassword(imp.Password);
+                    foreach (var kv in imp.Rules)
+                        _session.SetHostingRule(kv.Key, kv.Value, false);
+                    _session.JsonStore.Save();
+                    RebuildHostingPage();
+                    if (imp.SkippedFields.Count > 0)
+                        SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.hosting.import_skipped", new KeyValuePair<string, string>("fields", string.Join(", ", imp.SkippedFields.ToArray()))));
+                }
+            }
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            if (_psynetPollTimer != null)
+            {
+                _psynetPollTimer.Stop();
+                _psynetPollTimer.Dispose();
+                _psynetPollTimer = null;
+            }
             if (_discordListener != null)
             {
                 _discordListener.Stop();

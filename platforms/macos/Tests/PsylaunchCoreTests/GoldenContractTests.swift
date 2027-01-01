@@ -914,4 +914,53 @@ final class GoldenContractTests: XCTestCase {
         let parsed = try XCTUnwrap(JoinIpc.parseDiscordActivityJoin(decoded.payload))
         XCTAssertEqual(parsed.code, "ABCD")
     }
+
+    func testHostingIOAndPlayerCount() throws {
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let session = RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            try session.setHostingRoomName("Campfire", save: false)
+            try session.setHostingVisibility("friends", save: false)
+            try session.setHostingPort(28000, save: false)
+            try session.setHostingSaveSlot("slot2", save: true)
+            session.setHostingRoomCode("CODE99")
+            session.setHostingPassword("s3cr3tPw!")
+
+            let settingsRaw = try String(contentsOf: dataDir.appendingPathComponent("settings.json"), encoding: .utf8)
+            XCTAssertFalse(settingsRaw.contains("s3cr3tPw!"))
+            XCTAssertFalse(settingsRaw.contains("CODE99"))
+            let secrets = session.collectSecretMap()
+            XCTAssertEqual(secrets["hosting_password"], "s3cr3tPw!")
+            XCTAssertEqual(secrets["hosting_room_code"], "CODE99")
+
+            let ctx = try XCTUnwrap(session.buildHostingContext())
+            var scrubbed = HostingIO.exportSetup(manifest: manifest, hostingState: ctx, includeSecrets: false, roomCode: "CODE99", password: "s3cr3tPw!")
+            XCTAssertNil(scrubbed["password"])
+            XCTAssertNil(scrubbed["roomCode"])
+            let withSec = HostingIO.exportSetup(manifest: manifest, hostingState: ctx, includeSecrets: true, roomCode: "CODE99", password: "s3cr3tPw!")
+            XCTAssertEqual(withSec["password"] as? String, "s3cr3tPw!")
+            XCTAssertEqual(withSec["roomCode"] as? String, "CODE99")
+
+            scrubbed["port"] = 99999
+            scrubbed["visibility"] = "public_invalid"
+            let raw = try JSONSerialization.data(withJSONObject: scrubbed)
+            let imp = HostingIO.importSetup(manifest: manifest, rawData: raw)
+            XCTAssertTrue(imp.ok)
+            XCTAssertEqual(imp.roomName, "Campfire")
+            XCTAssertTrue(imp.skippedFields.contains("port"))
+            XCTAssertTrue(imp.skippedFields.contains("visibility"))
+            XCTAssertFalse(HostingIO.importSetup(manifest: manifest, rawData: Data(repeating: 0x20, count: HostingIO.maxBytes + 1)).ok)
+        }
+
+        let lobbies = [
+            PsyNetLobby(code: "A", hostIp: "127.0.0.1", port: 27777, players: 2, maxPlayers: 4, mode: "coop", level: "lv1", hostName: "H1", hasPassword: false, serverName: "S1", version: 1),
+            PsyNetLobby(code: "B", hostIp: "127.0.0.1", port: 27778, players: 3, maxPlayers: 4, mode: "coop", level: "lv2", hostName: "H2", hasPassword: true, serverName: "S2", version: 1)
+        ]
+        XCTAssertEqual(HostingIO.computePlayersOnline(lobbies), 5)
+        XCTAssertTrue(HostingIO.formatPlayersOnline(manifest: manifest, count: 5).contains("5"))
+    }
 }

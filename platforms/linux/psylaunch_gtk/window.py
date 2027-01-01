@@ -24,6 +24,7 @@ from psylaunch_core import (  # noqa: E402
     DiscordJoinListener,
     GameAdapterRunner,
     PreparationCoordinator,
+    PsyNetClient,
     PsyNetFiles,
     PsyNetInvite,
     ReleaseUpdate,
@@ -33,12 +34,16 @@ from psylaunch_core import (  # noqa: E402
     build_join_session_payload,
     build_ui_tree,
     check_for_updates,
+    compute_players_online,
     detect_game_edition_status,
     detect_install_mode,
     discover_psynet_server,
+    export_hosting_setup,
     extract_gog_installer,
     extract_invite_arg,
+    format_players_online,
     generate_problem_report,
+    import_hosting_setup,
     inspect_gog_installer,
     invite_uses_custom_server,
     is_steam_gamepad_ui,
@@ -379,6 +384,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.update_bar.add_action_widget(self.btn_update_action, 2)
         col.append(self.update_bar)
 
+        self._players_online_lbl = Gtk.Label(xalign=0.0, visible=False)
+        self._players_online_lbl.add_css_class("psylaunch-badge")
+        col.append(self._players_online_lbl)
+
         # Primary Launch Button
         self.launch_btn = Gtk.Button()
         self.launch_btn.add_css_class("suggested-action")
@@ -539,6 +548,24 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 elif cid == "hosting_world":
                     getter = self.session.get_hosting_world
                     setter = lambda v: self.session.set_hosting_world(str(v), save=True)
+                elif cid == "hosting_room_name":
+                    getter = self.session.get_hosting_room_name
+                    setter = lambda v: self.session.set_hosting_room_name(str(v), save=True)
+                elif cid == "hosting_visibility":
+                    getter = self.session.get_hosting_visibility
+                    setter = lambda v: self.session.set_hosting_visibility(str(v), save=True)
+                elif cid == "hosting_room_code":
+                    getter = self.session.get_hosting_room_code
+                    setter = lambda v: self.session.set_hosting_room_code(str(v))
+                elif cid == "hosting_password":
+                    getter = self.session.get_hosting_password
+                    setter = lambda v: self.session.set_hosting_password(str(v))
+                elif cid == "hosting_port":
+                    getter = self.session.get_hosting_port
+                    setter = lambda v: self.session.set_hosting_port(int(float(v)), save=True)
+                elif cid == "hosting_save_slot":
+                    getter = self.session.get_hosting_save_slot
+                    setter = lambda v: self.session.set_hosting_save_slot(str(v), save=True)
                 else:
                     getter = lambda rk=rule_key: self.session.get_hosting_rule(rk)
                     setter = lambda v, rk=rule_key: self.session.set_hosting_rule(rk, v, save=True)
@@ -578,10 +605,18 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._hosting_groups.append(group)
 
         start_group = Adw.PreferencesGroup()
+        actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        import_btn = Gtk.Button(label=self.ui["ui.hosting.import_setup"])
+        import_btn.connect("clicked", lambda _b: self._on_import_hosting_setup())
+        export_btn = Gtk.Button(label=self.ui["ui.hosting.export_setup"])
+        export_btn.connect("clicked", lambda _b: self._on_export_hosting_setup())
         start_btn = Gtk.Button(label=self.ui["ui.hosting.start"])
         start_btn.add_css_class("suggested-action")
         start_btn.connect("clicked", lambda _b: self._start_game(launch_mode="multiplayer_host"))
-        start_group.add(start_btn)
+        actions_box.append(import_btn)
+        actions_box.append(export_btn)
+        actions_box.append(start_btn)
+        start_group.add(actions_box)
         self._hosting_page.add(start_group)
         self._hosting_groups.append(start_group)
 
@@ -695,6 +730,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if listener is not None:
             listener.stop()
             self._discord_listener = None
+        psynet_src = getattr(self, "_psynet_poll_source", None)
+        if psynet_src is not None:
+            GLib.source_remove(psynet_src)
+            self._psynet_poll_source = None
         return False
 
     def _poll_controller(self) -> bool:
@@ -1460,6 +1499,142 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             _proceed()
         return False
 
+    def start_psynet_polling_if_needed(self) -> None:
+        mp = self.session.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True or self._is_demo:
+            return
+        if getattr(self, "_psynet_poll_source", None) is not None:
+            return
+        self._poll_psynet_once()
+
+    def _schedule_next_psynet_poll(self) -> None:
+        mp = self.session.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True or self._is_demo:
+            return
+        active = self._active_page in ("home", "hosting", "public_games")
+        interval_ms = 10000 if active else 30000
+        self._psynet_poll_source = GLib.timeout_add(interval_ms, self._on_psynet_timer)
+
+    def _on_psynet_timer(self) -> bool:
+        self._psynet_poll_source = None
+        self._poll_psynet_once()
+        return False
+
+    def _poll_psynet_once(self) -> None:
+        mp = self.session.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True or self._is_demo:
+            return
+        if (self._game_proc is not None and self._game_proc.poll() is None) or not self.get_visible():
+            self._schedule_next_psynet_poll()
+            return
+        ep = discover_psynet_server(self.session.manifest.capabilities, data_dir=self.session.data_dir)
+        game_id = str(mp.get("psynetGameId") or "").strip()
+        if ep is None or not game_id:
+            self._schedule_next_psynet_poll()
+            return
+        pv = int(mp.get("protocolVersion") or 1)
+
+        def _worker() -> None:
+            res = PsyNetClient.list_lobbies(ep.host, ep.port, game_id, timeout_seconds=1.5, protocol_version=pv)
+
+            def _apply() -> bool:
+                if res.ok:
+                    count = compute_players_online(res.lobbies)
+                    self._players_online_lbl.set_label(format_players_online(self.manifest, count))
+                    self._players_online_lbl.set_visible(True)
+                else:
+                    self._players_online_lbl.set_visible(False)
+                self._schedule_next_psynet_poll()
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_export_hosting_setup(self) -> None:
+        ctx = self.session.build_hosting_context() or {}
+        has_secrets = bool(self.session.get_hosting_room_code() or self.session.get_hosting_password())
+
+        def _do_save(include_secrets: bool) -> None:
+            dlg = Gtk.FileDialog(title=self.ui["ui.hosting.export_setup"], initial_name="hosting-setup.json")
+
+            def _on_saved(d: Gtk.FileDialog, res: Any) -> None:
+                try:
+                    gfile = d.save_finish(res)
+                    path = gfile.get_path() if gfile else None
+                    if not path:
+                        return
+                    doc = export_hosting_setup(
+                        self.manifest,
+                        ctx,
+                        include_secrets=include_secrets,
+                        room_code=self.session.get_hosting_room_code(),
+                        password=self.session.get_hosting_password(),
+                    )
+                    Path(path).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
+            dlg.save(self, None, _on_saved)
+
+        if has_secrets:
+            ask = Gtk.Window(title=self.ui["ui.hosting.export_setup"], transient_for=self, modal=True, default_width=400)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            box.append(Gtk.Label(label=self.ui["ui.hosting.include_secrets_prompt"], wrap=True, xalign=0))
+            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+            no_btn = Gtk.Button(label=self.ui["ui.launch.warnings.cancel"])
+            no_btn.connect("clicked", lambda _b: (ask.close(), _do_save(False)))
+            yes_btn = Gtk.Button(label=self.ui["ui.launch.warnings.continue"])
+            yes_btn.add_css_class("suggested-action")
+            yes_btn.connect("clicked", lambda _b: (ask.close(), _do_save(True)))
+            btns.append(no_btn)
+            btns.append(yes_btn)
+            box.append(btns)
+            ask.set_child(box)
+            ask.present()
+        else:
+            _do_save(False)
+
+    def _on_import_hosting_setup(self) -> None:
+        dlg = Gtk.FileDialog(title=self.ui["ui.hosting.import_setup"])
+
+        def _on_opened(d: Gtk.FileDialog, res: Any) -> None:
+            try:
+                gfile = d.open_finish(res)
+                path = gfile.get_path() if gfile else None
+                if not path:
+                    return
+                raw = Path(path).read_bytes()
+                imp = import_hosting_setup(self.manifest, raw)
+                if not imp.ok:
+                    return
+                if imp.mode is not None:
+                    self.session.set_hosting_mode(imp.mode, save=False)
+                if imp.world is not None:
+                    self.session.set_hosting_world(imp.world, save=False)
+                if imp.room_name is not None:
+                    self.session.set_hosting_room_name(imp.room_name, save=False)
+                if imp.visibility is not None:
+                    self.session.set_hosting_visibility(imp.visibility, save=False)
+                if imp.port is not None:
+                    self.session.set_hosting_port(imp.port, save=False)
+                if imp.save_slot is not None:
+                    self.session.set_hosting_save_slot(imp.save_slot, save=False)
+                if imp.room_code is not None:
+                    self.session.set_hosting_room_code(imp.room_code)
+                if imp.password is not None:
+                    self.session.set_hosting_password(imp.password)
+                for rk, rv in imp.rules.items():
+                    self.session.set_hosting_rule(rk, rv, save=False)
+                self.session.json_store.save()
+                self._rebuild_hosting_page()
+                if imp.skipped_fields:
+                    self._set_status(self.ui["ui.hosting.import_skipped"].replace("{fields}", ", ".join(imp.skipped_fields)))
+            except Exception:
+                pass
+
+        dlg.open(self, None, _on_opened)
+
     @staticmethod
     def _has_focusable_descendant(widget: Gtk.Widget) -> bool:
         stack = [widget]
@@ -1869,6 +2044,7 @@ class PsylaunchApp(Adw.Application):
 
             GLib.timeout_add(1000, _mark_healthy)
             win.start_discord_listener_if_needed()
+            win.start_psynet_polling_if_needed()
             if self._pending_invite is not None:
                 inv = self._pending_invite
                 self._pending_invite = None

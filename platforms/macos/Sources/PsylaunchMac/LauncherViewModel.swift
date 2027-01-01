@@ -36,6 +36,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var controllerConnected: Bool = false
     @Published var controllerStyle: String = "none"
     @Published var isCapturingRebind: Bool = false
+    @Published var playersOnlineText: String? = nil
     var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
@@ -795,6 +796,112 @@ final class LauncherViewModel: ObservableObject {
             }
         } else {
             proceed()
+        }
+    }
+
+    private var psynetPollTimer: Timer?
+
+    func startPsyNetPollingIfNeeded() {
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else { return }
+        guard psynetPollTimer == nil else { return }
+        pollPsyNetOnce()
+    }
+
+    private func scheduleNextPsyNetPoll() {
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else { return }
+        let active = activePage == "home" || activePage == "hosting" || activePage == "public_games"
+        let interval: TimeInterval = active ? 10.0 : 30.0
+        psynetPollTimer?.invalidate()
+        psynetPollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pollPsyNetOnce()
+            }
+        }
+    }
+
+    private func pollPsyNetOnce() {
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else { return }
+        let isVisible = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized }
+        if launchState != .idle || !isVisible {
+            scheduleNextPsyNetPoll()
+            return
+        }
+        guard let ep = PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: session.dataDir),
+              let gameId = mp["psynetGameId"] as? String, !gameId.isEmpty else {
+            scheduleNextPsyNetPoll()
+            return
+        }
+        let pv = (mp["protocolVersion"] as? Int) ?? 1
+        let manifestCopy = manifest
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let res = PsyNetClient.listLobbies(host: ep.host, port: ep.port, gameId: gameId, timeoutSeconds: 1.5, protocolVersion: pv)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if res.ok {
+                    let count = HostingIO.computePlayersOnline(res.lobbies)
+                    self.playersOnlineText = HostingIO.formatPlayersOnline(manifest: manifestCopy, count: count)
+                } else {
+                    self.playersOnlineText = nil
+                }
+                self.scheduleNextPsyNetPoll()
+            }
+        }
+    }
+
+    func exportHostingSetup() {
+        let ctx = session.buildHostingContext() ?? [:]
+        let hasSecrets = !session.getHostingRoomCode().isEmpty || !session.getHostingPassword().isEmpty
+        var includeSecrets = false
+        if hasSecrets {
+            let ask = NSAlert()
+            ask.messageText = ui("ui.hosting.export_setup")
+            ask.informativeText = ui("ui.hosting.include_secrets_prompt")
+            ask.addButton(withTitle: ui("ui.launch.warnings.continue"))
+            ask.addButton(withTitle: ui("ui.launch.warnings.cancel"))
+            includeSecrets = (ask.runModal() == .alertFirstButtonReturn)
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "hosting-setup.json"
+        if panel.runModal() == .OK, let url = panel.url {
+            let doc = HostingIO.exportSetup(
+                manifest: manifest,
+                hostingState: ctx,
+                includeSecrets: includeSecrets,
+                roomCode: session.getHostingRoomCode(),
+                password: session.getHostingPassword()
+            )
+            if let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: url)
+            }
+        }
+    }
+
+    func importHostingSetup() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url, let raw = try? Data(contentsOf: url) {
+            let imp = HostingIO.importSetup(manifest: manifest, rawData: raw)
+            guard imp.ok else { return }
+            if let m = imp.mode { try? session.setHostingMode(m, save: false) }
+            if let w = imp.world { try? session.setHostingWorld(w, save: false) }
+            if let rn = imp.roomName { try? session.setHostingRoomName(rn, save: false) }
+            if let vis = imp.visibility { try? session.setHostingVisibility(vis, save: false) }
+            if let p = imp.port { try? session.setHostingPort(p, save: false) }
+            if let sl = imp.saveSlot { try? session.setHostingSaveSlot(sl, save: false) }
+            if let rc = imp.roomCode { session.setHostingRoomCode(rc) }
+            if let pw = imp.password { session.setHostingPassword(pw) }
+            for (rk, rv) in imp.rules {
+                try? session.setHostingRule(rk, value: rv, save: false)
+            }
+            try? session.jsonStore.save()
+            bump()
+            if !imp.skippedFields.isEmpty {
+                statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.hosting.import_skipped", ["fields": imp.skippedFields.joined(separator: ", ")])
+            }
         }
     }
 

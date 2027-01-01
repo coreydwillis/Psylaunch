@@ -1355,6 +1355,52 @@ namespace PsylaunchTests
             Console.WriteLine("PASS join_ipc_and_discord_framing");
         }
 
+        static void TestHostingIOAndPlayerCount(string demoDir, string stdPath)
+        {
+            var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+            string td = Path.Combine(Path.GetTempPath(), "psynet-hio-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(td, "data"));
+            Directory.CreateDirectory(Path.Combine(td, "game"));
+            try
+            {
+                var session = new RuntimeSession(manifest, Path.Combine(td, "data"), Path.Combine(td, "game"));
+                session.SetHostingRoomName("Campfire", false);
+                session.SetHostingVisibility("friends", false);
+                session.SetHostingPort(28000, false);
+                session.SetHostingSaveSlot("slot2", true);
+                session.SetHostingRoomCode("CODE99");
+                session.SetHostingPassword("s3cr3tPw!");
+
+                string settingsRaw = File.ReadAllText(Path.Combine(td, "data", "settings.json"), Encoding.UTF8);
+                Assert(!settingsRaw.Contains("s3cr3tPw!") && !settingsRaw.Contains("CODE99"), "secrets must not persist");
+                var secrets = session.CollectSecretMap();
+                Assert(secrets["hosting_password"] == "s3cr3tPw!" && secrets["hosting_room_code"] == "CODE99", "secrets in memory map");
+
+                var ctx = session.BuildHostingContext();
+                var scrubbed = HostingIO.ExportSetup(manifest, ctx, false, "CODE99", "s3cr3tPw!");
+                Assert(!scrubbed.ContainsKey("password") && !scrubbed.ContainsKey("roomCode"), "scrubbed export");
+                var withSec = HostingIO.ExportSetup(manifest, ctx, true, "CODE99", "s3cr3tPw!");
+                Assert((string)withSec["password"] == "s3cr3tPw!" && (string)withSec["roomCode"] == "CODE99", "secret export");
+
+                scrubbed["port"] = 99999;
+                scrubbed["visibility"] = "public_invalid";
+                var imp = HostingIO.ImportSetup(manifest, Encoding.UTF8.GetBytes(MiniJson.Write(scrubbed, false)));
+                Assert(imp.Ok && imp.RoomName == "Campfire", "import ok");
+                Assert(imp.SkippedFields.Contains("port") && imp.SkippedFields.Contains("visibility"), "skipped fields");
+                Assert(!HostingIO.ImportSetup(manifest, new byte[HostingIO.MaxBytes + 1]).Ok, "reject >64KB");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
+
+            var lobbies = new List<PsyNetLobby>
+            {
+                new PsyNetLobby { Code = "A", HostIp = "127.0.0.1", Port = 27777, Players = 2, MaxPlayers = 4, Mode = "coop", Level = "lv1", HostName = "H1", HasPassword = false, ServerName = "S1", Version = 1 },
+                new PsyNetLobby { Code = "B", HostIp = "127.0.0.1", Port = 27778, Players = 3, MaxPlayers = 4, Mode = "coop", Level = "lv2", HostName = "H2", HasPassword = true, ServerName = "S2", Version = 1 },
+            };
+            Assert(HostingIO.ComputePlayersOnline(lobbies) == 5, "players online sum");
+            Assert(HostingIO.FormatPlayersOnline(manifest, 5).Contains("5"), "players online format");
+            Console.WriteLine("PASS hosting_io_and_player_count");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1396,6 +1442,7 @@ namespace PsylaunchTests
                 TestControllerNavProcessor();
                 TestPsyNetProtocolAndClient(root);
                 TestJoinIpcAndDiscordFraming();
+                TestHostingIOAndPlayerCount(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

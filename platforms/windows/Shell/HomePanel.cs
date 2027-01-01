@@ -159,9 +159,18 @@ namespace Psylaunch.Shell
         public FluentButton BtnChooseGame { get; private set; }
 
         Rectangle _rectHero;
+        Rectangle _rectPlayersOnline;
         Rectangle _rectFooter;
         string _statusTitle = "";
         string _statusSubtitle = "";
+        string _playersOnline = "";
+
+        public void SetPlayersOnline(string text)
+        {
+            _playersOnline = text ?? "";
+            LayoutChildren();
+            Invalidate();
+        }
 
         public event Action LaunchClicked;
         public event Action<HomeRowSpec> RowClicked;
@@ -308,6 +317,16 @@ namespace Psylaunch.Shell
                 y = _updateBar.Bottom + Theme.S(12);
             }
 
+            if (!string.IsNullOrEmpty(_playersOnline))
+            {
+                _rectPlayersOnline = new Rectangle(x, y, colW, Theme.S(24));
+                y = _rectPlayersOnline.Bottom + Theme.S(8);
+            }
+            else
+            {
+                _rectPlayersOnline = Rectangle.Empty;
+            }
+
             LaunchBtn.SetBounds(x, y, colW, Theme.S(80));
             y = LaunchBtn.Bottom + Theme.S(14);
 
@@ -363,6 +382,10 @@ namespace Psylaunch.Shell
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.FillPath(br, path);
+            }
+            if (!string.IsNullOrEmpty(_playersOnline) && _rectPlayersOnline.Width > 0)
+            {
+                TextRenderer.DrawText(g, _playersOnline, Theme.Caption, _rectPlayersOnline, Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
 
             int hx = _rectHero.X + Theme.S(20);

@@ -342,6 +342,13 @@ struct MainLauncherView: View {
                     .padding(12)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 }
+                if let online = vm.playersOnlineText, !online.isEmpty {
+                    Text(online)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(accentOverrideColor.opacity(0.18), in: Capsule())
+                }
                 launchButton
                 VStack(spacing: 0) {
                     let rows = vm.manifest.home.rows.filter { vm.session.isVisible($0.visibleWhen) }
@@ -610,12 +617,26 @@ struct MainLauncherView: View {
                             getValue: {
                                 if c.id == "hosting_mode" { return vm.session.getHostingMode() }
                                 if c.id == "hosting_world" { return vm.session.getHostingWorld() }
+                                if c.id == "hosting_room_name" { return vm.session.getHostingRoomName() }
+                                if c.id == "hosting_visibility" { return vm.session.getHostingVisibility() }
+                                if c.id == "hosting_room_code" { return vm.session.getHostingRoomCode() }
+                                if c.id == "hosting_password" { return vm.session.getHostingPassword() }
+                                if c.id == "hosting_port" { return vm.session.getHostingPort() }
+                                if c.id == "hosting_save_slot" { return vm.session.getHostingSaveSlot() }
                                 if let rk = c.ruleKey { return vm.session.getHostingRule(rk) }
                                 return nil
                             },
                             setValue: { val in
                                 if c.id == "hosting_mode" { vm.setHostingMode(String(describing: val ?? "")) }
                                 else if c.id == "hosting_world" { vm.setHostingWorld(String(describing: val ?? "")) }
+                                else if c.id == "hosting_room_name" { try? vm.session.setHostingRoomName(String(describing: val ?? "")); vm.bump() }
+                                else if c.id == "hosting_visibility" { try? vm.session.setHostingVisibility(String(describing: val ?? "")); vm.bump() }
+                                else if c.id == "hosting_room_code" { vm.session.setHostingRoomCode(String(describing: val ?? "")); vm.bump() }
+                                else if c.id == "hosting_password" { vm.session.setHostingPassword(String(describing: val ?? "")); vm.bump() }
+                                else if c.id == "hosting_port" {
+                                    if let p = JsonValues.asInt(val) { try? vm.session.setHostingPort(p); vm.bump() }
+                                }
+                                else if c.id == "hosting_save_slot" { try? vm.session.setHostingSaveSlot(String(describing: val ?? "")); vm.bump() }
                                 else if let rk = c.ruleKey { vm.setHostingRule(rk, value: val) }
                             }
                         )
@@ -627,6 +648,12 @@ struct MainLauncherView: View {
             }
             Section {
                 HStack {
+                    Button(vm.ui("ui.hosting.import_setup")) {
+                        vm.importHostingSetup()
+                    }
+                    Button(vm.ui("ui.hosting.export_setup")) {
+                        vm.exportHostingSetup()
+                    }
                     Spacer()
                     Button(vm.ui("ui.hosting.start")) {
                         vm.launchGame(launchMode: "multiplayer_host")

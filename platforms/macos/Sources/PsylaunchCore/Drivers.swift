@@ -915,6 +915,64 @@ public final class RuntimeSession {
         if save { try jsonStore.save() }
     }
 
+    public func getHostingRoomName() -> String {
+        return jsonStore.get("hosting.room_name") as? String ?? ""
+    }
+
+    public func setHostingRoomName(_ value: String, save: Bool = true) throws {
+        jsonStore.set("hosting.room_name", value: String(value.prefix(64)), ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    public func getHostingVisibility() -> String {
+        let v = jsonStore.get("hosting.visibility") as? String ?? "anyone"
+        return (v == "anyone" || v == "friends" || v == "local") ? v : "anyone"
+    }
+
+    public func setHostingVisibility(_ value: String, save: Bool = true) throws {
+        let v = (value == "anyone" || value == "friends" || value == "local") ? value : "anyone"
+        jsonStore.set("hosting.visibility", value: v, ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    public func getHostingPort() -> Int {
+        if let p = JsonValues.asInt(jsonStore.get("hosting.port")), p >= 1 && p <= 65535 {
+            return p
+        }
+        return 27777
+    }
+
+    public func setHostingPort(_ value: Int, save: Bool = true) throws {
+        let p = max(1, min(65535, value))
+        jsonStore.set("hosting.port", value: p, ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    public func getHostingSaveSlot() -> String {
+        return jsonStore.get("hosting.save_slot") as? String ?? ""
+    }
+
+    public func setHostingSaveSlot(_ value: String, save: Bool = true) throws {
+        jsonStore.set("hosting.save_slot", value: String(value.prefix(32)), ephemeral: false)
+        if save { try jsonStore.save() }
+    }
+
+    public func getHostingRoomCode() -> String {
+        return memory["hosting_room_code"] as? String ?? ""
+    }
+
+    public func setHostingRoomCode(_ value: String) {
+        memory["hosting_room_code"] = String(value.prefix(32))
+    }
+
+    public func getHostingPassword() -> String {
+        return memory["hosting_password"] as? String ?? ""
+    }
+
+    public func setHostingPassword(_ value: String) {
+        memory["hosting_password"] = String(value.prefix(64))
+    }
+
     @discardableResult
     public func restoreHostingDefaults(save: Bool = true) throws -> Bool {
         guard let hosting = manifest.hosting else { return false }
@@ -924,6 +982,12 @@ public final class RuntimeSession {
         if let first = hosting.worlds.first {
             jsonStore.set("hosting.world", value: first.id, ephemeral: false)
         }
+        jsonStore.set("hosting.room_name", value: "", ephemeral: false)
+        jsonStore.set("hosting.visibility", value: "anyone", ephemeral: false)
+        jsonStore.set("hosting.port", value: 27777, ephemeral: false)
+        jsonStore.set("hosting.save_slot", value: "", ephemeral: false)
+        memory.removeValue(forKey: "hosting_room_code")
+        memory.removeValue(forKey: "hosting_password")
         for rule in hosting.rules {
             jsonStore.set("hosting.rule.\(rule.key)", value: rule.defaultValue, ephemeral: false)
         }
@@ -1042,6 +1106,9 @@ public final class RuntimeSession {
         for (cid, ctrl) in manifest.controlsById where ctrl.type == "secret" {
             if let s = getValue(cid) as? String, !s.isEmpty { secrets[cid] = s }
         }
+        for hk in ["hosting_room_code", "hosting_password"] {
+            if let s = memory[hk] as? String, !s.isEmpty { secrets[hk] = s }
+        }
         return secrets
     }
 
@@ -1058,7 +1125,15 @@ public final class RuntimeSession {
             if !rule.modes.isEmpty && !rule.modes.contains(mode) { continue }
             rules[rule.key] = getHostingRule(rule.key) ?? NSNull()
         }
-        return ["mode": mode, "world": world, "rules": rules]
+        return [
+            "mode": mode,
+            "world": world,
+            "roomName": getHostingRoomName(),
+            "visibility": getHostingVisibility(),
+            "port": getHostingPort(),
+            "saveSlot": getHostingSaveSlot(),
+            "rules": rules
+        ]
     }
 
     public func assembleLaunchPlan(

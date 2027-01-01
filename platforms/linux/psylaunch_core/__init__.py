@@ -131,6 +131,15 @@ from .join_ipc import (
     invite_uses_custom_server,
     parse_discord_activity_join,
 )
+from .hosting_io import (
+    HOSTING_SETUP_MAX_BYTES,
+    VALID_VISIBILITIES,
+    HostingImportResult,
+    compute_players_online,
+    export_hosting_setup,
+    format_players_online,
+    import_hosting_setup,
+)
 
 __all__ = [
     "ALLOWED_UPDATE_HOSTS",
@@ -241,4 +250,11 @@ __all__ = [
     "extract_invite_arg",
     "invite_uses_custom_server",
     "parse_discord_activity_join",
+    "HOSTING_SETUP_MAX_BYTES",
+    "VALID_VISIBILITIES",
+    "HostingImportResult",
+    "compute_players_online",
+    "export_hosting_setup",
+    "format_players_online",
+    "import_hosting_setup",
 ]

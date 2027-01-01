@@ -317,6 +317,7 @@ func runCLI() -> Int32 {
                 vm.startBackgroundDiscoveryIfNeeded()
                 vm.checkUpdatesOnStartupIfNeeded()
                 vm.startDiscordListenerIfNeeded()
+                vm.startPsyNetPollingIfNeeded()
                 let scheme = (manifest.product["uriScheme"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let allowed = scheme.isEmpty ? nil : [scheme]
                 if let inv = JoinIpc.extractInviteArg(Array(CommandLine.arguments.dropFirst()), allowedSchemes: allowed) {

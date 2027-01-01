@@ -1119,20 +1119,6 @@ public enum PsyNetFiles {
     public static let validRoles: Set<String> = ["host", "join"]
     public static let validStates: Set<String> = ["idle", "connecting", "in_room", "hosting", "error", "disconnected"]
 
-    private static let boolType = type(of: NSNumber(value: true))
-
-    private static func strictInt(_ value: Any?) -> Int? {
-        guard let v = value else { return nil }
-        if v is Bool { return nil }
-        if let n = v as? NSNumber {
-            if type(of: n) == boolType { return nil }
-            let d = n.doubleValue
-            if d.rounded() != d { return nil }
-            return n.intValue
-        }
-        return v as? Int
-    }
-
     private static func hasSensitiveKey(_ obj: Any) -> Bool {
         if let dict = obj as? [String: Any] {
             for (k, v) in dict {
@@ -1164,13 +1150,13 @@ public enum PsyNetFiles {
 
     public static func validateSession(_ doc: Any?, maxAgeSeconds: TimeInterval = sessionTtlSeconds, now: Date = Date()) -> [String: Any]? {
         guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
-        guard strictInt(dict["schemaVersion"]) == 1 else { return nil }
+        guard JsonValues.asInt(dict["schemaVersion"]) == 1 else { return nil }
         guard let gameId = dict["gameId"] as? String, !gameId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        guard let pv = strictInt(dict["protocolVersion"]), pv >= 1 else { return nil }
+        guard let pv = JsonValues.asInt(dict["protocolVersion"]), pv >= 1 else { return nil }
         guard let role = dict["role"] as? String, validRoles.contains(role) else { return nil }
         guard let server = dict["server"] as? [String: Any] else { return nil }
         guard let host = server["host"] as? String, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        guard let port = strictInt(server["port"]), port >= 1 && port <= 65535 else { return nil }
+        guard let port = JsonValues.asInt(server["port"]), port >= 1 && port <= 65535 else { return nil }
         guard dict["room"] is [String: Any] else { return nil }
         guard let created = parseUtc(dict["createdAtUtc"]) else { return nil }
         if maxAgeSeconds > 0 && now.timeIntervalSince(created) > maxAgeSeconds {
@@ -1181,10 +1167,10 @@ public enum PsyNetFiles {
 
     public static func validateStatus(_ doc: Any?, maxAgeSeconds: TimeInterval = statusTtlSeconds, now: Date = Date()) -> [String: Any]? {
         guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
-        guard strictInt(dict["schemaVersion"]) == 1 else { return nil }
+        guard JsonValues.asInt(dict["schemaVersion"]) == 1 else { return nil }
         guard let state = dict["state"] as? String, validStates.contains(state) else { return nil }
-        guard let players = strictInt(dict["players"]), players >= 0 else { return nil }
-        guard let maxPlayers = strictInt(dict["maxPlayers"]), maxPlayers >= 1 else { return nil }
+        guard let players = JsonValues.asInt(dict["players"]), players >= 0 else { return nil }
+        guard let maxPlayers = JsonValues.asInt(dict["maxPlayers"]), maxPlayers >= 1 else { return nil }
         guard let updated = parseUtc(dict["updatedAtUtc"]) else { return nil }
         if maxAgeSeconds > 0 && now.timeIntervalSince(updated) > maxAgeSeconds {
             return nil

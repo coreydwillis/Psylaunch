@@ -147,7 +147,7 @@ final class Phase3LifecycleTests: XCTestCase {
         let manifest = try ManifestLoader.load(
             manifestDir: repoRoot.appendingPathComponent("examples/starlight-odyssey"),
             platform: "macos",
-            stdCatalogPath: repoRoot.appendingPathComponent("core/std_controls.json")
+            stdCatalogURL: repoRoot.appendingPathComponent("core/std_controls.json")
         )
         try withTempDir { td in
             let dataDir = td.appendingPathComponent("data")

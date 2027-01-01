@@ -180,7 +180,7 @@ public enum UITreeBuilder {
                 id: "hosting_mode",
                 ruleKey: nil,
                 type: "choice",
-                title: ui["ui.hosting.mode"] ?? "Game Mode",
+                title: ManifestLoader.uiText(ui, "ui.hosting.mode"),
                 subtitle: activeMode?.help ?? "",
                 visible: true,
                 enabled: true,
@@ -198,7 +198,7 @@ public enum UITreeBuilder {
                 id: "hosting_world",
                 ruleKey: nil,
                 type: "choice",
-                title: ui["ui.hosting.world"] ?? "World",
+                title: ManifestLoader.uiText(ui, "ui.hosting.world"),
                 subtitle: "",
                 visible: activeMode?.picksWorld ?? false,
                 enabled: true,
@@ -217,7 +217,7 @@ public enum UITreeBuilder {
         var sections: [SynthesizedSection] = [
             SynthesizedSection(
                 id: "session",
-                title: ui["ui.hosting.section_session"] ?? "Session Setup",
+                title: ManifestLoader.uiText(ui, "ui.hosting.section_session"),
                 subtitle: "",
                 visible: true,
                 controls: sessionControls
@@ -244,7 +244,7 @@ public enum UITreeBuilder {
         for gk in groupOrder {
             guard let rules = groupedRules[gk], !rules.isEmpty else { continue }
             let secId = groupsByKey[gk]?.id ?? "general"
-            let secTitle = groupsByKey[gk]?.title ?? (ui["ui.hosting.section_session"] ?? "Session Setup")
+            let secTitle = groupsByKey[gk]?.title ?? (ManifestLoader.uiText(ui, "ui.hosting.section_session"))
             let ctrls = rules.map { rule -> SynthesizedControl in
                 let vis = rule.modes.isEmpty || rule.modes.contains(activeModeId)
                 return SynthesizedControl(
@@ -290,8 +290,8 @@ public enum UITreeBuilder {
         let detected = detectGameEditionStatus(session: session)
         let ready = gameReady ?? detected.ready
         let statusTitle = ready
-            ? (ui["ui.home.status.ready"] ?? "Ready to launch")
-            : (ui["ui.home.status.missing_game"] ?? "No game folder selected")
+            ? (ManifestLoader.uiText(ui, "ui.home.status.ready"))
+            : (ManifestLoader.uiText(ui, "ui.home.status.missing_game"))
         let statusSub = ready ? (editionSubtitle ?? detected.subtitle) : ""
 
         var navItems: [[String: Any]] = []
@@ -437,13 +437,13 @@ public enum UITreeBuilder {
             "navigation": navItems,
             "backButton": [
                 "visible": true,
-                "label": ui["ui.nav.back"] ?? "Back",
-                "accessibleLabel": ui["ui.nav.back"] ?? "Back",
+                "label": ManifestLoader.uiText(ui, "ui.nav.back"),
+                "accessibleLabel": ManifestLoader.uiText(ui, "ui.nav.back"),
             ],
             "search": [
                 "visible": true,
-                "placeholder": ui["ui.search.placeholder"] ?? "Search settings",
-                "accessibleLabel": ui["ui.search.placeholder"] ?? "Search settings",
+                "placeholder": ManifestLoader.uiText(ui, "ui.search.placeholder"),
+                "accessibleLabel": ManifestLoader.uiText(ui, "ui.search.placeholder"),
             ],
             "home": [
                 "hero": [
@@ -451,7 +451,7 @@ public enum UITreeBuilder {
                     "eyebrow": manifest.productEyebrow,
                     "subtitle": manifest.productSubtitle,
                     "version": manifest.productVersion,
-                    "menuLabel": ui["ui.home.menu"] ?? "Menu",
+                    "menuLabel": ManifestLoader.uiText(ui, "ui.home.menu"),
                     "tabOrder": 0,
                     "accessibleLabel": "\(manifest.productName) v\(manifest.productVersion)".trimmingCharacters(in: .whitespaces),
                 ],
@@ -472,9 +472,9 @@ public enum UITreeBuilder {
                 "gameCopyFooter": [
                     "statusTitle": statusTitle,
                     "statusSubtitle": statusSub,
-                    "buttonLabel": ui["ui.home.choose_game"] ?? "Choose Game",
+                    "buttonLabel": ManifestLoader.uiText(ui, "ui.home.choose_game"),
                     "tabOrder": homeOrder,
-                    "accessibleLabel": ui["ui.home.choose_game"] ?? "Choose Game",
+                    "accessibleLabel": ManifestLoader.uiText(ui, "ui.home.choose_game"),
                     "accessibleDescription": statusSub,
                 ],
             ],

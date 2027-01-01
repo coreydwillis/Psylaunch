@@ -366,7 +366,7 @@ public enum GameInstaller {
         invokeAdapter: Bool = false
     ) -> EditionVerification {
         let ui = manifest.uiStrings
-        let missingTitle = ui["ui.home.status.missing_game"] ?? "No game folder selected"
+        let missingTitle = ManifestLoader.uiText(ui, "ui.home.status.missing_game")
         guard let gameDir else {
             return EditionVerification(ready: false, status: "missing", editionId: nil, title: missingTitle, subtitle: "", missingFiles: [])
         }
@@ -383,15 +383,15 @@ public enum GameInstaller {
             let summary = (dict["summary"] as? String) ?? ""
             let label = edId.flatMap { manifest.editions[$0] } ?? summary
             if st == "supported" {
-                return EditionVerification(ready: true, status: st, editionId: edId, title: ui["ui.home.status.ready"] ?? "Ready to launch", subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
+                return EditionVerification(ready: true, status: st, editionId: edId, title: ManifestLoader.uiText(ui, "ui.home.status.ready"), subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
             }
             if st == "compatible" {
-                return EditionVerification(ready: true, status: st, editionId: edId, title: ui["ui.home.status.compatible"] ?? "Compatible game copy", subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
+                return EditionVerification(ready: true, status: st, editionId: edId, title: ManifestLoader.uiText(ui, "ui.home.status.compatible"), subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
             }
             if st == "unsupported" {
-                return EditionVerification(ready: false, status: st, editionId: edId, title: ui["ui.home.status.unsupported"] ?? "Unsupported or encrypted game copy", subtitle: label.isEmpty ? summary : label, missingFiles: [])
+                return EditionVerification(ready: false, status: st, editionId: edId, title: ManifestLoader.uiText(ui, "ui.home.status.unsupported"), subtitle: label.isEmpty ? summary : label, missingFiles: [])
             }
-            return EditionVerification(ready: true, status: "unknown", editionId: nil, title: ui["ui.home.status.unknown_edition"] ?? "Unverified game copy", subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
+            return EditionVerification(ready: true, status: "unknown", editionId: nil, title: ManifestLoader.uiText(ui, "ui.home.status.unknown_edition"), subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
         }
 
         let inst = manifest.capabilities["installer"] as? [String: Any]
@@ -430,9 +430,9 @@ public enum GameInstaller {
             return makeEditionResult(first, manifest: manifest)
         }
         if !hashed.isEmpty {
-            return EditionVerification(ready: true, status: "unknown", editionId: nil, title: ui["ui.home.status.unknown_edition"] ?? "Unverified game copy", subtitle: "<GAME_DIR>", missingFiles: [])
+            return EditionVerification(ready: true, status: "unknown", editionId: nil, title: ManifestLoader.uiText(ui, "ui.home.status.unknown_edition"), subtitle: "<GAME_DIR>", missingFiles: [])
         }
-        return EditionVerification(ready: true, status: "supported", editionId: nil, title: ui["ui.home.status.ready"] ?? "Ready to launch", subtitle: "<GAME_DIR>", missingFiles: [])
+        return EditionVerification(ready: true, status: "supported", editionId: nil, title: ManifestLoader.uiText(ui, "ui.home.status.ready"), subtitle: "<GAME_DIR>", missingFiles: [])
     }
 
     private static func makeEditionResult(_ ed: [String: Any], manifest: ResolvedManifest) -> EditionVerification {
@@ -441,12 +441,12 @@ public enum GameInstaller {
         let label = manifest.editions[edId] ?? edId
         let st = (ed["status"] as? String) ?? "supported"
         if st == "supported" {
-            return EditionVerification(ready: true, status: "supported", editionId: edId, title: ui["ui.home.status.ready"] ?? "Ready to launch", subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
+            return EditionVerification(ready: true, status: "supported", editionId: edId, title: ManifestLoader.uiText(ui, "ui.home.status.ready"), subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
         }
         if st == "compatible" {
-            return EditionVerification(ready: true, status: "compatible", editionId: edId, title: ui["ui.home.status.compatible"] ?? "Compatible game copy", subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
+            return EditionVerification(ready: true, status: "compatible", editionId: edId, title: ManifestLoader.uiText(ui, "ui.home.status.compatible"), subtitle: label.isEmpty ? "<GAME_DIR>" : label, missingFiles: [])
         }
-        return EditionVerification(ready: false, status: "unsupported", editionId: edId, title: ui["ui.home.status.unsupported"] ?? "Unsupported or encrypted game copy", subtitle: label, missingFiles: [])
+        return EditionVerification(ready: false, status: "unsupported", editionId: edId, title: ManifestLoader.uiText(ui, "ui.home.status.unsupported"), subtitle: label, missingFiles: [])
     }
 
     public static let maxGogBinParts = 128

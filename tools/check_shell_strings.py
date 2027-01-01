@@ -34,17 +34,17 @@ FALLBACK_PATTERNS = (
     (re.compile(r'\bui\(\s*"ui\.[^"]+"\s*,\s*fallback:'), "Swift ui(..., fallback: ...)"),
     (re.compile(r'\bUi\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*,\s*)?"ui\.[^"]+"\s*,\s*"'), "C# Ui(..., \"...\") fallback"),
     (re.compile(r'\b(?:self\.ui|ui|ui_strings)\.get\(\s*["\']ui\.[^"\']+["\']\s*,\s*["\']'), "Python ui.get(..., \"...\") fallback"),
-    (re.compile(r'\buiStrings\[\s*"ui\.[^"]+"\s*\]\s*\?\?'), "Swift uiStrings[...] ?? fallback"),
+    (re.compile(r'\b(?:ui|uiStrings)\[\s*"ui\.[^"]+"\s*\]\s*\?\?'), "Swift ui/uiStrings[...] ?? fallback"),
     (re.compile(r'\b(?:TryGetValue|ContainsKey)\(\s*"ui\.'), "C# uiStrings fallback check"),
 )
 
 # UI literal patterns across the 3 OS shells.
 UI_LITERAL_PATTERNS = (
     # Linux GTK4 / libadwaita
-    (re.compile(r'\bGtk\.(?:Button|Label|ToggleButton|CheckButton|Window)\([^)]*\b(?:label|title)\s*=\s*f?(["\'])([^"\']*)\1'), "GTK widget literal"),
-    (re.compile(r'\bGtk\.Entry\([^)]*\bplaceholder_text\s*=\s*f?(["\'])([^"\']*)\1'), "GTK Entry placeholder literal"),
+    (re.compile(r'\bGtk\.(?:Button|Label|ToggleButton|CheckButton|Window|MenuButton|FileDialog)\([^)]*\b(?:label|title)\s*=\s*f?(["\'])([^"\']*)\1'), "GTK widget literal"),
+    (re.compile(r'\bGtk\.(?:Entry|SearchEntry)\([^)]*\bplaceholder_text\s*=\s*f?(["\'])([^"\']*)\1'), "GTK Entry placeholder literal"),
     (re.compile(r'\bAdw\.(?:ActionRow|EntryRow|PasswordEntryRow|SwitchRow|SpinRow|ComboRow|PreferencesGroup|Banner|AlertDialog)\([^)]*\b(?:title|subtitle)\s*=\s*f?(["\'])([^"\']*)\1'), "Adw widget literal"),
-    (re.compile(r'\.set_(?:label|title|subtitle|placeholder_text)\(\s*f?(["\'])([^"\']*)\1'), "GTK/Adw setter literal"),
+    (re.compile(r'\.set_(?:label|title|subtitle|placeholder_text|name)\(\s*f?(["\'])([^"\']*)\1'), "GTK/Adw setter literal"),
     # macOS SwiftUI / AppKit
     (re.compile(r'\b(?:Text|Button|TextField|Label)\(\s*(?:"([^"]*)"|([A-Za-z_]+:\s*"([^"]*)"))'), "SwiftUI control literal"),
     (re.compile(r'\b(?:messageText|informativeText)\s*=\s*"([^"]*)"'), "NSAlert literal"),

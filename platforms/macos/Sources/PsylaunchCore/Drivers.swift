@@ -883,11 +883,19 @@ public final class RuntimeSession {
                 throw AdapterError(res.errorMessage ?? "build_launch_plan failed")
             }
             executable = (body["executable"] as? String) ?? ""
-            args = (body["args"] as? [String]) ?? []
+            let rawArgs = (body["args"] as? [String]) ?? []
             if let bodyCwd = body["cwd"] as? String, !bodyCwd.isEmpty { cwd = bodyCwd }
+            var rawEnv: [String: String] = [:]
             if let bodyEnv = body["env"] as? [String: Any] {
-                for (k, v) in bodyEnv { env[k] = String(describing: v) }
+                for (k, v) in bodyEnv { rawEnv[k] = String(describing: v) }
             }
+            for secVal in secretMap.values where !secVal.isEmpty {
+                if rawArgs.contains(where: { $0.contains(secVal) }) || rawEnv.values.contains(where: { $0.contains(secVal) }) {
+                    throw AdapterError("Adapter launch plan leaked a secret value into args or env")
+                }
+            }
+            args = rawArgs
+            for (k, v) in rawEnv { env[k] = v }
             warnings = (body["preflightWarnings"] as? [String]) ?? []
         }
 

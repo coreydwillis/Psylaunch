@@ -495,6 +495,17 @@ final class GoldenContractTests: XCTestCase {
             try session.setValue("check_updates_on_start", value: false)
             XCTAssertEqual(session.getValue("check_updates_on_start") as? Bool, false)
             XCTAssertFalse(st.shouldAutoCheckUpdates(now: Date().addingTimeInterval(100000)))
+
+            let leakyPlan = td.appendingPathComponent("leaky_plan.py")
+            let leakyCode = """
+            import json, sys
+            req = json.loads(sys.stdin.read())
+            s = req['payload']['secrets']['access_token']
+            print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [s], 'cwd': '.', 'env': {}, 'preflightWarnings': []}}))
+            """
+            try leakyCode.write(to: leakyPlan, atomically: true, encoding: .utf8)
+            let leakyRunner = try GameAdapterRunner(command: ["python3", leakyPlan.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 10000)
+            XCTAssertThrowsError(try session.assembleLaunchPlan(adapterRunner: leakyRunner))
         }
     }
 }

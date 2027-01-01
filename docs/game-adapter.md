@@ -65,7 +65,7 @@ When invoking `build_launch_plan`, the launcher passes:
 - `payload.launchMode`: declared mode from `home.launchModes` (such as `"default"`, `"multiplayer_join"`, or `"multiplayer_host"`).
 - `payload.hosting`: when `launchMode` is `"multiplayer_host"` (or hosting options exist), includes `{ "mode", "world", "rules" }` with `rules` filtered to rules visible for the active hosting mode.
 - `payload.invite`: optional invite metadata object when joining a session.
-- `secrets`: a key/value map of `secret` controls sent over `stdin` only. Never place secret values in `args`, `env`, `preflightWarnings`, logs, UI-tree dumps, or Problem Reports.
+- `payload.secrets`: a key/value map of `secret` controls sent over `stdin` only. Never place secret values in `args`, `env`, `preflightWarnings`, logs, UI-tree dumps, or Problem Reports.
 
 ### Secret Redaction
 - Never echo values of `secret` controls (such as room passwords or API tokens) back in `stdout` messages, `stderr` logs, `preflightWarnings` or Problem Reports.

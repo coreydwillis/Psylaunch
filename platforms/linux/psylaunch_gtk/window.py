@@ -849,8 +849,17 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             try:
                 found = check_for_updates(repo, cur_tag, asset_prefix=prefix, include_prereleases=include_pre)
             except Exception as exc:
-                if not quiet:
-                    GLib.idle_add(self._set_status, str(exc))
+                def _on_err(msg: str = str(exc)) -> bool:
+                    if quiet:
+                        try:
+                            self.session.launcher_state.set_last_update_check_utc()
+                        except Exception:
+                            pass
+                    else:
+                        self._set_status(msg)
+                    return False
+
+                GLib.idle_add(_on_err)
                 return
 
             def _apply() -> bool:

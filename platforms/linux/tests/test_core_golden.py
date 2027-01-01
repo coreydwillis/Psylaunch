@@ -499,6 +499,18 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertFalse(session.get_value("check_updates_on_start"))
             self.assertFalse(st.should_auto_check_updates(now_utc=time.time() + 100000))
 
+            leaky_plan = root / "leaky_plan.py"
+            leaky_plan.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "s = req['payload']['secrets']['access_token']\n"
+                "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [s], 'cwd': '.', 'env': {}, 'preflightWarnings': []}}))\n",
+                encoding="utf-8",
+            )
+            leaky_runner = GameAdapterRunner([sys.executable, str(leaky_plan)], root)
+            with self.assertRaises(RuntimeError):
+                session.assemble_launch_plan(leaky_runner)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -261,9 +261,12 @@ final class LauncherViewModel: ObservableObject {
                     }
                 }
             } catch {
-                if !quiet {
-                    Task { @MainActor in
-                        self?.statusMessage = error.localizedDescription
+                Task { @MainActor in
+                    guard let self else { return }
+                    if quiet {
+                        try? self.session.launcherState.setLastUpdateCheckUtc()
+                    } else {
+                        self.statusMessage = error.localizedDescription
                     }
                 }
             }

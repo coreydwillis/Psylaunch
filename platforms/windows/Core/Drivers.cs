@@ -1086,6 +1086,16 @@ namespace Psylaunch
                 if (res.Result.TryGetValue("env", out envObj) && envObj is IDictionary<string, object>)
                     foreach (var kv in (IDictionary<string, object>)envObj)
                         plan.Env[kv.Key] = Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
+                foreach (var secVal in secretMap.Values)
+                {
+                    if (string.IsNullOrEmpty(secVal)) continue;
+                    foreach (var a in plan.Args)
+                        if (a != null && a.Contains(secVal))
+                            throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
+                    foreach (var kv in plan.Env)
+                        if (kv.Value != null && kv.Value.Contains(secVal))
+                            throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
+                }
                 object warnObj;
                 if (res.Result.TryGetValue("preflightWarnings", out warnObj) && warnObj is IList<object>)
                     foreach (var w in (IList<object>)warnObj) plan.PreflightWarnings.Add(Convert.ToString(w, CultureInfo.InvariantCulture));

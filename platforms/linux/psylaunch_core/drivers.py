@@ -848,10 +848,16 @@ class RuntimeSession:
             if not result.ok or result.result is None:
                 raise RuntimeError(result.error_message or "build_launch_plan failed")
             executable = str(result.result.get("executable") or "")
-            args.extend(str(a) for a in result.result.get("args") or [])
+            raw_args = [str(a) for a in result.result.get("args") or []]
             cwd = str(result.result.get("cwd") or cwd)
-            for k, v in (result.result.get("env") or {}).items():
-                env[str(k)] = str(v)
+            raw_env = {str(k): str(v) for k, v in (result.result.get("env") or {}).items()}
+            for sec_val in secret_map.values():
+                if not sec_val:
+                    continue
+                if any(sec_val in a for a in raw_args) or any(sec_val in v for v in raw_env.values()):
+                    raise RuntimeError("Adapter launch plan leaked a secret value into args or env")
+            args.extend(raw_args)
+            env.update(raw_env)
             warnings.extend(str(w) for w in result.result.get("preflightWarnings") or [])
 
         for tab in self.manifest.tabs:

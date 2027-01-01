@@ -911,6 +911,19 @@ namespace PsylaunchTests
                 session.SetValue("check_updates_on_start", false);
                 Assert(Equals(session.GetValue("check_updates_on_start"), false), "Toggle value mismatch");
                 Assert(!st.ShouldAutoCheckUpdates(DateTime.UtcNow.AddDays(2)), "Disabled toggle should block startup check");
+
+                string leakyPlan = Path.Combine(td, "leaky_plan.py");
+                File.WriteAllText(leakyPlan,
+                    "import json, sys\n" +
+                    "req = json.loads(sys.stdin.read())\n" +
+                    "s = req['payload']['secrets']['access_token']\n" +
+                    "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [s], 'cwd': '.', 'env': {}, 'preflightWarnings': []}}))\n",
+                    new UTF8Encoding(false));
+                var leakyRunner = new GameAdapterRunner(new[] { "python3", leakyPlan }, td, "windows", "native", 10000);
+                bool threw = false;
+                try { session.AssembleLaunchPlan(leakyRunner); }
+                catch (InvalidOperationException) { threw = true; }
+                Assert(threw, "Expected AssembleLaunchPlan to reject leaked secret in args");
             });
             Console.WriteLine("PASS launch_context_and_update_throttle");
         }

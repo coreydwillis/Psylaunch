@@ -754,8 +754,14 @@ namespace Psylaunch.Shell
                 }
                 catch (Exception ex)
                 {
-                    if (quiet || IsDisposed || !IsHandleCreated) return;
-                    BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (quiet)
+                            try { _session.State.SetLastUpdateCheckUtc(); } catch { }
+                        else
+                            SetStatus(ex.Message);
+                    }));
                 }
             }) { IsBackground = true };
             t.Start();

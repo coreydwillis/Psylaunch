@@ -23,7 +23,9 @@
         "on_setting_changed",
         "run_action",
         "build_launch_plan",
-        "list_prompt_packs"
+        "list_prompt_packs",
+        "read_settings",
+        "list_local_rooms"
       ]
     },
     "request": {
@@ -157,8 +159,41 @@
             },
             {
               "$ref": "#/$defs/listPromptPacksResult"
+            },
+            {
+              "$ref": "#/$defs/readSettingsResult"
+            },
+            {
+              "$ref": "#/$defs/listLocalRoomsResult"
             }
           ]
+        }
+      }
+    },
+    "readSettingsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "settings"
+      ],
+      "properties": {
+        "settings": {
+          "type": "object"
+        }
+      }
+    },
+    "listLocalRoomsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rooms"
+      ],
+      "properties": {
+        "rooms": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },
@@ -365,6 +400,9 @@
           "type": "string"
         },
         "needsRestart": {
+          "type": "boolean"
+        },
+        "refreshSettings": {
           "type": "boolean"
         }
       }

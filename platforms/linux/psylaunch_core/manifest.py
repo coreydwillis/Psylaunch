@@ -87,6 +87,8 @@ class ControlSpec:
     presets: tuple[RebindPresetSpec, ...] = ()
     binding_control_id: str | None = None
     callouts: dict[str, str] = field(default_factory=dict)
+    link_key: str | None = None
+    subtitle_preview: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -148,10 +150,22 @@ class HomeSpec:
 
 
 @dataclass(frozen=True)
+class HostingSessionFields:
+    show_room_name: bool = True
+    show_visibility: bool = True
+    show_room_code: bool = True
+    show_password: bool = True
+    show_port: bool = True
+    show_save_slot: bool = True
+    default_port: int = 27777
+
+
+@dataclass(frozen=True)
 class HostingGroupSpec:
     id: str
     title_key: str
     title: str
+    use_mode_title: bool = False
 
 
 @dataclass(frozen=True)
@@ -160,6 +174,8 @@ class HostingModeSpec:
     name: str
     help: str
     picks_world: bool
+    world_visible_when_rule: str = ""
+    world_visible_when_equals: Any = None
 
 
 @dataclass(frozen=True)
@@ -183,6 +199,7 @@ class HostingRuleSpec:
     whole: bool
     choices: tuple[ChoiceOption, ...]
     modes: tuple[str, ...]
+    mode_defaults: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -191,6 +208,7 @@ class HostingSpec:
     modes: tuple[HostingModeSpec, ...]
     worlds: tuple[HostingWorldSpec, ...]
     rules: tuple[HostingRuleSpec, ...]
+    session_fields: HostingSessionFields = field(default_factory=HostingSessionFields)
 
 
 @dataclass(frozen=True)
@@ -487,23 +505,44 @@ def load_manifest(
     hosting_rel = launcher.get("hostingOptionsFile")
     if hosting_rel:
         hosting_options = _load_json_file(resolve_safe_path(manifest_root, hosting_rel, "hostingOptionsFile"))
+        raw_sf = hosting_options.get("sessionFields") if isinstance(hosting_options.get("sessionFields"), dict) else {}
+        def_port = raw_sf.get("defaultPort")
+        sf = HostingSessionFields(
+            show_room_name=bool(raw_sf.get("showRoomName", True)),
+            show_visibility=bool(raw_sf.get("showVisibility", True)),
+            show_room_code=bool(raw_sf.get("showRoomCode", True)),
+            show_password=bool(raw_sf.get("showPassword", True)),
+            show_port=bool(raw_sf.get("showPort", True)),
+            show_save_slot=bool(raw_sf.get("showSaveSlot", True)),
+            default_port=int(def_port) if isinstance(def_port, int) and not isinstance(def_port, bool) and 1 <= def_port <= 65535 else 27777,
+        )
         h_groups: list[HostingGroupSpec] = []
         for g in hosting_options.get("groups") or []:
             if isinstance(g, dict):
                 g_tk = str(g.get("titleKey") or "")
                 g_title, _ = _string_entry(g_tk, strings, std_strings, False)
-                h_groups.append(HostingGroupSpec(id=str(g.get("id") or ""), title_key=g_tk, title=g_title))
+                h_groups.append(
+                    HostingGroupSpec(
+                        id=str(g.get("id") or ""),
+                        title_key=g_tk,
+                        title=g_title,
+                        use_mode_title=bool(g.get("useModeTitle", False)),
+                    )
+                )
         h_modes: list[HostingModeSpec] = []
         for m in hosting_options.get("modes") or []:
             if isinstance(m, dict):
                 m_name, _ = _string_entry(str(m.get("nameKey") or ""), strings, std_strings, False)
                 m_help = _string_entry(str(m["helpKey"]), strings, std_strings, False)[0] if m.get("helpKey") else ""
+                wvw = m.get("worldVisibleWhen") if isinstance(m.get("worldVisibleWhen"), dict) else {}
                 h_modes.append(
                     HostingModeSpec(
                         id=str(m.get("id") or ""),
                         name=m_name,
                         help=m_help,
                         picks_world=bool(m.get("picksWorld", False)),
+                        world_visible_when_rule=str(wvw.get("rule") or ""),
+                        world_visible_when_equals=wvw.get("equals"),
                     )
                 )
         h_worlds: list[HostingWorldSpec] = []
@@ -529,6 +568,8 @@ def load_manifest(
                     continue
                 olabel, _ = _string_entry(str(opt.get("labelKey") or ""), strings, std_strings, False)
                 r_choices.append(ChoiceOption(value=opt.get("value"), label=olabel))
+            raw_md = r.get("modeDefaults")
+            m_defs = {str(k): v for k, v in raw_md.items()} if isinstance(raw_md, dict) else {}
             h_rules.append(
                 HostingRuleSpec(
                     key=str(r.get("key") or ""),
@@ -543,6 +584,7 @@ def load_manifest(
                     whole=bool(r.get("whole", False)),
                     choices=tuple(r_choices),
                     modes=tuple(str(mid) for mid in r.get("modes") or []),
+                    mode_defaults=m_defs,
                 )
             )
         hosting_spec = HostingSpec(
@@ -550,6 +592,7 @@ def load_manifest(
             modes=tuple(h_modes),
             worlds=tuple(h_worlds),
             rules=tuple(h_rules),
+            session_fields=sf,
         )
 
     tabs: list[TabSpec] = []
@@ -664,6 +707,28 @@ def load_manifest(
                         kws.extend(ckws)
                         callouts[str(ck)] = cval
 
+                resolved_bind: dict[str, Any] | None = None
+                bbp = merged.get("bindByPlatform")
+                if isinstance(bbp, dict) and isinstance(bbp.get(platform), dict):
+                    resolved_bind = dict(bbp[platform])
+                elif isinstance(merged.get("bind"), dict):
+                    resolved_bind = dict(merged["bind"])
+
+                sub_preview: dict[str, str] | None = None
+                raw_sp = merged.get("subtitlePreview")
+                if isinstance(raw_sp, dict):
+                    speaker_txt, _ = _string_entry(str(raw_sp.get("speakerKey") or ""), strings, std_strings, False)
+                    sample_txt, _ = _string_entry(str(raw_sp.get("sampleKey") or ""), strings, std_strings, False)
+                    sub_preview = {
+                        "speaker": speaker_txt,
+                        "sample": sample_txt,
+                        "enabledControlId": str(raw_sp.get("enabledControlId") or ""),
+                        "colorControlId": str(raw_sp.get("colorControlId") or ""),
+                        "colorPresetControlId": str(raw_sp.get("colorPresetControlId") or ""),
+                        "sizeControlId": str(raw_sp.get("sizeControlId") or ""),
+                        "backgroundControlId": str(raw_sp.get("backgroundControlId") or ""),
+                    }
+
                 spec = ControlSpec(
                     id=str(merged["id"]),
                     type=str(merged["type"]),
@@ -676,7 +741,7 @@ def load_manifest(
                     step=merged.get("step"),
                     choices=tuple(choices),
                     dynamic_source=dyn_src,
-                    bind=dict(merged["bind"]) if isinstance(merged.get("bind"), dict) else None,
+                    bind=resolved_bind,
                     visible_when=merged.get("visibleWhen"),
                     enabled_when=merged.get("enabledWhen"),
                     builtin_action=merged.get("builtinAction"),
@@ -689,6 +754,8 @@ def load_manifest(
                     presets=tuple(rebind_presets),
                     binding_control_id=merged.get("bindingControlId"),
                     callouts=callouts,
+                    link_key=str(merged["linkKey"]) if merged.get("linkKey") else None,
+                    subtitle_preview=sub_preview,
                 )
                 controls.append(spec)
                 controls_by_id[spec.id] = spec

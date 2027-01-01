@@ -72,7 +72,24 @@ class JsonSchemaTests(unittest.TestCase):
             fixture = json.loads((DEMO_DIR / fixture_name).read_text(encoding="utf-8"))
             Draft202012Validator(schema).validate(fixture)
 
+        for mock_name, str_files in (
+            ("mock-brain-tumbler", ("strings.json",)),
+            ("mock-dcote", ("strings.json", "strings.de.json", "strings.ja.json")),
+        ):
+            mock_dir = ROOT / "tests" / "fixtures" / mock_name
+            for schema_name, fixture_name in (
+                ("launcher.schema.json", "launcher.json"),
+                ("hosting-options.schema.json", "hosting-options.json"),
+            ):
+                schema = json.loads((SCHEMAS_DIR / schema_name).read_text(encoding="utf-8"))
+                fixture = json.loads((mock_dir / fixture_name).read_text(encoding="utf-8"))
+                Draft202012Validator(schema).validate(fixture)
+            strings_schema = json.loads((SCHEMAS_DIR / "strings.schema.json").read_text(encoding="utf-8"))
+            for sf in str_files:
+                Draft202012Validator(strings_schema).validate(json.loads((mock_dir / sf).read_text(encoding="utf-8")))
+
         adapter_schema = json.loads((SCHEMAS_DIR / "game-adapter.schema.json").read_text(encoding="utf-8"))
+        defs = adapter_schema["$defs"]
         root_validator = Draft202012Validator(adapter_schema)
         self.assertFalse(root_validator.is_valid({"unrelated": True}))
         self.assertFalse(root_validator.is_valid({"protocolVersion": 1, "ok": True, "result": {}}))
@@ -97,6 +114,11 @@ class JsonSchemaTests(unittest.TestCase):
                     },
                 }
             )
+        )
+        Draft202012Validator({"$defs": defs, "$ref": "#/$defs/readSettingsResult"}).validate({"settings": {"a": 1}})
+        Draft202012Validator({"$defs": defs, "$ref": "#/$defs/listLocalRoomsResult"}).validate({"rooms": [{"code": "LAN-1"}]})
+        Draft202012Validator({"$defs": defs, "$ref": "#/$defs/onSettingChangedResult"}).validate(
+            {"applied": True, "message": "ok", "needsRestart": False, "refreshSettings": True}
         )
 
         theme_schema = json.loads((SCHEMAS_DIR / "theme-tokens.schema.json").read_text(encoding="utf-8"))

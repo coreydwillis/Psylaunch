@@ -157,10 +157,21 @@ def _icon_name(key: str) -> str:
     return {
         "home": "go-home-symbolic",
         "display": "video-display-symbolic",
+        "graphics": "applications-graphics-symbolic",
+        "audio": "audio-speakers-symbolic",
         "controller": "input-gaming-symbolic",
+        "keyboard": "input-keyboard-symbolic",
+        "accessibility": "preferences-desktop-accessibility-symbolic",
+        "gameplay": "applications-games-symbolic",
+        "fixes": "applications-engineering-symbolic",
+        "cheats": "starred-symbolic",
+        "mods": "application-x-addon-symbolic",
+        "launch": "media-playback-start-symbolic",
         "people": "system-users-symbolic",
-        "settings": "emblem-system-symbolic",
         "globe": "network-workgroup-symbolic",
+        "museum": "folder-pictures-symbolic",
+        "info": "dialog-information-symbolic",
+        "settings": "emblem-system-symbolic",
     }.get(key, "applications-games-symbolic")
 
 
@@ -509,6 +520,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     actions=ctrl.actions,
                     presets=ctrl.presets,
                     callouts=ctrl.callouts,
+                    link_key=ctrl.link_key,
+                    subtitle_preview=ctrl.subtitle_preview,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
@@ -659,6 +672,17 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         header.append(join_btn)
         col.append(header)
 
+        direct_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        direct_entry = Gtk.Entry(placeholder_text=self.ui["ui.browser.direct_placeholder"], hexpand=True)
+        direct_entry.update_property([Gtk.AccessibleProperty.LABEL], [self.ui["ui.browser.direct_placeholder"]])
+        direct_btn = Gtk.Button(label=self.ui["ui.browser.direct_join"])
+        direct_btn.connect("clicked", lambda _b: self._on_browser_direct_join())
+        direct_entry.connect("activate", lambda _e: self._on_browser_direct_join())
+        self._browser_direct_entry = direct_entry
+        direct_box.append(direct_entry)
+        direct_box.append(direct_btn)
+        col.append(direct_box)
+
         status_lbl = Gtk.Label(label=self.ui["ui.browser.empty"], xalign=0.0)
         status_lbl.add_css_class("dim-label")
         self._browser_status_lbl = status_lbl
@@ -677,6 +701,54 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._render_browser_lobbies(sample_browser_lobbies(pv), status_text="")
 
         return scroll
+
+    def _on_browser_direct_join(self) -> None:
+        entry = getattr(self, "_browser_direct_entry", None)
+        if entry is None:
+            return
+        raw = entry.get_text().strip()
+        if not raw:
+            return
+        code = ""
+        host = ""
+        port = 0
+        server = ""
+        if "@" in raw:
+            code_part, host_part = raw.split("@", 1)
+            code = code_part.strip()
+            hp = host_part.strip()
+            if ":" in hp:
+                h_str, p_str = hp.rsplit(":", 1)
+                if p_str.isdigit() and 1 <= int(p_str) <= 65535:
+                    host = h_str.strip()
+                    port = int(p_str)
+                else:
+                    host = hp
+                    port = self.session.get_hosting_port()
+            else:
+                host = hp
+                port = self.session.get_hosting_port()
+            server = f"{host}:{port}" if host else ""
+        elif ":" in raw:
+            h_str, p_str = raw.rsplit(":", 1)
+            if p_str.isdigit() and 1 <= int(p_str) <= 65535:
+                host = h_str.strip()
+                port = int(p_str)
+                server = raw
+            else:
+                code = raw
+        else:
+            code = raw
+        if code:
+            self.session.set_hosting_room_code(code)
+        invite = {
+            "code": code,
+            "host": host,
+            "port": port,
+            "server": server,
+            "source": "direct_join",
+        }
+        self._start_game(launch_mode="multiplayer_join", invite=invite)
 
     def _lobby_key(self, lobby: PsyNetLobby) -> tuple[str, str, int]:
         return (lobby.code, lobby.host_ip, lobby.port)
@@ -862,6 +934,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self.launch_btn.set_sensitive(False)
         self.launch_title_lbl.set_label(launch_label)
         self.launch_btn.update_property([Gtk.AccessibleProperty.LABEL], [launch_label])
+
+        cur_page = self.stack.get_visible_child_name()
+        if cur_page and cur_page != "home":
+            cur_tab = self.manifest.tab_by_id(cur_page)
+            if cur_tab is not None and not self.session.is_visible(cur_tab.visible_when):
+                fallback = next((t.id for t in self.manifest.tabs if self.session.is_visible(t.visible_when)), "home")
+                self.show_page(fallback)
 
     def _set_status(self, message: str) -> None:
         if self._status_bar_label is not None:
@@ -1078,7 +1157,21 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if not query:
             self.search_results_list.set_visible(False)
             return
-        hits = search_settings(self.manifest, query, limit=12)
+        raw_hits = search_settings(self.manifest, query, limit=24)
+        hits = []
+        for hit in raw_hits:
+            tab = self.manifest.tab_by_id(hit.tab_id)
+            if tab is None or not self.session.is_visible(tab.visible_when):
+                continue
+            sec = next((s for s in tab.sections if s.id == hit.section_id), None)
+            if sec is None or not self.session.is_visible(sec.visible_when):
+                continue
+            ctrl = next((c for c in sec.controls if c.id == hit.control_id), None)
+            if ctrl is None or not self.session.is_visible(ctrl.visible_when):
+                continue
+            hits.append(hit)
+            if len(hits) >= 12:
+                break
         if not hits:
             empty = Gtk.ListBoxRow(sensitive=False)
             empty.set_child(Gtk.Label(label=self.ui["ui.search.empty"], xalign=0.0))
@@ -1130,8 +1223,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             payload={"actionId": action_id},
             secrets=self.session.collect_secret_values(),
         )
-        if res.ok and res.result and res.result.get("message"):
-            self._set_status(str(res.result["message"]))
+        if res.ok and res.result:
+            if res.result.get("message"):
+                self._set_status(str(res.result["message"]))
+            if res.result.get("refreshSettings"):
+                self.session.reload_all_stores()
+                self._refresh_all()
         elif not res.ok:
             self._set_status(res.error_message or "")
 
@@ -1145,6 +1242,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._on_generate_problem_report()
         elif binding.builtin_action == "check_for_updates":
             self._on_check_for_updates()
+        elif binding.builtin_action == "open_link":
+            links = self.manifest.product.get("links") or {}
+            target = links.get(binding.link_key, "") if binding.link_key else ""
+            if isinstance(target, str) and target.startswith("https://"):
+                Gio.AppInfo.launch_default_for_uri(target, None)
         elif binding.action_id in ("prepare_install", "prepare_recomp") and self.runner is not None:
             self.start_preparation()
         elif binding.action_id and self.runner is not None:
@@ -1156,8 +1258,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 payload={"actionId": binding.action_id},
                 secrets=self.session.collect_secret_values(),
             )
-            if res.ok and res.result and res.result.get("message"):
-                self._set_status(str(res.result["message"]))
+            if res.ok and res.result:
+                if res.result.get("message"):
+                    self._set_status(str(res.result["message"]))
+                if res.result.get("refreshSettings"):
+                    self.session.reload_all_stores()
+                    self._refresh_all()
             elif not res.ok:
                 self._set_status(res.error_message or "")
 

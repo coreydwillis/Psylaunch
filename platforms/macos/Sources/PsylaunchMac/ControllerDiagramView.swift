@@ -5,12 +5,14 @@ struct ControllerDiagramView: View {
     let title: String
     let uiStrings: [String: String]
     let callouts: [String: String]
+    let defaultPlayStation: Bool
     @State private var playstation: Bool
 
     init(title: String, uiStrings: [String: String], callouts: [String: String], defaultPlayStation: Bool = false) {
         self.title = title
         self.uiStrings = uiStrings
         self.callouts = callouts
+        self.defaultPlayStation = defaultPlayStation
         self._playstation = State(initialValue: defaultPlayStation)
     }
 
@@ -226,5 +228,8 @@ struct ControllerDiagramView: View {
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor))
         .cornerRadius(8)
+        .onChange(of: defaultPlayStation) { _, next in
+            playstation = next
+        }
     }
 }

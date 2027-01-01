@@ -40,6 +40,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var browserLobbies: [PsyNetLobby] = []
     @Published var browserStatus: String = ""
     @Published var selectedLobbyKey: String? = nil
+    @Published var directJoinText: String = ""
     var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
@@ -69,6 +70,7 @@ final class LauncherViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if (try? self.session.reloadExternalEdits()) == true {
+                    self.ensureActivePageVisible()
                     self.bump()
                 }
             }
@@ -93,6 +95,13 @@ final class LauncherViewModel: ObservableObject {
 
     func bump() {
         revision &+= 1
+    }
+
+    func ensureActivePageVisible() {
+        guard activePage != "home" else { return }
+        if let tab = manifest.tab(id: activePage), !session.isVisible(tab.visibleWhen) {
+            activePage = visibleTabs.first?.id ?? "home"
+        }
     }
 
     func startBackgroundDiscoveryIfNeeded() {
@@ -142,9 +151,26 @@ final class LauncherViewModel: ObservableObject {
     }
 
     var searchHits: [SearchHit] {
+        let _ = revision
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        return SettingsSearch.search(manifest: manifest, query: trimmed, limit: 12)
+        let rawHits = SettingsSearch.search(manifest: manifest, query: trimmed, limit: 24)
+        var out: [SearchHit] = []
+        for hit in rawHits {
+            guard let tab = manifest.tab(id: hit.tabId), session.isVisible(tab.visibleWhen) else { continue }
+            var foundVisible = false
+            for sec in tab.sections where session.isVisible(sec.visibleWhen) {
+                if let ctrl = sec.controls.first(where: { $0.id == hit.controlId }), session.isVisible(ctrl.visibleWhen) {
+                    foundVisible = true
+                    break
+                }
+            }
+            if foundVisible {
+                out.append(hit)
+                if out.count >= 12 { break }
+            }
+        }
+        return out
     }
 
     var visibleTabs: [TabSpec] {
@@ -175,6 +201,7 @@ final class LauncherViewModel: ObservableObject {
         } catch {
             statusMessage = error.localizedDescription
         }
+        ensureActivePageVisible()
         bump()
     }
 
@@ -212,6 +239,7 @@ final class LauncherViewModel: ObservableObject {
         } catch {
             statusMessage = error.localizedDescription
         }
+        ensureActivePageVisible()
         bump()
     }
 
@@ -427,7 +455,7 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    func runAction(builtinAction: String?, actionId: String?) {
+    func runAction(builtinAction: String?, actionId: String?, linkKey: String? = nil) {
         if builtinAction == "open_game_folder" {
             openGameFolder()
             return
@@ -444,6 +472,16 @@ final class LauncherViewModel: ObservableObject {
             checkForUpdates()
             return
         }
+        if builtinAction == "open_link" {
+            if let lk = linkKey,
+               let links = manifest.product["links"] as? [String: String],
+               let raw = links[lk],
+               let url = URL(string: raw),
+               url.scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
         if actionId == "prepare_install" || actionId == "prepare_recomp" {
             startPreparation()
             return
@@ -458,8 +496,15 @@ final class LauncherViewModel: ObservableObject {
                     payload: ["actionId": actionId],
                     secrets: session.collectSecretValues()
                 )
-                if res.ok, let msg = res.result?["message"] as? String {
-                    statusMessage = msg
+                if res.ok {
+                    if let msg = res.result?["message"] as? String {
+                        statusMessage = msg
+                    }
+                    if JsonValues.asBool(res.result?["refreshSettings"]) == true {
+                        session.reloadAllStores()
+                        ensureActivePageVisible()
+                        bump()
+                    }
                 } else if let err = res.errorMessage {
                     statusMessage = err
                 }
@@ -948,6 +993,57 @@ final class LauncherViewModel: ObservableObject {
             "port": lobby.port,
             "server": "\(lobby.hostIp):\(lobby.port)",
             "source": "room_browser"
+        ]
+        launchGame(launchMode: "multiplayer_join", invite: invite)
+    }
+
+    func directJoinLobby() {
+        let raw = directJoinText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        var code = ""
+        var host = ""
+        var port = 0
+        var server = ""
+        if let atIdx = raw.firstIndex(of: "@") {
+            code = String(raw[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let hp = String(raw[raw.index(after: atIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let colonIdx = hp.lastIndex(of: ":") {
+                let hStr = String(hp[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let pStr = String(hp[hp.index(after: colonIdx)...])
+                if let pNum = Int(pStr), pNum >= 1, pNum <= 65535 {
+                    host = hStr
+                    port = pNum
+                } else {
+                    host = hp
+                    port = session.getHostingPort()
+                }
+            } else {
+                host = hp
+                port = session.getHostingPort()
+            }
+            server = host.isEmpty ? "" : "\(host):\(port)"
+        } else if let colonIdx = raw.lastIndex(of: ":") {
+            let hStr = String(raw[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let pStr = String(raw[raw.index(after: colonIdx)...])
+            if let pNum = Int(pStr), pNum >= 1, pNum <= 65535 {
+                host = hStr
+                port = pNum
+                server = raw
+            } else {
+                code = raw
+            }
+        } else {
+            code = raw
+        }
+        if !code.isEmpty {
+            session.setHostingRoomCode(code)
+        }
+        let invite: [String: Any] = [
+            "code": code,
+            "host": host,
+            "port": port,
+            "server": server,
+            "source": "direct_join"
         ]
         launchGame(launchMode: "multiplayer_join", invite: invite)
     }

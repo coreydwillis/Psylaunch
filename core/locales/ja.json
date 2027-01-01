@@ -131,6 +131,9 @@
     "ui.browser.password_prompt": "ルームパスワードを入力",
     "ui.browser.full": "満員",
     "ui.browser.incompatible": "互換性のないバージョン",
+    "ui.browser.direct_placeholder": "ルームコードまたは host:port",
+    "ui.browser.direct_join": "コードで参加",
+    "ui.subtitle_preview.off": "字幕はオフです",
     "std.display.resolution.title": {
       "text": "解像度",
       "keywords": ["画面", "サイズ", "解像度"]
@@ -205,6 +208,11 @@
       "text": "字幕の色",
       "keywords": ["色", "コントラスト"]
     },
+    "std.accessibility.subtitle_background.title": {
+      "text": "字幕の背景",
+      "keywords": ["字幕", "背景", "不透明度", "コントラスト"]
+    },
+    "std.accessibility.subtitle_background.unit": "%",
     "std.accessibility.camera_shake.title": {
       "text": "画面の揺れ",
       "keywords": ["揺れ", "カメラ"]

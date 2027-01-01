@@ -33,6 +33,8 @@ namespace Psylaunch.Shell
         public List<RebindActionSpec> Actions { get; set; }
         public List<RebindPresetSpec> Presets { get; set; }
         public Dictionary<string, string> Callouts { get; set; }
+        public string LinkKey { get; set; }
+        public SubtitlePreviewSpec SubtitlePreview { get; set; }
     }
 
     sealed class RowCard : Panel
@@ -146,6 +148,9 @@ namespace Psylaunch.Shell
                         c.Width = Math.Min(prefW, innerW);
                     else if (c.Width > innerW)
                         c.Width = innerW;
+                    var il = c as InkLabel;
+                    if (il != null && !string.IsNullOrEmpty(il.Text))
+                        c.Height = Math.Max(Theme.S(24), MeasureTextHeight(il.Text, il.Font, c.Width));
                 }
                 rightW += c.Width + Theme.S(6);
             }
@@ -218,7 +223,7 @@ namespace Psylaunch.Shell
                 int subTop = topBlockBottom + Theme.S(8);
                 int subPanelH = SubPanel is ControllerDiagramControl
                     ? Theme.S(316)
-                    : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW);
+                    : (SubPanel is SubtitlePreviewControl ? Theme.S(104) : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW));
                 SubPanel.SetBounds(padX, subTop, innerW, subPanelH);
                 totalH = SubPanel.Bottom + padY;
             }
@@ -233,6 +238,195 @@ namespace Psylaunch.Shell
         }
     }
 
+    internal sealed class SubtitlePreviewControl : Panel
+    {
+        static readonly Dictionary<string, string> PresetHex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "original", "#E8ECEF" },
+            { "white", "#FFFFFF" },
+            { "yellow", "#FFE14D" },
+            { "green", "#7CFC8A" },
+            { "blue", "#66E0FF" },
+            { "red", "#FF6666" },
+            { "cyan", "#66E0FF" },
+            { "amber", "#F0C040" },
+        };
+
+        readonly RuntimeSession _session;
+        readonly SubtitlePreviewSpec _spec;
+        readonly Dictionary<string, string> _ui;
+
+        public SubtitlePreviewControl(RuntimeSession session, SubtitlePreviewSpec spec, Dictionary<string, string> ui)
+        {
+            _session = session;
+            _spec = spec ?? new SubtitlePreviewSpec();
+            _ui = ui ?? new Dictionary<string, string>();
+            TabStop = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        static string NormHex(object raw)
+        {
+            var str = raw as string;
+            if (string.IsNullOrEmpty(str)) return null;
+            string s = str.Trim().TrimStart('#');
+            int dummy;
+            if (s.Length == 6 && int.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out dummy))
+                return "#" + s.ToUpperInvariant();
+            return null;
+        }
+
+        static string ResolveSubtitleHex(RuntimeSession session, string presetId, string colorId)
+        {
+            if (!string.IsNullOrEmpty(presetId))
+            {
+                object pv = session.GetValue(presetId);
+                string ps = pv is string ? ((string)pv).Trim().ToLowerInvariant() : "";
+                if (ps == "custom")
+                {
+                    if (!string.IsNullOrEmpty(colorId))
+                    {
+                        string hx = NormHex(session.GetValue(colorId));
+                        if (hx != null) return hx;
+                    }
+                    return "#FFFFFF";
+                }
+                string direct = NormHex(pv);
+                if (direct != null) return direct;
+                string mapped;
+                if (PresetHex.TryGetValue(ps, out mapped)) return mapped;
+            }
+            if (!string.IsNullOrEmpty(colorId))
+            {
+                string hx = NormHex(session.GetValue(colorId));
+                if (hx != null) return hx;
+            }
+            return "#FFFFFF";
+        }
+
+        static void AddRoundRect(System.Drawing.Drawing2D.GraphicsPath path, RectangleF r, float radius)
+        {
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            if (d <= 0f) { path.AddRectangle(r); return; }
+            path.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Theme.Card);
+
+            var rect = new RectangleF(0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f);
+            using (var bgPath = new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                AddRoundRect(bgPath, rect, Theme.S(8));
+                using (var brush = new System.Drawing.Drawing2D.LinearGradientBrush(
+                    rect,
+                    Color.FromArgb(0x1C, 0x26, 0x21),
+                    Color.FromArgb(0x0F, 0x15, 0x12),
+                    45f))
+                {
+                    g.FillPath(brush, bgPath);
+                }
+            }
+
+            bool enabled = true;
+            if (!string.IsNullOrEmpty(_spec.EnabledControlId))
+            {
+                object enObj = _session.GetValue(_spec.EnabledControlId);
+                enabled = enObj is bool ? (bool)enObj : (enObj != null && !string.Equals(enObj.ToString(), "false", StringComparison.OrdinalIgnoreCase) && !string.Equals(enObj.ToString(), "0", StringComparison.Ordinal));
+            }
+
+            float maxTextW = Math.Max(Theme.S(80), ClientSize.Width - Theme.S(36));
+            if (!enabled)
+            {
+                string offText = ManifestLoader.UiText(_ui, "ui.subtitle_preview.off");
+                using (var font = new Font(FontFamily.GenericSansSerif, 12f * Theme.Scale, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var fg = new SolidBrush(Color.FromArgb(184, 230, 235, 240)))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString(offText, font, fg, new RectangleF(Theme.S(16), 0, maxTextW, ClientSize.Height), sf);
+                }
+                return;
+            }
+
+            string hex = ResolveSubtitleHex(_session, _spec.ColorPresetControlId ?? "", _spec.ColorControlId ?? "");
+            Color textColor = ControlsFactory.ParseHexColor(hex);
+
+            double sizePct = 100.0;
+            if (!string.IsNullOrEmpty(_spec.SizeControlId))
+            {
+                object szObj = _session.GetValue(_spec.SizeControlId);
+                if (MiniJson.IsNumber(szObj)) sizePct = Convert.ToDouble(szObj, CultureInfo.InvariantCulture);
+            }
+            sizePct = Math.Max(50.0, Math.Min(200.0, sizePct));
+            float fontPx = (float)Math.Max(10.0, Math.Min(26.0, 14.0 * sizePct / 100.0)) * Theme.Scale;
+
+            double bgPct = 80.0;
+            if (!string.IsNullOrEmpty(_spec.BackgroundControlId))
+            {
+                object bgObj = _session.GetValue(_spec.BackgroundControlId);
+                if (MiniJson.IsNumber(bgObj)) bgPct = Convert.ToDouble(bgObj, CultureInfo.InvariantCulture);
+            }
+            bgPct = Math.Max(0.0, Math.Min(100.0, bgPct));
+
+            string speaker = _spec.Speaker ?? "";
+            string sample = _spec.Sample ?? "";
+            string prefix = string.IsNullOrEmpty(speaker) ? "" : speaker + ": ";
+            string fullText = prefix + sample;
+
+            using (var regFont = new Font(FontFamily.GenericSansSerif, fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var boldFont = new Font(FontFamily.GenericSansSerif, fontPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var fg = new SolidBrush(textColor))
+            using (var sf = new StringFormat(StringFormatFlags.NoClip) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                SizeF prefixSz = string.IsNullOrEmpty(prefix) ? SizeF.Empty : g.MeasureString(prefix, boldFont, PointF.Empty, StringFormat.GenericTypographic);
+                SizeF sampleSz = g.MeasureString(sample, regFont, PointF.Empty, StringFormat.GenericTypographic);
+                bool singleLine = !string.IsNullOrEmpty(prefix) && (prefixSz.Width + sampleSz.Width <= maxTextW);
+                SizeF measured = singleLine
+                    ? new SizeF(prefixSz.Width + sampleSz.Width + Theme.S(4), Math.Max(prefixSz.Height, sampleSz.Height))
+                    : g.MeasureString(fullText, regFont, (int)maxTextW, sf);
+
+                float padX = Theme.S(12);
+                float padY = Theme.S(6);
+                float pillW = Math.Min(ClientSize.Width - Theme.S(16), measured.Width + padX * 2f);
+                float pillH = Math.Min(ClientSize.Height - Theme.S(12), measured.Height + padY * 2f);
+                float pillX = (ClientSize.Width - pillW) * 0.5f;
+                float pillY = (ClientSize.Height - pillH) * 0.5f;
+
+                if (bgPct > 0.0)
+                {
+                    int alpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * bgPct / 100.0)));
+                    using (var pillPath = new System.Drawing.Drawing2D.GraphicsPath())
+                    using (var pillBrush = new SolidBrush(Color.FromArgb(alpha, 0, 0, 0)))
+                    {
+                        AddRoundRect(pillPath, new RectangleF(pillX, pillY, pillW, pillH), Theme.S(6));
+                        g.FillPath(pillBrush, pillPath);
+                    }
+                }
+
+                if (singleLine)
+                {
+                    float startX = (ClientSize.Width - (prefixSz.Width + sampleSz.Width)) * 0.5f;
+                    float drawY = (ClientSize.Height - Math.Max(prefixSz.Height, sampleSz.Height)) * 0.5f;
+                    g.DrawString(prefix, boldFont, fg, new PointF(startX, drawY), StringFormat.GenericTypographic);
+                    g.DrawString(sample, regFont, fg, new PointF(startX + prefixSz.Width, drawY), StringFormat.GenericTypographic);
+                }
+                else
+                {
+                    g.DrawString(fullText, regFont, fg, new RectangleF((ClientSize.Width - maxTextW) * 0.5f, pillY, maxTextW, pillH), sf);
+                }
+            }
+        }
+    }
+
     static class ControlsFactory
     {
         static string Ui(Dictionary<string, string> ui, string key)
@@ -240,7 +434,7 @@ namespace Psylaunch.Shell
             return ManifestLoader.UiText(ui, key);
         }
 
-        static Color ParseHexColor(string hex)
+        internal static Color ParseHexColor(string hex)
         {
             if (string.IsNullOrEmpty(hex)) return Color.White;
             string s = hex.TrimStart('#');
@@ -532,11 +726,40 @@ namespace Psylaunch.Shell
                     if (cardRef == null) return;
                     var d = v as IDictionary<string, object>;
                     var l = v as IList<object>;
-                    if (d != null && d.Count > 0) cardRef.SubtitleLabel.Text = d.Count + " bindings";
-                    else if (l != null && l.Count > 0) cardRef.SubtitleLabel.Text = l.Count + " bindings";
-                    else cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(binding.Subtitle) ? binding.Subtitle : Ui(ui, "ui.rebind.default_summary");
+                    int count = d != null ? d.Count : (l != null ? l.Count : 0);
+                    if (count > 0)
+                        cardRef.SubtitleLabel.Text = ManifestLoader.UiText(
+                            ui,
+                            count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other",
+                            new KeyValuePair<string, string>("count", count.ToString(CultureInfo.InvariantCulture)));
+                    else
+                        cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(binding.Subtitle) ? binding.Subtitle : Ui(ui, "ui.rebind.default_summary");
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
                 return cardRef;
+            }
+
+            if (type == "info_row")
+            {
+                var valLbl = new InkLabel
+                {
+                    Font = Theme.Body,
+                    Ink = Ink.Secondary,
+                    TextAlign = ContentAlignment.MiddleRight,
+                    Size = new Size(Theme.S(200), Theme.S(26)),
+                    AutoSize = false,
+                };
+                var card = new RowCard(binding, null, new List<Control> { valLbl }, null, v =>
+                {
+                    valLbl.Text = v == null ? "" : Convert.ToString(v, CultureInfo.InvariantCulture);
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+                card.TabStop = true;
+                return card;
+            }
+
+            if (type == "subtitle_preview")
+            {
+                var preview = new SubtitlePreviewControl(session, binding.SubtitlePreview, ui);
+                return new RowCard(binding, preview, new List<Control>(), preview, _ => preview.Invalidate(), ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
             if (type == "ordered_list")
@@ -584,13 +807,24 @@ namespace Psylaunch.Shell
                 var entry = rawItems[i];
                 var dict = entry as IDictionary<string, object>;
                 string label;
+                string subText = "";
+                bool isWarn = false;
                 bool hasToggle = false;
                 bool enabled = true;
                 if (dict != null)
                 {
-                    object nObj, idObj, enObj;
+                    object nObj, idObj, enObj, subObj, warnObj;
                     label = dict.TryGetValue("name", out nObj) && nObj is string ? (string)nObj
                         : (dict.TryGetValue("id", out idObj) && idObj != null ? idObj.ToString() : idx.ToString(CultureInfo.InvariantCulture));
+                    var parts = new List<string>();
+                    if (dict.TryGetValue("subtitle", out subObj) && subObj is string && !string.IsNullOrEmpty((string)subObj))
+                        parts.Add((string)subObj);
+                    if (dict.TryGetValue("warning", out warnObj) && warnObj is string && !string.IsNullOrEmpty((string)warnObj))
+                    {
+                        parts.Add((string)warnObj);
+                        isWarn = true;
+                    }
+                    subText = string.Join(" | ", parts.ToArray());
                     hasToggle = true;
                     enabled = !dict.TryGetValue("enabled", out enObj) || !(enObj is bool) || (bool)enObj;
                 }
@@ -600,7 +834,7 @@ namespace Psylaunch.Shell
                 }
 
                 var row = new Panel { BackColor = Theme.CardLit };
-                var lbl = new InkLabel { Text = label, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false };
+                var lbl = new InkLabel { Text = label, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Tag = "title" };
                 var btnUp = new FluentButton { Text = Ui(ui, "ui.list.move_up"), Enabled = idx > 0 };
                 btnUp.Width = btnUp.IdealWidth(76);
                 var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down"), Enabled = idx + 1 < rawItems.Count };
@@ -622,6 +856,18 @@ namespace Psylaunch.Shell
                 };
 
                 row.Controls.Add(lbl);
+                if (!string.IsNullOrEmpty(subText))
+                {
+                    var subLbl = new InkLabel
+                    {
+                        Text = subText,
+                        Font = Theme.Caption,
+                        Ink = isWarn ? Ink.Warn : Ink.Secondary,
+                        AutoSize = false,
+                        Tag = "sub",
+                    };
+                    row.Controls.Add(subLbl);
+                }
                 if (hasToggle)
                 {
                     var sw = new ToggleSwitch { Checked = enabled, OnText = Ui(ui, "ui.value.on"), OffText = Ui(ui, "ui.value.off"), Size = new Size(Theme.S(76), Theme.S(26)) };
@@ -659,26 +905,38 @@ namespace Psylaunch.Shell
                 int innerRowW = Math.Max(Theme.S(80), width - pad * 2);
                 int controlsW = 0;
                 int maxCtrlH = 0;
+                InkLabel title = null;
+                InkLabel subLbl = null;
                 foreach (Control c in row.Controls)
                 {
-                    if (c is InkLabel) continue;
+                    var il = c as InkLabel;
+                    if (il != null)
+                    {
+                        if (string.Equals(il.Tag as string, "sub", StringComparison.Ordinal)) subLbl = il;
+                        else title = il;
+                        continue;
+                    }
                     controlsW += c.Width + Theme.S(6);
                     if (c.Height > maxCtrlH) maxCtrlH = c.Height;
                 }
                 if (controlsW > 0) controlsW -= Theme.S(6);
-                InkLabel title = null;
-                foreach (Control c in row.Controls) if (c is InkLabel) { title = (InkLabel)c; break; }
 
                 bool stackRow = controlsW > innerRowW * 60 / 100 || controlsW + Theme.S(100) > innerRowW;
                 if (stackRow)
                 {
                     int labelW = innerRowW;
                     int th = title != null ? Math.Max(Theme.S(22), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : 0;
+                    int sh = subLbl != null ? Math.Max(Theme.S(16), RowCard.MeasureTextHeight(subLbl.Text, subLbl.Font, labelW)) : 0;
                     int cy = pad;
                     if (title != null)
                     {
                         title.SetBounds(pad, cy, labelW, th);
-                        cy += th + Theme.S(6);
+                        cy += th + (subLbl != null ? Theme.S(2) : Theme.S(6));
+                    }
+                    if (subLbl != null)
+                    {
+                        subLbl.SetBounds(pad, cy, labelW, sh);
+                        cy += sh + Theme.S(6);
                     }
                     int rx = pad;
                     int lineH = 0;
@@ -702,10 +960,19 @@ namespace Psylaunch.Shell
                 else
                 {
                     int labelW = Math.Max(Theme.S(80), innerRowW - controlsW - (controlsW > 0 ? Theme.S(8) : 0));
-                    int th = title != null ? Math.Max(Theme.S(24), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : Theme.S(24);
-                    int rowH = Math.Max(Theme.S(38), Math.Max(th, maxCtrlH) + pad * 2);
+                    int th = title != null ? Math.Max(Theme.S(22), RowCard.MeasureTextHeight(title.Text, title.Font, labelW)) : 0;
+                    int sh = subLbl != null ? Math.Max(Theme.S(16), RowCard.MeasureTextHeight(subLbl.Text, subLbl.Font, labelW)) : 0;
+                    int textH = th + (subLbl != null ? Theme.S(2) + sh : 0);
+                    int rowH = Math.Max(Theme.S(38), Math.Max(textH, maxCtrlH) + pad * 2);
                     row.SetBounds(0, y, width, rowH);
-                    if (title != null) title.SetBounds(pad, (rowH - th) / 2, labelW, th);
+                    int ty = (rowH - textH) / 2;
+                    if (title != null)
+                    {
+                        title.SetBounds(pad, ty, labelW, th);
+                        ty += th + Theme.S(2);
+                    }
+                    if (subLbl != null)
+                        subLbl.SetBounds(pad, ty, labelW, sh);
                     int rx = width - pad;
                     for (int k = row.Controls.Count - 1; k >= 0; k--)
                     {

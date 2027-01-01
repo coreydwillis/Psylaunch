@@ -237,7 +237,7 @@ class IniDriver:
         for idx, line in enumerate(self.lines):
             stripped = line.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
-                if in_section and section:
+                if in_section:
                     section_end = idx
                     return -1, section_end, True
                 name = stripped[1:-1].strip()
@@ -283,16 +283,25 @@ class IniDriver:
             insert_at -= 1
         self.lines.insert(insert_at, entry)
 
-    def get_typed(self, section: str, key: str, fmt: str = "string", scale: float = 1.0, default: Any = None) -> Any:
+    def get_typed(
+        self,
+        section: str,
+        key: str,
+        fmt: str = "string",
+        scale: float = 1.0,
+        default: Any = None,
+        *,
+        invert: bool = False,
+    ) -> Any:
         raw = self.get_raw(section, key)
         if raw is None:
             return default
         if fmt in ("bool_01", "bool_true_false"):
             low = raw.casefold()
             if low in ("1", "true", "yes"):
-                return True
+                return (not True) if invert else True
             if low in ("0", "false", "no"):
-                return False
+                return (not False) if invert else False
             return default
         if fmt == "int":
             try:
@@ -304,15 +313,24 @@ class IniDriver:
                 return float(raw)
             except ValueError:
                 return default
-        if fmt == "scaled_int":
+        if fmt in ("scaled_int", "scaled_float"):
             try:
                 return float(raw) / scale
             except (ValueError, ZeroDivisionError):
                 return default
         return raw
 
-    def set_typed(self, section: str, key: str, value: Any, fmt: str = "string", scale: float = 1.0) -> None:
-        self.set_raw(section, key, format_ini_value(value, fmt, scale))
+    def set_typed(
+        self,
+        section: str,
+        key: str,
+        value: Any,
+        fmt: str = "string",
+        scale: float = 1.0,
+        *,
+        invert: bool = False,
+    ) -> None:
+        self.set_raw(section, key, format_ini_value(value, fmt, scale, invert=invert))
 
     def render(self) -> str:
         text = self.newline.join(self.lines)
@@ -326,18 +344,26 @@ class IniDriver:
             self._mtime_ns = self.path.stat().st_mtime_ns
 
 
-def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0) -> str:
+def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0, *, invert: bool = False) -> str:
     """Format a typed setting value for INI persistence."""
     if fmt == "bool_01":
-        return "1" if bool(value) else "0"
+        b = bool(value)
+        if invert:
+            b = not b
+        return "1" if b else "0"
     if fmt == "bool_true_false":
-        return "true" if bool(value) else "false"
+        b = bool(value)
+        if invert:
+            b = not b
+        return "true" if b else "false"
     if fmt == "int":
         return str(int(value))
     if fmt == "float":
         return format_number(float(value))
     if fmt == "scaled_int":
         return str(round(float(value) * scale))
+    if fmt == "scaled_float":
+        return format_number(float(value) * scale)
     return "" if value is None else str(value)
 
 
@@ -553,7 +579,7 @@ def build_display_mode_choices(
             seen.add(val)
             choices.append(ChoiceOption(value=val, label=f"{w} x {h}"))
 
-    if isinstance(saved_value, str) and saved_value and saved_value not in seen:
+    if isinstance(saved_value, str) and saved_value and saved_value not in seen and saved_value != "custom":
         pretty = saved_value.replace("x", " x ")
         if ui_strings and "ui.display.unavailable_suffix" in ui_strings:
             label = ui_text(ui_strings, "ui.display.unavailable_suffix", label=pretty)
@@ -593,7 +619,7 @@ class RuntimeSession:
         )
         self._ini_drivers: dict[Path, IniDriver] = {}
         self._memory: dict[str, Any] = {}
-        self._load_adapter_managed_settings()
+        self.reload_adapter_managed_settings()
 
     def enable_system_dynamic_choices(self, monitors: list[MonitorInfo] | None = None) -> None:
         self.use_system_dynamic_choices = True
@@ -603,15 +629,22 @@ class RuntimeSession:
         if ctrl.dynamic_source == "display_modes" and self.use_system_dynamic_choices:
             monitors = self._system_monitors if self._system_monitors is not None else detect_linux_monitors()
             auto_label = ctrl.choices[0].label if ctrl.choices and ctrl.choices[0].value == "auto" else "Automatic"
-            return build_display_mode_choices(
-                monitors,
-                saved_value=self.get_value(ctrl.id),
-                ui_strings=self.manifest.ui_strings,
-                environment=self.manifest.environment,
-                gamescope_size=detect_gamescope_size(),
-                is_steam_deck=detect_steam_deck(),
-                auto_label=auto_label,
+            custom_opt = next((c for c in ctrl.choices if c.value == "custom"), None)
+            saved_val = self.get_value(ctrl.id)
+            built = list(
+                build_display_mode_choices(
+                    monitors,
+                    saved_value=None if (custom_opt is not None and saved_val == "custom") else saved_val,
+                    ui_strings=self.manifest.ui_strings,
+                    environment=self.manifest.environment,
+                    gamescope_size=detect_gamescope_size(),
+                    is_steam_deck=detect_steam_deck(),
+                    auto_label=auto_label,
+                )
             )
+            if custom_opt is not None and not any(c.value == "custom" for c in built):
+                built.append(custom_opt)
+            return tuple(built)
         if ctrl.dynamic_source == "launcher_languages":
             out = list(ctrl.choices)
             seen = {str(c.value) for c in out}
@@ -654,9 +687,9 @@ class RuntimeSession:
             return tuple(out)
         return ctrl.choices
 
-    def _load_adapter_managed_settings(self) -> None:
+    def reload_adapter_managed_settings(self) -> bool:
         if self.adapter_runner is None:
-            return
+            return False
         managed: dict[str, ControlSpec] = {}
         for ctrl in self.manifest.controls_by_id.values():
             bind = ctrl.bind
@@ -664,29 +697,45 @@ class RuntimeSession:
                 setting_key = str(bind.get("settingKey") or ctrl.id)
                 managed[setting_key] = ctrl
         if not managed:
-            return
-        res = self.adapter_runner.invoke(
-            "read_settings",
-            game_dir=str(self.game_dir),
-            data_dir=str(self.data_dir),
-            settings={},
-            payload={"settingKeys": sorted(managed.keys())},
-        )
+            return False
+        changed = False
+        try:
+            res = self.adapter_runner.invoke(
+                "read_settings",
+                game_dir=str(self.game_dir),
+                data_dir=str(self.data_dir),
+                settings={},
+                payload={"settingKeys": sorted(managed.keys())},
+            )
+        except Exception:
+            return False
         if res.ok and isinstance(res.result, dict):
             values = res.result.get("settings")
             if isinstance(values, dict):
                 for key, ctrl in managed.items():
                     if key in values:
-                        self._memory[ctrl.id] = copy.deepcopy(values[key])
+                        new_val = copy.deepcopy(values[key])
+                        if self._memory.get(ctrl.id) != new_val or ctrl.id not in self._memory:
+                            self._memory[ctrl.id] = new_val
+                            changed = True
+        return changed
+
+    def reload_all_stores(self) -> None:
+        self.json_store.load()
+        for drv in self._ini_drivers.values():
+            drv.load()
+        self.reload_adapter_managed_settings()
 
     def set_game_dir(self, game_dir: Path, *, persist: bool = True) -> None:
         self.game_dir = game_dir.resolve()
         self._ini_drivers.clear()
         if persist:
             self.launcher_state.set_game_dir(str(self.game_dir))
+        self.reload_adapter_managed_settings()
 
-    def _ini_for(self, rel_file: str) -> IniDriver:
-        path = resolve_safe_path(self.game_dir, rel_file, "bind.file")
+    def _ini_for(self, rel_file: str, base: str = "game_dir") -> IniDriver:
+        root = self.data_dir if base == "data_dir" else self.game_dir
+        path = resolve_safe_path(root, rel_file, "bind.file")
         if path not in self._ini_drivers:
             self._ini_drivers[path] = IniDriver(path)
         return self._ini_drivers[path]
@@ -700,7 +749,8 @@ class RuntimeSession:
             flag = bind.get("reloadOnExternalEdit")
             if isinstance(flag, bool) and not flag:
                 try:
-                    disabled.add(resolve_safe_path(self.game_dir, str(bind["file"]), "bind.file"))
+                    root = self.data_dir if str(bind.get("base") or "game_dir") == "data_dir" else self.game_dir
+                    disabled.add(resolve_safe_path(root, str(bind["file"]), "bind.file"))
                 except (KeyError, ManifestError):
                     continue
         return disabled
@@ -713,6 +763,8 @@ class RuntimeSession:
                 continue
             if driver.reload_if_modified():
                 changed = True
+        if self.reload_adapter_managed_settings():
+            changed = True
         return changed
 
     def get_value(self, control_id: str) -> Any:
@@ -746,13 +798,14 @@ class RuntimeSession:
                 return self.json_store.get(f"launch_plan.{control_id}", ctrl.default)
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         if driver == "ini":
-            ini = self._ini_for(str(bind["file"]))
+            ini = self._ini_for(str(bind["file"]), base=str(bind.get("base") or "game_dir"))
             return ini.get_typed(
                 str(bind["section"]),
                 str(bind["key"]),
                 fmt=str(bind.get("format") or "string"),
                 scale=float(bind.get("scale") or 1.0),
                 default=ctrl.default,
+                invert=bool(bind.get("invert", False)),
             )
         return copy.deepcopy(self._memory.get(control_id, ctrl.default))
 
@@ -805,6 +858,8 @@ class RuntimeSession:
                 )
                 if not res.ok:
                     raise RuntimeError(res.error_message or "on_setting_changed failed")
+                if isinstance(res.result, dict) and res.result.get("refreshSettings"):
+                    self.reload_all_stores()
             return
         if ctrl.type == "secret":
             self._memory[control_id] = copy.deepcopy(value)
@@ -822,13 +877,14 @@ class RuntimeSession:
                 if save:
                     self.json_store.save()
         elif driver == "ini":
-            ini = self._ini_for(str(bind["file"]))
+            ini = self._ini_for(str(bind["file"]), base=str(bind.get("base") or "game_dir"))
             ini.set_typed(
                 str(bind["section"]),
                 str(bind["key"]),
                 value,
                 fmt=str(bind.get("format") or "string"),
                 scale=float(bind.get("scale") or 1.0),
+                invert=bool(bind.get("invert", False)),
             )
             if save:
                 ini.save()
@@ -841,6 +897,16 @@ class RuntimeSession:
     def is_control_enabled(self, ctrl: ControlSpec) -> bool:
         return evaluate_predicate(ctrl.enabled_when, self.get_value, self.manifest.capability_enabled)
 
+    @staticmethod
+    def effective_hosting_rule_default(rule: Any, mode_id: str) -> Any:
+        md = getattr(rule, "mode_defaults", None)
+        if isinstance(md, dict) and md:
+            if mode_id in md:
+                return md[mode_id]
+            if "*" in md:
+                return md["*"]
+        return rule.default
+
     def get_hosting_mode(self) -> str:
         hosting = self.manifest.hosting
         default_mode = hosting.modes[0].id if hosting and hosting.modes else ""
@@ -852,7 +918,21 @@ class RuntimeSession:
         return default_mode
 
     def set_hosting_mode(self, mode_id: str, *, save: bool = True) -> None:
-        self.json_store.set("hosting.mode", str(mode_id), ephemeral=False)
+        from .manifest import _json_equals
+
+        old_mode = self.get_hosting_mode()
+        new_mode = str(mode_id)
+        hosting = self.manifest.hosting
+        if hosting is not None and old_mode != new_mode:
+            for rule in hosting.rules:
+                if not getattr(rule, "mode_defaults", None):
+                    continue
+                old_def = self.effective_hosting_rule_default(rule, old_mode)
+                new_def = self.effective_hosting_rule_default(rule, new_mode)
+                rk = f"hosting.rule.{rule.key}"
+                if rk not in self.json_store.data or _json_equals(self.json_store.data[rk], old_def):
+                    self.json_store.set(rk, new_def, ephemeral=False)
+        self.json_store.set("hosting.mode", new_mode, ephemeral=False)
         if save:
             self.json_store.save()
 
@@ -875,9 +955,10 @@ class RuntimeSession:
         hosting = self.manifest.hosting
         default_val: Any = None
         if hosting:
+            active_mode = self.get_hosting_mode()
             for r in hosting.rules:
                 if r.key == rule_key:
-                    default_val = r.default
+                    default_val = self.effective_hosting_rule_default(r, active_mode)
                     break
         return self.json_store.get(f"hosting.rule.{rule_key}", default_val)
 
@@ -906,10 +987,12 @@ class RuntimeSession:
             self.json_store.save()
 
     def get_hosting_port(self) -> int:
-        val = self.json_store.get("hosting.port", 27777)
+        hosting = self.manifest.hosting
+        def_port = hosting.session_fields.default_port if hosting else 27777
+        val = self.json_store.get("hosting.port", def_port)
         if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 65535:
             return val
-        return 27777
+        return def_port
 
     def set_hosting_port(self, value: int | float, *, save: bool = True) -> None:
         p = max(1, min(65535, int(value)))
@@ -944,18 +1027,19 @@ class RuntimeSession:
         hosting = self.manifest.hosting
         if hosting is None:
             return False
+        def_mode = hosting.modes[0].id if hosting.modes else ""
         if hosting.modes:
-            self.json_store.set("hosting.mode", hosting.modes[0].id, ephemeral=False)
+            self.json_store.set("hosting.mode", def_mode, ephemeral=False)
         if hosting.worlds:
             self.json_store.set("hosting.world", hosting.worlds[0].id, ephemeral=False)
         self.json_store.set("hosting.room_name", "", ephemeral=False)
         self.json_store.set("hosting.visibility", "anyone", ephemeral=False)
-        self.json_store.set("hosting.port", 27777, ephemeral=False)
+        self.json_store.set("hosting.port", hosting.session_fields.default_port, ephemeral=False)
         self.json_store.set("hosting.save_slot", "", ephemeral=False)
         self._memory.pop("hosting_room_code", None)
         self._memory.pop("hosting_password", None)
         for rule in hosting.rules:
-            self.json_store.set(f"hosting.rule.{rule.key}", rule.default, ephemeral=False)
+            self.json_store.set(f"hosting.rule.{rule.key}", self.effective_hosting_rule_default(rule, def_mode), ephemeral=False)
         if save:
             self.json_store.save()
         return True
@@ -972,7 +1056,7 @@ class RuntimeSession:
             for ctrl in sec.controls:
                 if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list", "rebind_table", "controller_diagram"):
                     continue
-                if ctrl.type == "action_row":
+                if ctrl.type in ("action_row", "info_row", "subtitle_preview"):
                     continue
                 def_val = ctrl.default
                 if ctrl.type == "rebind_table" and ctrl.actions:
@@ -986,6 +1070,8 @@ class RuntimeSession:
                         self.launcher_state.set_language(str(def_val or "auto"), save=save)
                     elif ctrl.id == "update_channel":
                         self.launcher_state.set_update_channel(str(def_val or "stable"), save=save)
+                    elif ctrl.id == "check_updates_on_start":
+                        self.launcher_state.set_check_updates_on_start(bool(True if def_val is None else def_val), save=save)
                     else:
                         self._memory[ctrl.id] = copy.deepcopy(def_val)
                 elif ctrl.type == "secret":
@@ -1005,7 +1091,7 @@ class RuntimeSession:
                             game_dir=str(self.game_dir),
                             data_dir=str(self.data_dir),
                             settings=self.all_settings_snapshot(include_secrets=False),
-                            payload={"settingKey": setting_key, "value": ctrl.default},
+                            payload={"settingKey": setting_key, "value": def_val},
                             secrets=self.collect_secret_values(),
                         )
                         if not res.ok:
@@ -1015,27 +1101,28 @@ class RuntimeSession:
                                 self._memory[ctrl.id] = prev
                             raise RuntimeError(res.error_message or f"on_setting_changed failed for {ctrl.id}")
                 elif bind.get("driver") == "launcher_json":
-                    self.json_store.set(str(bind["key"]), ctrl.default, ephemeral=bool(bind.get("ephemeral")))
+                    self.json_store.set(str(bind["key"]), def_val, ephemeral=bool(bind.get("ephemeral")))
                     if not bind.get("ephemeral"):
                         touched_json = True
                 elif bind.get("driver") == "launch_plan":
                     if bind.get("ephemeral"):
-                        self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                        self._memory[ctrl.id] = copy.deepcopy(def_val)
                     else:
-                        self.json_store.set(f"launch_plan.{ctrl.id}", ctrl.default, ephemeral=False)
+                        self.json_store.set(f"launch_plan.{ctrl.id}", def_val, ephemeral=False)
                         touched_json = True
                 elif bind.get("driver") == "ini":
-                    ini = self._ini_for(str(bind["file"]))
+                    ini = self._ini_for(str(bind["file"]), base=str(bind.get("base") or "game_dir"))
                     ini.set_typed(
                         str(bind["section"]),
                         str(bind["key"]),
-                        ctrl.default,
+                        def_val,
                         fmt=str(bind.get("format") or "string"),
                         scale=float(bind.get("scale") or 1.0),
+                        invert=bool(bind.get("invert", False)),
                     )
                     touched_ini.add(ini.path)
                 else:
-                    self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                    self._memory[ctrl.id] = copy.deepcopy(def_val)
         if save:
             if touched_json:
                 self.json_store.save()
@@ -1048,7 +1135,7 @@ class RuntimeSession:
         for cid, ctrl in self.manifest.controls_by_id.items():
             if ctrl.type == "secret" and not include_secrets:
                 continue
-            if ctrl.type in ("action_row",):
+            if ctrl.type in ("action_row", "info_row", "subtitle_preview"):
                 continue
             snap[cid] = self.get_value(cid)
         return snap

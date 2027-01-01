@@ -131,6 +131,9 @@
     "ui.browser.password_prompt": "Raumpasswort eingeben",
     "ui.browser.full": "Voll",
     "ui.browser.incompatible": "Inkompatible Version",
+    "ui.browser.direct_placeholder": "Raumcode oder host:port",
+    "ui.browser.direct_join": "Per Code beitreten",
+    "ui.subtitle_preview.off": "Untertitel sind ausgeschaltet",
     "std.display.resolution.title": {
       "text": "Auflösung",
       "keywords": ["bildschirm", "größe", "breite", "höhe"]
@@ -205,6 +208,11 @@
       "text": "Untertitelfarbe",
       "keywords": ["kontrast", "farbe"]
     },
+    "std.accessibility.subtitle_background.title": {
+      "text": "Untertitel-Hintergrund",
+      "keywords": ["untertitel", "transparenz", "hintergrund", "kontrast"]
+    },
+    "std.accessibility.subtitle_background.unit": "%",
     "std.accessibility.camera_shake.title": {
       "text": "Kamerawackeln",
       "keywords": ["bewegung", "kamera"]

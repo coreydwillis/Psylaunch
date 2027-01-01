@@ -93,4 +93,40 @@ foreach ($theme in "light", "dark") {
 & $py (Join-Path $root "tools\check_snapshots.py") --manifest $demo --platform windows --expected-scale 1.0 --dir $jaDir
 if ($LASTEXITCODE -ne 0) { throw "Japanese snapshot validation failed" }
 
+# 7. Mock Brain Tumbler UI-tree dump and Light/Dark snapshots (100% DPI)
+$mockBt = Join-Path $root "tests\fixtures\mock-brain-tumbler"
+$mockBtTree = Join-Path $OutputDirectory "ui-tree-mock-bt-windows.json"
+$p = Start-Process $exe -ArgumentList "--demo", "`"$mockBt`"", "--theme", "light", "--dump-ui-tree", "`"$mockBtTree`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Mock Brain Tumbler --dump-ui-tree failed (exit $($p.ExitCode))" }
+$mockBtDir = Join-Path $OutputDirectory "mock-bt"
+New-Item -ItemType Directory -Force -Path $mockBtDir | Out-Null
+foreach ($theme in "light", "dark") {
+    $p = Start-Process $exe -ArgumentList "--demo", "`"$mockBt`"", "/theme=$theme", "/scale=1.0", "--snapshot", "`"$mockBtDir`"" -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        $layoutFile = Join-Path $mockBtDir "windows-layout-$theme.json"
+        if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+        throw "Mock Brain Tumbler snapshot failed ($theme, exit $($p.ExitCode))"
+    }
+}
+& $py (Join-Path $root "tools\check_snapshots.py") --manifest $mockBt --platform windows --expected-scale 1.0 --dir $mockBtDir
+if ($LASTEXITCODE -ne 0) { throw "Mock Brain Tumbler snapshot validation failed" }
+
+# 8. Mock DCotE UI-tree dump and Light/Dark snapshots (100% DPI)
+$mockDcote = Join-Path $root "tests\fixtures\mock-dcote"
+$mockDcoteTree = Join-Path $OutputDirectory "ui-tree-mock-dcote-windows.json"
+$p = Start-Process $exe -ArgumentList "--demo", "`"$mockDcote`"", "--theme", "light", "--dump-ui-tree", "`"$mockDcoteTree`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Mock DCotE --dump-ui-tree failed (exit $($p.ExitCode))" }
+$mockDcoteDir = Join-Path $OutputDirectory "mock-dcote"
+New-Item -ItemType Directory -Force -Path $mockDcoteDir | Out-Null
+foreach ($theme in "light", "dark") {
+    $p = Start-Process $exe -ArgumentList "--demo", "`"$mockDcote`"", "/theme=$theme", "/scale=1.0", "--snapshot", "`"$mockDcoteDir`"" -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        $layoutFile = Join-Path $mockDcoteDir "windows-layout-$theme.json"
+        if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+        throw "Mock DCotE snapshot failed ($theme, exit $($p.ExitCode))"
+    }
+}
+& $py (Join-Path $root "tools\check_snapshots.py") --manifest $mockDcote --platform windows --expected-scale 1.0 --dir $mockDcoteDir
+if ($LASTEXITCODE -ne 0) { throw "Mock DCotE snapshot validation failed" }
+
 Write-Host "ALL WINDOWS SHELL CHECKS PASSED"

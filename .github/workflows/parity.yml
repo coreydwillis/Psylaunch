@@ -28,6 +28,8 @@ jobs:
           python3 -m compileall -q tools demo-game examples tests platforms/linux
           python3 tools/lint_manifest.py demo-game --check-platform-docs demo-game/PLATFORMS.md
           python3 tools/lint_manifest.py examples/starlight-odyssey --check-platform-docs examples/starlight-odyssey/PLATFORMS.md
+          python3 tools/lint_manifest.py tests/fixtures/mock-brain-tumbler --check-platform-docs tests/fixtures/mock-brain-tumbler/PLATFORMS.md
+          python3 tools/lint_manifest.py tests/fixtures/mock-dcote --check-platform-docs tests/fixtures/mock-dcote/PLATFORMS.md
           python3 tools/lint_manifest.py tests/fixtures/stress-strings
           python3 tools/check_shell_strings.py
           python3 tools/check_theme_tokens.py
@@ -55,7 +57,7 @@ jobs:
           apt() { sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 "$@"; }
           sudo rm -f /etc/apt/sources.list.d/microsoft*
           apt update
-          apt install -y --no-install-recommends python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11 adwaita-icon-theme librsvg2-common fonts-cantarell
+          apt install -y --no-install-recommends python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11 adwaita-icon-theme librsvg2-common fonts-cantarell
       - name: Run Python core and shell tests
         run: python3 -m unittest discover -s platforms/linux/tests -v
       - name: Run C# 7.3 core golden tests (.NET 8)
@@ -67,12 +69,18 @@ jobs:
           NO_AT_BRIDGE: '1'
         run: |
           OUT="$RUNNER_TEMP/parity-linux"
-          mkdir -p "$OUT/demo" "$OUT/stress" "$OUT/showcase" "$OUT/ja"
+          mkdir -p "$OUT/demo" "$OUT/stress" "$OUT/showcase" "$OUT/ja" "$OUT/mock-bt" "$OUT/mock-dcote"
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
             --demo demo-game --theme light --dump-ui-tree "$OUT/ui-tree-linux.json" \
             2>&1 | tee -a "$OUT/linux-ui.log"
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
             --demo examples/starlight-odyssey --theme light --dump-ui-tree "$OUT/ui-tree-showcase-linux.json" \
+            2>&1 | tee -a "$OUT/linux-ui.log"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+            --demo tests/fixtures/mock-brain-tumbler --theme light --dump-ui-tree "$OUT/ui-tree-mock-bt-linux.json" \
+            2>&1 | tee -a "$OUT/linux-ui.log"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+            --demo tests/fixtures/mock-dcote --theme light --dump-ui-tree "$OUT/ui-tree-mock-dcote-linux.json" \
             2>&1 | tee -a "$OUT/linux-ui.log"
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
             --demo demo-game --locale ja --theme light --dump-ui-tree "$OUT/ui-tree-ja-linux.json" \
@@ -85,6 +93,12 @@ jobs:
               --demo examples/starlight-odyssey --theme "$theme" --snapshot "$OUT/showcase" \
               2>&1 | tee -a "$OUT/linux-ui.log"
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+              --demo tests/fixtures/mock-brain-tumbler --theme "$theme" --snapshot "$OUT/mock-bt" \
+              2>&1 | tee -a "$OUT/linux-ui.log"
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+              --demo tests/fixtures/mock-dcote --theme "$theme" --snapshot "$OUT/mock-dcote" \
+              2>&1 | tee -a "$OUT/linux-ui.log"
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
               --demo tests/fixtures/stress-strings --theme "$theme" --snapshot "$OUT/stress" \
               2>&1 | tee -a "$OUT/linux-ui.log"
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
@@ -94,6 +108,8 @@ jobs:
           ! grep -E "Traceback|CRITICAL|Failed to set text" "$OUT/linux-ui.log"
           python3 tools/check_snapshots.py --manifest demo-game --platform linux --dir "$OUT/demo"
           python3 tools/check_snapshots.py --manifest examples/starlight-odyssey --platform linux --dir "$OUT/showcase"
+          python3 tools/check_snapshots.py --manifest tests/fixtures/mock-brain-tumbler --platform linux --dir "$OUT/mock-bt"
+          python3 tools/check_snapshots.py --manifest tests/fixtures/mock-dcote --platform linux --dir "$OUT/mock-dcote"
           python3 tools/check_snapshots.py --manifest tests/fixtures/stress-strings --platform linux --dir "$OUT/stress"
           python3 tools/check_snapshots.py --manifest demo-game --platform linux --dir "$OUT/ja"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -118,19 +134,25 @@ jobs:
         run: |
           BIN="platforms/macos/.build/debug/PsylaunchMac"
           OUT="$RUNNER_TEMP/parity-macos"
-          mkdir -p "$OUT/demo" "$OUT/stress" "$OUT/showcase" "$OUT/ja"
+          mkdir -p "$OUT/demo" "$OUT/stress" "$OUT/showcase" "$OUT/ja" "$OUT/mock-bt" "$OUT/mock-dcote"
           "$BIN" --demo demo-game --play --dry-run --launch-plan-out "$OUT/launch-plan-macos.json"
           "$BIN" --demo demo-game --theme light --dump-ui-tree "$OUT/ui-tree-macos.json"
           "$BIN" --demo examples/starlight-odyssey --theme light --dump-ui-tree "$OUT/ui-tree-showcase-macos.json"
+          "$BIN" --demo tests/fixtures/mock-brain-tumbler --theme light --dump-ui-tree "$OUT/ui-tree-mock-bt-macos.json"
+          "$BIN" --demo tests/fixtures/mock-dcote --theme light --dump-ui-tree "$OUT/ui-tree-mock-dcote-macos.json"
           "$BIN" --demo demo-game --locale ja --theme light --dump-ui-tree "$OUT/ui-tree-ja-macos.json"
           for theme in light dark; do
             "$BIN" --demo demo-game --theme "$theme" --snapshot "$OUT/demo"
             "$BIN" --demo examples/starlight-odyssey --theme "$theme" --snapshot "$OUT/showcase"
+            "$BIN" --demo tests/fixtures/mock-brain-tumbler --theme "$theme" --snapshot "$OUT/mock-bt"
+            "$BIN" --demo tests/fixtures/mock-dcote --theme "$theme" --snapshot "$OUT/mock-dcote"
             "$BIN" --demo tests/fixtures/stress-strings --theme "$theme" --snapshot "$OUT/stress"
             "$BIN" --demo demo-game --locale ja --theme "$theme" --snapshot "$OUT/ja"
           done
           python3 tools/check_snapshots.py --manifest demo-game --platform macos --dir "$OUT/demo"
           python3 tools/check_snapshots.py --manifest examples/starlight-odyssey --platform macos --dir "$OUT/showcase"
+          python3 tools/check_snapshots.py --manifest tests/fixtures/mock-brain-tumbler --platform macos --dir "$OUT/mock-bt"
+          python3 tools/check_snapshots.py --manifest tests/fixtures/mock-dcote --platform macos --dir "$OUT/mock-dcote"
           python3 tools/check_snapshots.py --manifest tests/fixtures/stress-strings --platform macos --dir "$OUT/stress"
           python3 tools/check_snapshots.py --manifest demo-game --platform macos --dir "$OUT/ja"
       - name: Verify packaged macOS .app runs without --demo or --manifest
@@ -225,6 +247,20 @@ jobs:
             --windows "$RUNNER_TEMP/parity/windows/ui-tree-showcase-windows.json" \
             --summary-out "$RUNNER_TEMP/gate2-showcase-summary.md"
           cat "$RUNNER_TEMP/gate2-showcase-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/diff_ui_trees.py \
+            --manifest tests/fixtures/mock-brain-tumbler \
+            --linux "$RUNNER_TEMP/parity/linux/ui-tree-mock-bt-linux.json" \
+            --macos "$RUNNER_TEMP/parity/macos/ui-tree-mock-bt-macos.json" \
+            --windows "$RUNNER_TEMP/parity/windows/ui-tree-mock-bt-windows.json" \
+            --summary-out "$RUNNER_TEMP/gate2-mock-bt-summary.md"
+          cat "$RUNNER_TEMP/gate2-mock-bt-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/diff_ui_trees.py \
+            --manifest tests/fixtures/mock-dcote \
+            --linux "$RUNNER_TEMP/parity/linux/ui-tree-mock-dcote-linux.json" \
+            --macos "$RUNNER_TEMP/parity/macos/ui-tree-mock-dcote-macos.json" \
+            --windows "$RUNNER_TEMP/parity/windows/ui-tree-mock-dcote-windows.json" \
+            --summary-out "$RUNNER_TEMP/gate2-mock-dcote-summary.md"
+          cat "$RUNNER_TEMP/gate2-mock-dcote-summary.md" >> "$GITHUB_STEP_SUMMARY"
           python3 tools/diff_ui_trees.py \
             --manifest demo-game \
             --linux "$RUNNER_TEMP/parity/linux/ui-tree-ja-linux.json" \

@@ -39,7 +39,35 @@ namespace Psylaunch.Shell
             GlyphSettings = "\uE713", GlyphInfo = "\uE946", GlyphPlay = "\uE768",
             GlyphFolder = "\uE838", GlyphChevronDown = "\uE70D", GlyphChevronRight = "\uE76C",
             GlyphGlobe = "\uE774", GlyphPeople = "\uE716", GlyphHome = "\uE80F",
-            GlyphSearch = "\uE721", GlyphUp = "\uE70E", GlyphDown = "\uE70D";
+            GlyphSearch = "\uE721", GlyphUp = "\uE70E", GlyphDown = "\uE70D",
+            GlyphGraphics = "\uE790", GlyphAudio = "\uE767", GlyphKeyboard = "\uE765",
+            GlyphAccessibility = "\uE776", GlyphFixes = "\uE90F", GlyphCheats = "\uE734",
+            GlyphMods = "\uE74C", GlyphMuseum = "\uEB9F";
+
+        public static string IconGlyph(string icon)
+        {
+            switch (icon)
+            {
+                case "home": return GlyphHome;
+                case "display": return GlyphDisplay;
+                case "graphics": return GlyphGraphics;
+                case "audio": return GlyphAudio;
+                case "controller": return GlyphGamepad;
+                case "keyboard": return GlyphKeyboard;
+                case "accessibility": return GlyphAccessibility;
+                case "gameplay": return GlyphGamepad;
+                case "fixes": return GlyphFixes;
+                case "cheats": return GlyphCheats;
+                case "mods": return GlyphMods;
+                case "launch": return GlyphPlay;
+                case "people": return GlyphPeople;
+                case "globe": return GlyphGlobe;
+                case "museum": return GlyphMuseum;
+                case "info": return GlyphInfo;
+                case "settings": return GlyphSettings;
+                default: return GlyphInfo;
+            }
+        }
 
         static Theme()
         {

@@ -6,17 +6,18 @@ Psylaunch ships a machine-readable library of reusable launcher controls in [cor
 
 For every `std.*` control, a game manifest (`launcher.json`) can choose one of three patterns:
 
-1. **Use as-is:** reference `"use": "std.<family>.<name>"` and supply `"bind"` when `requiresBind` is `true` (built-in launcher controls such as `std.launcher.appearance` or `std.game.saves_folder` require no bind).
-2. **Customize:** override any field listed in `overridableFields`: `titleKey`, `subtitleKey`, `unitKey`, `placeholderKey`, `buttonLabelKey`, `keywords`, `default`, `min`, `max`, `step`, `choices`, `platforms`, `environments`, `platformReason`, `visibleWhen` or `enabledWhen`.
+1. **Use as-is:** reference `"use": "std.<family>.<name>"` and supply `"bind"` (or `"bindByPlatform"` for per-OS config layouts) when `requiresBind` is `true` (built-in launcher controls such as `std.launcher.appearance` or `std.game.saves_folder` require no bind).
+2. **Customize:** override any field listed in `overridableFields`: `titleKey`, `subtitleKey`, `unitKey`, `placeholderKey`, `buttonLabelKey`, `keywords`, `default`, `min`, `max`, `step`, `choices`, `actions`, `presets`, `bindByPlatform`, `platforms`, `environments`, `platformReason`, `visibleWhen` or `enabledWhen`.
    - Changing a preset's semantic `type` is rejected by Gate 1. Define a custom control ID without `use` if you need a different widget primitive.
    - Any `platforms` restriction excluding at least one OS requires `platformReason`.
+   - Use `bindByPlatform` when a game reads the same setting from different files, sections, keys or inversion rules on Windows, macOS and Linux. Secret controls cannot bind to persistent files or `launch_plan` on any OS inside `bindByPlatform`.
 3. **Omit or replace:** simply leave the `std.*` control out of `tabs`, or declare a custom control with your own `id`, `type`, `titleKey` and `bind`.
 
 ## Catalog Overview
 
 | Family | Control ID | Type | Default | Hardware / OS Behavior |
 | :--- | :--- | :--- | :--- | :--- |
-| Display | `std.display.resolution` | `choice` | `"auto"` | Enumerates primary monitor physical modes (`EnumDisplaySettings` / `CGDisplayCopyAllDisplayModes` / GDK monitors), Steam Deck `1280x800`, and gamescope dimensions in interactive mode; preserves unavailable saved values; uses fixed catalog list in `--demo`, `--dump-ui-tree`, and `--snapshot` |
+| Display | `std.display.resolution` | `choice` | `"auto"` | Enumerates primary monitor physical modes (`EnumDisplaySettings` / `CGDisplayCopyAllDisplayModes` / GDK monitors), Steam Deck `1280x800`, and gamescope dimensions in interactive mode; preserves unavailable saved values; skips marking `"custom"` unavailable when a game defines a custom choice; uses fixed catalog list in `--demo`, `--dump-ui-tree`, and `--snapshot` |
 | Display | `std.display.window_mode` | `segmented` | `"fullscreen"` | `borderless` restricted to `windows` (native fullscreen on macOS/Linux is already borderless) |
 | Display | `std.display.vsync` | `toggle` | `true` | Standard boolean toggle |
 | Display | `std.display.frame_rate_cap` | `slider` | `60` | Range `30` to `240` FPS |
@@ -32,6 +33,7 @@ For every `std.*` control, a game manifest (`launcher.json`) can choose one of t
 | Accessibility | `std.accessibility.subtitles` | `toggle` | `true` | Enables dialogue subtitles |
 | Accessibility | `std.accessibility.subtitle_size` | `slider` | `100` | Range `50` to `200` %, step `5` |
 | Accessibility | `std.accessibility.subtitle_color` | `color` | `"#FFFFFF"` | Hex RGB color swatch picker |
+| Accessibility | `std.accessibility.subtitle_background` | `slider` | `80` | Range `0` to `100` %, step `5` (subtitle backdrop opacity) |
 | Accessibility | `std.accessibility.camera_shake` | `slider` | `100` | Range `0` to `100` %, step `5` |
 | Accessibility | `std.accessibility.flashes` | `slider` | `100` | Range `0` to `100` %, step `5` |
 | Controls | `std.controls.mouse_sensitivity` | `slider` | `100` | Range `10` to `500` %, step `5` |

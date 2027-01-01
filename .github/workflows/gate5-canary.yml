@@ -151,6 +151,7 @@ jobs:
                       raise FileNotFoundError(f"Missing canary UI tree for {cid}: {p}")
               if c.get("type") == "github":
                   dest = pathlib.Path(".canary-checkouts") / cid
+                  dest.parent.mkdir(parents=True, exist_ok=True)
                   subprocess.check_call(["git", "clone", "--no-checkout", f"https://github.com/{c['repo']}.git", str(dest)])
                   subprocess.check_call(["git", "-C", str(dest), "checkout", "--detach", c["commit"]])
                   mdir = str(dest / mdir)

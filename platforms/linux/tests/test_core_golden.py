@@ -1331,6 +1331,46 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                 sess.set_value("w1_adapter_json", "after", adapter_runner=failing)
             self.assertEqual(sess.get_value("w1_adapter_json"), "before")
 
+    def test_psynet_terminal_replies_udp(self) -> None:
+        import socket
+        import threading
+        from psylaunch_core import PsyNetClient
+
+        for reply, expected_code, expected_key in (
+            ("ROOM_CLOSED", "room_closed", "ui.psynet.room_closed"),
+            ("INVALID_ROOM", "invalid_room", "ui.psynet.invalid_room"),
+            ("BLOCKED_NAME", "blocked_name", "ui.psynet.blocked_name"),
+        ):
+            for post_challenge in (False, True):
+                srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                srv.bind(("127.0.0.1", 0))
+                srv_port = srv.getsockname()[1]
+
+                def serve(reply_kind: str = reply, after_challenge: bool = post_challenge, s: socket.socket = srv) -> None:
+                    while True:
+                        data, addr = s.recvfrom(1024)
+                        msg = data.decode("utf-8")
+                        if msg == "PSYRELAY1|LIST3|demo":
+                            if after_challenge:
+                                s.sendto(b"PSYRELAY1|LIST_CHALLENGE|22222-33333", addr)
+                            else:
+                                s.sendto(f"PSYRELAY1|{reply_kind}".encode("utf-8"), addr)
+                                return
+                        elif msg == "PSYRELAY1|LIST3|demo|22222-33333":
+                            s.sendto(f"PSYRELAY1|{reply_kind}".encode("utf-8"), addr)
+                            return
+
+                t = threading.Thread(target=serve, daemon=True)
+                t.start()
+                try:
+                    res = PsyNetClient.list_lobbies("127.0.0.1", srv_port, "demo", timeout_seconds=1.5, protocol_version=2)
+                finally:
+                    t.join(timeout=2.0)
+                    srv.close()
+                self.assertFalse(res.ok)
+                self.assertEqual(res.error_code, expected_code)
+                self.assertEqual(res.error_string_key, expected_key)
+
 
 if __name__ == "__main__":
     unittest.main()

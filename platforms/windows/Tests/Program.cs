@@ -1855,6 +1855,59 @@ namespace PsylaunchTests
             {
                 try { Directory.Delete(td, true); } catch { }
             }
+
+            // 7. Terminal PsyNet replies (pre-challenge and post-challenge)
+            var terminalCases = new[]
+            {
+                new[] { "ROOM_CLOSED", "room_closed", "ui.psynet.room_closed" },
+                new[] { "INVALID_ROOM", "invalid_room", "ui.psynet.invalid_room" },
+                new[] { "BLOCKED_NAME", "blocked_name", "ui.psynet.blocked_name" },
+            };
+            foreach (var tc in terminalCases)
+            {
+                foreach (bool postChallenge in new[] { false, true })
+                {
+                    using (var srv = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+                    {
+                        srv.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                        int srvPort = ((System.Net.IPEndPoint)srv.LocalEndPoint).Port;
+                        string replyKind = tc[0];
+                        bool afterChal = postChallenge;
+                        var th = new System.Threading.Thread(() =>
+                        {
+                            byte[] buf = new byte[1024];
+                            for (int i = 0; i < (afterChal ? 2 : 1); i++)
+                            {
+                                System.Net.EndPoint remote = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                                int n = srv.ReceiveFrom(buf, ref remote);
+                                string msg = Encoding.UTF8.GetString(buf, 0, n);
+                                if (msg == "PSYRELAY1|LIST3|demo")
+                                {
+                                    if (afterChal)
+                                        srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_CHALLENGE|22222-33333"), remote);
+                                    else
+                                    {
+                                        srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|" + replyKind), remote);
+                                        return;
+                                    }
+                                }
+                                else if (msg == "PSYRELAY1|LIST3|demo|22222-33333")
+                                {
+                                    srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|" + replyKind), remote);
+                                    return;
+                                }
+                            }
+                        });
+                        th.IsBackground = true;
+                        th.Start();
+                        var res = PsyNetClient.ListLobbies("127.0.0.1", srvPort, "demo", 1.5, 2);
+                        th.Join(2000);
+                        Assert(!res.Ok, "terminal reply should fail: " + replyKind);
+                        Assert(res.ErrorCode == tc[1], "terminal reply errorCode: " + replyKind);
+                        Assert(res.ErrorStringKey == tc[2], "terminal reply errorStringKey: " + replyKind);
+                    }
+                }
+            }
             Console.WriteLine("PASS wave1_audit_regressions");
         }
 

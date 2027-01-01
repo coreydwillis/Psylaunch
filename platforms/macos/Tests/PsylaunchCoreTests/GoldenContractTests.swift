@@ -1361,4 +1361,77 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertEqual(sess.getValue("w1_adapter_json") as? String, "before")
         }
     }
+
+    func testPsyNetTerminalRepliesUdp() throws {
+        let cases: [(String, String, String)] = [
+            ("ROOM_CLOSED", "room_closed", "ui.psynet.room_closed"),
+            ("INVALID_ROOM", "invalid_room", "ui.psynet.invalid_room"),
+            ("BLOCKED_NAME", "blocked_name", "ui.psynet.blocked_name"),
+        ]
+        for (reply, expectedCode, expectedKey) in cases {
+            for postChallenge in [false, true] {
+                let srvFd = socket(AF_INET, SOCK_DGRAM, 0)
+                XCTAssertGreaterThanOrEqual(srvFd, 0)
+                defer { close(srvFd) }
+                var bindAddr = sockaddr_in()
+                bindAddr.sin_family = sa_family_t(AF_INET)
+                bindAddr.sin_port = 0
+                bindAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
+                let bindRc = withUnsafePointer(to: &bindAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        Darwin.bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                XCTAssertEqual(bindRc, 0)
+                var actualAddr = sockaddr_in()
+                var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                _ = withUnsafeMutablePointer(to: &actualAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        getsockname(srvFd, sa, &addrLen)
+                    }
+                }
+                let srvPort = Int(UInt16(bigEndian: actualAddr.sin_port))
+                let done = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    defer { done.signal() }
+                    var buf = [UInt8](repeating: 0, count: 1024)
+                    for _ in 0..<(postChallenge ? 2 : 1) {
+                        var remote = sockaddr_in()
+                        var rlen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                        let n = withUnsafeMutablePointer(to: &remote) { ptr in
+                            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                                recvfrom(srvFd, &buf, buf.count, 0, sa, &rlen)
+                            }
+                        }
+                        if n <= 0 { break }
+                        let msg = String(decoding: buf[0..<n], as: UTF8.self)
+                        let sendStr: (String) -> Void = { s in
+                            let bytes = Array(s.utf8)
+                            _ = withUnsafePointer(to: &remote) { ptr in
+                                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                                    sendto(srvFd, bytes, bytes.count, 0, sa, rlen)
+                                }
+                            }
+                        }
+                        if msg == "PSYRELAY1|LIST3|demo" {
+                            if postChallenge {
+                                sendStr("PSYRELAY1|LIST_CHALLENGE|22222-33333")
+                            } else {
+                                sendStr("PSYRELAY1|\(reply)")
+                                break
+                            }
+                        } else if msg == "PSYRELAY1|LIST3|demo|22222-33333" {
+                            sendStr("PSYRELAY1|\(reply)")
+                            break
+                        }
+                    }
+                }
+                let res = PsyNetClient.listLobbies(host: "127.0.0.1", port: srvPort, gameId: "demo", timeoutSeconds: 1.5, protocolVersion: 2)
+                _ = done.wait(timeout: .now() + 2.0)
+                XCTAssertFalse(res.ok)
+                XCTAssertEqual(res.errorCode, expectedCode)
+                XCTAssertEqual(res.errorStringKey, expectedKey)
+            }
+        }
+    }
 }

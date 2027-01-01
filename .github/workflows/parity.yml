@@ -29,6 +29,7 @@ jobs:
           python3 tools/lint_manifest.py examples/starlight-odyssey --check-platform-docs examples/starlight-odyssey/PLATFORMS.md
           python3 tools/lint_manifest.py tests/fixtures/stress-strings
           python3 tools/check_shell_strings.py
+          python3 tools/check_theme_tokens.py
           python3 -m unittest discover -s tests -v
       - name: Run full Draft 2020-12 validation with jsonschema
         run: |

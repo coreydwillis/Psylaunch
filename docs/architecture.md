@@ -176,6 +176,7 @@ Within Psylaunch:
 
 - **Opt-Out (`multiplayer.enabled: false`):** completely dormant (zero sockets, polling or multiplayer UI).
 - **Shared Client Layer:** server resolution (`env` override -> remote `psynet.txt` pointer -> fallback `host:port`), `PSYRELAY1|LIST3|<game_id>` and `LIST_CHALLENGE` handling, adaptive `10s`/`30s` polling, `CODE@server` invite parsing, custom URI scheme / Discord Join IPC for cold and running game processes, and secret scrubbing (room passwords kept in memory or OS keychain, never written to logs or exported JSON).
+- **Theme Tokens and Session Handoff:** see [psynet-handoff.md](psynet-handoff.md) for the shared `core/theme_tokens.json` schema, `product.theme` per-game overrides, and `psynet-session.json` / `psynet-status.json` IPC file contracts.
 - **Two Selectable UI Modes:**
   - `in_game_lobby` (Brain Tumbler pattern): live player-count badge on Home plus a schema-driven *Hosting* tab consuming `hosting-options.json` (modes, worlds, mode-filtered rules, JSON import/export).
   - `launcher_room_browser` (DCotE pattern): built-in *Public Games* room list plus quick Host/Join controls directly in the launcher.

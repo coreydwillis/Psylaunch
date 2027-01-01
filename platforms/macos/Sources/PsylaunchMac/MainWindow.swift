@@ -230,7 +230,7 @@ struct MainLauncherView: View {
             .padding(.horizontal, 10)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+                    .fill(selected ? accentOverrideColor.opacity(0.18) : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -300,7 +300,7 @@ struct MainLauncherView: View {
                 if vm.updateVisible && !vm.updateMessage.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(accentOverrideColor)
                         Text(vm.updateMessage)
                             .font(.subheadline)
                         Spacer()
@@ -346,8 +346,8 @@ struct MainLauncherView: View {
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 3)
-                                        .background(Color.accentColor.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                                        .background(accentOverrideColor.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(accentOverrideColor)
                                 }
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
@@ -403,8 +403,26 @@ struct MainLauncherView: View {
         }
     }
 
+    private static func hexColor(_ raw: String?) -> Color? {
+        guard let raw = raw, raw.count == 7, raw.hasPrefix("#") else { return nil }
+        let hex = String(raw.dropFirst())
+        guard let value = UInt32(hex, radix: 16) else { return nil }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+
+    private var accentOverrideColor: Color {
+        Self.hexColor(vm.manifest.productTheme["accent"]) ?? .accentColor
+    }
+
     private var heroBanner: some View {
-        HStack(spacing: 16) {
+        let heroStart = Self.hexColor(vm.manifest.productTheme["heroStart"]) ?? Color(red: 0.11, green: 0.16, blue: 0.22)
+        let heroEnd = Self.hexColor(vm.manifest.productTheme["heroEnd"]) ?? Color(red: 0.06, green: 0.09, blue: 0.16)
+        let pillBg = Self.hexColor(vm.manifest.productTheme["pillBackground"]) ?? Color.orange.opacity(0.28)
+        let pillFg = Self.hexColor(vm.manifest.productTheme["pillForeground"]) ?? Color.white
+        return HStack(spacing: 16) {
             if let iconURL = vm.manifest.productIconURL, let img = NSImage(contentsOf: iconURL) {
                 Image(nsImage: img)
                     .resizable()
@@ -425,7 +443,8 @@ struct MainLauncherView: View {
                             .font(.caption.weight(.bold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.28), in: Capsule())
+                            .foregroundStyle(pillFg)
+                            .background(pillBg, in: Capsule())
                     }
                 }
                 if !vm.manifest.productSubtitle.isEmpty {
@@ -458,7 +477,7 @@ struct MainLauncherView: View {
         .padding(.vertical, 16)
         .background(
             LinearGradient(
-                colors: [Color(red: 0.11, green: 0.16, blue: 0.22), Color(red: 0.06, green: 0.09, blue: 0.16)],
+                colors: [heroStart, heroEnd],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             ),
@@ -494,7 +513,7 @@ struct MainLauncherView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
             .padding(.horizontal, 20)
-            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(accentOverrideColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(vm.launchState != .idle)

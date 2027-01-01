@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/coreydwillis/Psylaunch/schemas/psynet-status.schema.json",
+  "title": "Psylaunch PsyNet Live Status (psynet-status.json)",
+  "description": "Written atomically by psynet-ui or a game adapter while running; read by Psylaunch to reflect live session state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "state",
+    "players",
+    "maxPlayers",
+    "updatedAtUtc"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "state": {
+      "enum": [
+        "idle",
+        "connecting",
+        "in_room",
+        "hosting",
+        "error",
+        "disconnected"
+      ]
+    },
+    "roomCode": {
+      "type": ["string", "null"],
+      "maxLength": 32
+    },
+    "players": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "maxPlayers": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "errorCode": {
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
+    "updatedAtUtc": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

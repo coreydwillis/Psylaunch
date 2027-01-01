@@ -193,6 +193,7 @@ public struct ResolvedManifest {
     public let home: HomeSpec
     public let hosting: HostingSpec?
     public let controllerPrompts: [ChoiceOption]
+    public let productTheme: [String: String]
 
     public func capabilityEnabled(_ name: String) -> Bool {
         guard let entry = capabilities[name] as? [String: Any] else { return false }
@@ -521,6 +522,11 @@ public enum ManifestLoader {
             }
         }
 
+        var productTheme: [String: String] = [:]
+        if let rawTheme = product["theme"] as? [String: String] {
+            productTheme = rawTheme
+        }
+
         return ResolvedManifest(
             manifestDir: root,
             platform: platform,
@@ -541,7 +547,8 @@ public enum ManifestLoader {
             editions: editions,
             home: homeSpec,
             hosting: hostingSpec,
-            controllerPrompts: controllerPrompts
+            controllerPrompts: controllerPrompts,
+            productTheme: productTheme
         )
     }
 

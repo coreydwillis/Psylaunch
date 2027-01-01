@@ -1411,4 +1411,196 @@ namespace Psylaunch
             return plan;
         }
     }
+
+    public static class PsyNetFiles
+    {
+        public const string SessionFilename = "psynet-session.json";
+        public const string StatusFilename = "psynet-status.json";
+        public const int MaxBytes = 65536;
+        public const int SessionTtlSeconds = 300;
+        public const int StatusTtlSeconds = 60;
+
+        static readonly HashSet<string> ValidRoles = new HashSet<string>(StringComparer.Ordinal) { "host", "join" };
+        static readonly HashSet<string> ValidStates = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "idle", "connecting", "in_room", "hosting", "error", "disconnected"
+        };
+
+        static bool HasSensitiveKey(object obj)
+        {
+            var dict = obj as IDictionary<string, object>;
+            if (dict != null)
+            {
+                foreach (var kv in dict)
+                {
+                    string kl = (kv.Key ?? "").ToLowerInvariant();
+                    if (kl != "haspassword" && (kl.Contains("password") || kl.Contains("passcode") || kl.Contains("secret") || kl.Contains("token")))
+                        return true;
+                    if (HasSensitiveKey(kv.Value)) return true;
+                }
+                return false;
+            }
+            var list = obj as IList<object>;
+            if (list != null)
+            {
+                foreach (var item in list)
+                {
+                    if (HasSensitiveKey(item)) return true;
+                }
+            }
+            return false;
+        }
+
+        static bool TryStrictInt(object val, out long result)
+        {
+            result = 0;
+            if (val is long) { result = (long)val; return true; }
+            if (val is int) { result = (int)val; return true; }
+            return false;
+        }
+
+        static bool TryParseUtc(object raw, out DateTimeOffset dto)
+        {
+            dto = DateTimeOffset.MinValue;
+            string s = raw as string;
+            if (string.IsNullOrEmpty(s)) return false;
+            s = s.Trim();
+            if (s.Length == 0) return false;
+            return DateTimeOffset.TryParse(
+                s,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out dto
+            );
+        }
+
+        static readonly HashSet<string> AllowedSessionKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"
+        };
+        static readonly HashSet<string> AllowedStatusKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"
+        };
+
+        static bool IsValidGameId(string gameId)
+        {
+            if (string.IsNullOrEmpty(gameId) || gameId.Length > 16) return false;
+            for (int i = 0; i < gameId.Length; i++)
+            {
+                char ch = gameId[i];
+                if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'))
+                    return false;
+            }
+            return true;
+        }
+
+        public static IDictionary<string, object> ValidateSession(object doc, int maxAgeSeconds = SessionTtlSeconds, DateTimeOffset? nowUtc = null)
+        {
+            var dict = doc as IDictionary<string, object>;
+            if (dict == null || HasSensitiveKey(dict)) return null;
+            foreach (string k in dict.Keys)
+            {
+                if (!AllowedSessionKeys.Contains(k)) return null;
+            }
+            object v;
+            long sv;
+            if (!dict.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;
+            if (!dict.TryGetValue("gameId", out v) || !(v is string) || !IsValidGameId((string)v)) return null;
+            long pv;
+            if (!dict.TryGetValue("protocolVersion", out v) || !TryStrictInt(v, out pv) || pv < 1) return null;
+            if (!dict.TryGetValue("role", out v) || !(v is string) || !ValidRoles.Contains((string)v)) return null;
+            if (!dict.TryGetValue("server", out v)) return null;
+            var server = v as IDictionary<string, object>;
+            if (server == null) return null;
+            if (!server.TryGetValue("host", out v) || !(v is string) || string.IsNullOrWhiteSpace((string)v)) return null;
+            long port;
+            if (!server.TryGetValue("port", out v) || !TryStrictInt(v, out port) || port < 1 || port > 65535) return null;
+            if (!dict.TryGetValue("room", out v) || !(v is IDictionary<string, object>)) return null;
+            DateTimeOffset created;
+            if (!dict.TryGetValue("createdAtUtc", out v) || !TryParseUtc(v, out created)) return null;
+            if (maxAgeSeconds > 0)
+            {
+                var now = nowUtc ?? DateTimeOffset.UtcNow;
+                if ((now - created).TotalSeconds > maxAgeSeconds) return null;
+            }
+            return dict;
+        }
+
+        public static IDictionary<string, object> ValidateStatus(object doc, int maxAgeSeconds = StatusTtlSeconds, DateTimeOffset? nowUtc = null)
+        {
+            var dict = doc as IDictionary<string, object>;
+            if (dict == null || HasSensitiveKey(dict)) return null;
+            foreach (string k in dict.Keys)
+            {
+                if (!AllowedStatusKeys.Contains(k)) return null;
+            }
+            object v;
+            long sv;
+            if (!dict.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;
+            if (!dict.TryGetValue("state", out v) || !(v is string) || !ValidStates.Contains((string)v)) return null;
+            long players;
+            if (!dict.TryGetValue("players", out v) || !TryStrictInt(v, out players) || players < 0) return null;
+            long maxPlayers;
+            if (!dict.TryGetValue("maxPlayers", out v) || !TryStrictInt(v, out maxPlayers) || maxPlayers < 1) return null;
+            DateTimeOffset updated;
+            if (!dict.TryGetValue("updatedAtUtc", out v) || !TryParseUtc(v, out updated)) return null;
+            if (maxAgeSeconds > 0)
+            {
+                var now = nowUtc ?? DateTimeOffset.UtcNow;
+                if ((now - updated).TotalSeconds > maxAgeSeconds) return null;
+            }
+            return dict;
+        }
+
+        public static string WriteSession(string dataDir, IDictionary<string, object> session)
+        {
+            if (ValidateSession(session, 0) == null)
+                throw new ArgumentException("Invalid psynet-session.json payload");
+            string text = MiniJson.Write(session, true) + "\n";
+            if (Encoding.UTF8.GetByteCount(text) > MaxBytes)
+                throw new ArgumentException("psynet-session.json exceeds 65536 byte limit");
+            string target = Path.Combine(Path.GetFullPath(dataDir), SessionFilename);
+            AtomicFiles.WriteText(target, text);
+            return target;
+        }
+
+        static object ReadBoundedJson(string path)
+        {
+            if (!File.Exists(path)) return null;
+            try
+            {
+                var info = new FileInfo(path);
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                if (info.Length > MaxBytes) return null;
+                byte[] bytes = File.ReadAllBytes(path);
+                if (bytes.Length > MaxBytes) return null;
+                return MiniJson.Parse(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static IDictionary<string, object> ReadSession(string dataDir, int maxAgeSeconds = SessionTtlSeconds, DateTimeOffset? nowUtc = null)
+        {
+            object raw = ReadBoundedJson(Path.Combine(Path.GetFullPath(dataDir), SessionFilename));
+            return ValidateSession(raw, maxAgeSeconds, nowUtc);
+        }
+
+        public static bool DeleteSession(string dataDir)
+        {
+            string target = Path.Combine(Path.GetFullPath(dataDir), SessionFilename);
+            if (!File.Exists(target)) return false;
+            File.Delete(target);
+            return true;
+        }
+
+        public static IDictionary<string, object> ReadStatus(string dataDir, int maxAgeSeconds = StatusTtlSeconds, DateTimeOffset? nowUtc = null)
+        {
+            object raw = ReadBoundedJson(Path.Combine(Path.GetFullPath(dataDir), StatusFilename));
+            return ValidateStatus(raw, maxAgeSeconds, nowUtc);
+        }
+    }
 }

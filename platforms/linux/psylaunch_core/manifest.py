@@ -193,6 +193,7 @@ class ResolvedManifest:
     home: HomeSpec = field(default_factory=lambda: HomeSpec(launch_title="", launch_subtitle="", rows=()))
     hosting: HostingSpec | None = None
     controller_prompts: tuple[ChoiceOption, ...] = ()
+    product_theme: dict[str, str] = field(default_factory=dict)
 
     def capability_enabled(self, name: str) -> bool:
         entry = self.capabilities.get(name)
@@ -518,6 +519,12 @@ def load_manifest(
             lbl = str(opt.get("label") or opt.get("value") or "")
         controller_prompts.append(ChoiceOption(value=opt.get("value"), label=lbl))
 
+    product_theme = {
+        str(k): str(v)
+        for k, v in (product.get("theme") or {}).items()
+        if isinstance(v, str) and v
+    }
+
     return ResolvedManifest(
         manifest_dir=manifest_root,
         platform=platform,
@@ -539,6 +546,7 @@ def load_manifest(
         home=home_spec,
         hosting=hosting_spec,
         controller_prompts=tuple(controller_prompts),
+        product_theme=product_theme,
     )
 
 

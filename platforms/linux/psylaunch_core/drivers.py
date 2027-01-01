@@ -1059,3 +1059,220 @@ class RuntimeSession:
                             args.append(rendered)
 
         return LaunchPlan(executable=executable, args=args, cwd=cwd, env=env, preflight_warnings=warnings)
+
+
+class PsyNetFiles:
+    SESSION_FILENAME = "psynet-session.json"
+    STATUS_FILENAME = "psynet-status.json"
+    MAX_BYTES = 65536
+    SESSION_TTL_SECONDS = 300
+    STATUS_TTL_SECONDS = 60
+    VALID_ROLES = ("host", "join")
+    VALID_STATES = ("idle", "connecting", "in_room", "hosting", "error", "disconnected")
+
+    @staticmethod
+    def _has_sensitive_key(obj: Any) -> bool:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if kl != "haspassword" and any(tok in kl for tok in ("password", "passcode", "secret", "token")):
+                    return True
+                if PsyNetFiles._has_sensitive_key(v):
+                    return True
+        elif isinstance(obj, list):
+            for item in obj:
+                if PsyNetFiles._has_sensitive_key(item):
+                    return True
+        return False
+
+    @staticmethod
+    def _parse_utc(raw: Any) -> datetime | None:
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return None
+            return dt.astimezone(timezone.utc)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _is_int(val: Any) -> bool:
+        return isinstance(val, int) and not isinstance(val, bool)
+
+    ALLOWED_SESSION_KEYS = frozenset({"schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"})
+    ALLOWED_STATUS_KEYS = frozenset({"schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"})
+
+    @staticmethod
+    def _is_valid_game_id(game_id: Any) -> bool:
+        if not isinstance(game_id, str) or not (1 <= len(game_id) <= 16):
+            return False
+        return all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ("_", "-") for ch in game_id)
+
+    @classmethod
+    def validate_session(
+        cls,
+        doc: Any,
+        *,
+        max_age_seconds: int = SESSION_TTL_SECONDS,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(doc, dict) or cls._has_sensitive_key(doc):
+            return None
+        if not set(doc.keys()).issubset(cls.ALLOWED_SESSION_KEYS):
+            return None
+        sv = doc.get("schemaVersion")
+        if not cls._is_int(sv) or sv != 1:
+            return None
+        if not cls._is_valid_game_id(doc.get("gameId")):
+            return None
+        pv = doc.get("protocolVersion")
+        if not cls._is_int(pv) or pv < 1:
+            return None
+        if doc.get("role") not in cls.VALID_ROLES:
+            return None
+        server = doc.get("server")
+        if not isinstance(server, dict):
+            return None
+        host = server.get("host")
+        port = server.get("port")
+        if not isinstance(host, str) or not host.strip() or not cls._is_int(port) or not (1 <= port <= 65535):
+            return None
+        if not isinstance(doc.get("room"), dict):
+            return None
+        created = cls._parse_utc(doc.get("createdAtUtc"))
+        if created is None:
+            return None
+        if max_age_seconds > 0:
+            now = now_utc or datetime.now(timezone.utc)
+            if (now - created).total_seconds() > max_age_seconds:
+                return None
+        return doc
+
+    @classmethod
+    def validate_status(
+        cls,
+        doc: Any,
+        *,
+        max_age_seconds: int = STATUS_TTL_SECONDS,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(doc, dict) or cls._has_sensitive_key(doc):
+            return None
+        if not set(doc.keys()).issubset(cls.ALLOWED_STATUS_KEYS):
+            return None
+        sv = doc.get("schemaVersion")
+        if not cls._is_int(sv) or sv != 1:
+            return None
+        if doc.get("state") not in cls.VALID_STATES:
+            return None
+        players = doc.get("players")
+        max_players = doc.get("maxPlayers")
+        if not cls._is_int(players) or players < 0:
+            return None
+        if not cls._is_int(max_players) or max_players < 1:
+            return None
+        updated = cls._parse_utc(doc.get("updatedAtUtc"))
+        if updated is None:
+            return None
+        if max_age_seconds > 0:
+            now = now_utc or datetime.now(timezone.utc)
+            if (now - updated).total_seconds() > max_age_seconds:
+                return None
+        return doc
+
+    @classmethod
+    def write_session(cls, data_dir: str | Path, session: dict[str, Any], *, now_utc: datetime | None = None) -> Path:
+        if cls.validate_session(session, max_age_seconds=0, now_utc=now_utc) is None:
+            raise ValueError("Invalid psynet-session.json payload")
+        encoded = json.dumps(session, indent=2, ensure_ascii=False) + "\n"
+        if len(encoded.encode("utf-8")) > cls.MAX_BYTES:
+            raise ValueError("psynet-session.json exceeds 65536 byte limit")
+        target = Path(data_dir) / cls.SESSION_FILENAME
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".psynet-session-", suffix=".tmp", dir=str(target.parent))
+        try:
+            os.chmod(tmp_name, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(encoded)
+            os.replace(tmp_name, target)
+            os.chmod(target, 0o600)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return target
+
+    @classmethod
+    def _read_bounded_json(cls, path: Path) -> Any:
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            if path.stat().st_size > cls.MAX_BYTES:
+                return None
+            raw = path.read_bytes()
+            if len(raw) > cls.MAX_BYTES:
+                return None
+            return json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+    @classmethod
+    def read_session(
+        cls,
+        data_dir: str | Path,
+        *,
+        max_age_seconds: int = SESSION_TTL_SECONDS,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        doc = cls._read_bounded_json(Path(data_dir) / cls.SESSION_FILENAME)
+        return cls.validate_session(doc, max_age_seconds=max_age_seconds, now_utc=now_utc)
+
+    @classmethod
+    def delete_session(cls, data_dir: str | Path) -> bool:
+        target = Path(data_dir) / cls.SESSION_FILENAME
+        try:
+            target.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+
+    @classmethod
+    def read_status(
+        cls,
+        data_dir: str | Path,
+        *,
+        max_age_seconds: int = STATUS_TTL_SECONDS,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        doc = cls._read_bounded_json(Path(data_dir) / cls.STATUS_FILENAME)
+        return cls.validate_status(doc, max_age_seconds=max_age_seconds, now_utc=now_utc)
+
+
+def write_psynet_session(data_dir: str | Path, session: dict[str, Any], *, now_utc: datetime | None = None) -> Path:
+    return PsyNetFiles.write_session(data_dir, session, now_utc=now_utc)
+
+
+def read_psynet_session(
+    data_dir: str | Path,
+    *,
+    max_age_seconds: int = PsyNetFiles.SESSION_TTL_SECONDS,
+    now_utc: datetime | None = None,
+) -> dict[str, Any] | None:
+    return PsyNetFiles.read_session(data_dir, max_age_seconds=max_age_seconds, now_utc=now_utc)
+
+
+def delete_psynet_session(data_dir: str | Path) -> bool:
+    return PsyNetFiles.delete_session(data_dir)
+
+
+def read_psynet_status(
+    data_dir: str | Path,
+    *,
+    max_age_seconds: int = PsyNetFiles.STATUS_TTL_SECONDS,
+    now_utc: datetime | None = None,
+) -> dict[str, Any] | None:
+    return PsyNetFiles.read_status(data_dir, max_age_seconds=max_age_seconds, now_utc=now_utc)

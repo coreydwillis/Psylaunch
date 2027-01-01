@@ -152,6 +152,7 @@ namespace Psylaunch
         public HomeSpec Home { get; set; }
         public HostingSpec Hosting { get; set; }
         public List<ChoiceOption> ControllerPrompts { get; set; }
+        public Dictionary<string, string> ProductTheme { get; set; }
 
         public bool CapabilityEnabled(string name)
         {
@@ -705,6 +706,14 @@ namespace Psylaunch
                 }
             }
 
+            var productTheme = new Dictionary<string, string>(StringComparer.Ordinal);
+            var rawTheme = GetDict(product, "theme");
+            if (rawTheme != null)
+            {
+                foreach (var kv in rawTheme)
+                    if (kv.Value is string && ((string)kv.Value).Length > 0) productTheme[kv.Key] = (string)kv.Value;
+            }
+
             return new ResolvedManifest
             {
                 ManifestDir = root,
@@ -727,6 +736,7 @@ namespace Psylaunch
                 Home = homeSpec,
                 Hosting = hostingSpec,
                 ControllerPrompts = controllerPrompts,
+                ProductTheme = productTheme,
             };
         }
 

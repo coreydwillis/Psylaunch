@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/coreydwillis/Psylaunch/schemas/theme-tokens.schema.json",
+  "title": "Psylaunch & PsyNet-UI Shared Theme Tokens",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "colors",
+    "spacing",
+    "radius",
+    "typography",
+    "focusRing"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "light",
+        "dark",
+        "highContrast"
+      ],
+      "properties": {
+        "light": { "$ref": "#/$defs/colorPalette" },
+        "dark": { "$ref": "#/$defs/colorPalette" },
+        "highContrast": { "$ref": "#/$defs/colorPalette" }
+      }
+    },
+    "spacing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["xs", "sm", "md", "lg", "xl"],
+      "properties": {
+        "xs": { "type": "integer", "minimum": 1 },
+        "sm": { "type": "integer", "minimum": 1 },
+        "md": { "type": "integer", "minimum": 1 },
+        "lg": { "type": "integer", "minimum": 1 },
+        "xl": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "radius": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sm", "md", "lg", "pill"],
+      "properties": {
+        "sm": { "type": "integer", "minimum": 0 },
+        "md": { "type": "integer", "minimum": 0 },
+        "lg": { "type": "integer", "minimum": 0 },
+        "pill": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "typography": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caption", "body", "bodyStrong", "subtitle", "title", "heroTitle"],
+      "properties": {
+        "caption": { "type": "integer", "minimum": 8 },
+        "body": { "type": "integer", "minimum": 10 },
+        "bodyStrong": { "type": "integer", "minimum": 10 },
+        "subtitle": { "type": "integer", "minimum": 12 },
+        "title": { "type": "integer", "minimum": 14 },
+        "heroTitle": { "type": "integer", "minimum": 16 }
+      }
+    },
+    "focusRing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "offset"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "colorPalette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window",
+        "surface",
+        "surfaceAlt",
+        "card",
+        "border",
+        "divider",
+        "textPrimary",
+        "textSecondary",
+        "onAccent",
+        "accent",
+        "accentHover",
+        "accentPressed",
+        "heroStart",
+        "heroEnd",
+        "heroText",
+        "heroSubtext",
+        "pillBackground",
+        "pillForeground",
+        "focusRing",
+        "good",
+        "warn",
+        "bad"
+      ],
+      "properties": {
+        "window": { "$ref": "#/$defs/hexColor" },
+        "surface": { "$ref": "#/$defs/hexColor" },
+        "surfaceAlt": { "$ref": "#/$defs/hexColor" },
+        "card": { "$ref": "#/$defs/hexColor" },
+        "border": { "$ref": "#/$defs/hexColor" },
+        "divider": { "$ref": "#/$defs/hexColor" },
+        "textPrimary": { "$ref": "#/$defs/hexColor" },
+        "textSecondary": { "$ref": "#/$defs/hexColor" },
+        "onAccent": { "$ref": "#/$defs/hexColor" },
+        "accent": { "$ref": "#/$defs/hexColor" },
+        "accentHover": { "$ref": "#/$defs/hexColor" },
+        "accentPressed": { "$ref": "#/$defs/hexColor" },
+        "heroStart": { "$ref": "#/$defs/hexColor" },
+        "heroEnd": { "$ref": "#/$defs/hexColor" },
+        "heroText": { "$ref": "#/$defs/hexColor" },
+        "heroSubtext": { "$ref": "#/$defs/hexColor" },
+        "pillBackground": { "$ref": "#/$defs/hexColor" },
+        "pillForeground": { "$ref": "#/$defs/hexColor" },
+        "focusRing": { "$ref": "#/$defs/hexColor" },
+        "good": { "$ref": "#/$defs/hexColor" },
+        "warn": { "$ref": "#/$defs/hexColor" },
+        "bad": { "$ref": "#/$defs/hexColor" }
+      }
+    }
+  }
+}

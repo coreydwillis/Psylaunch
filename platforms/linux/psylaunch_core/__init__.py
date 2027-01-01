@@ -1,6 +1,20 @@
 """Core non-UI runtime for Psylaunch on Linux (Python 3.12 stdlib only)."""
 from .adapter import AdapterError, AdapterResult, GameAdapterRunner, LaunchPlan, redact_text
-from .drivers import IniDriver, JsonStoreDriver, LauncherState, MonitorInfo, RuntimeSession, apply_migrations, build_display_mode_choices, resolve_launch_executable
+from .drivers import (
+    IniDriver,
+    JsonStoreDriver,
+    LauncherState,
+    MonitorInfo,
+    PsyNetFiles,
+    RuntimeSession,
+    apply_migrations,
+    build_display_mode_choices,
+    delete_psynet_session,
+    read_psynet_session,
+    read_psynet_status,
+    resolve_launch_executable,
+    write_psynet_session,
+)
 from .manifest import (
     ChoiceOption,
     ControlSpec,
@@ -82,6 +96,7 @@ __all__ = [
     "ManifestError",
     "PreparationCoordinator",
     "PreparationResult",
+    "PsyNetFiles",
     "ReleaseAsset",
     "ReleaseUpdate",
     "ResolvedManifest",
@@ -97,6 +112,7 @@ __all__ = [
     "cleanup_partial_outputs",
     "compare_semver",
     "default_gog_install_dir",
+    "delete_psynet_session",
     "detect_game_edition_status",
     "detect_install_mode",
     "discover_game_installs",
@@ -113,6 +129,8 @@ __all__ = [
     "normalize_game_path",
     "parse_semver",
     "parse_sha256_sums",
+    "read_psynet_session",
+    "read_psynet_status",
     "redact_report_text",
     "redact_text",
     "resolve_chosen_game_dir",
@@ -128,4 +146,5 @@ __all__ = [
     "verify_game_edition",
     "words",
     "write_problem_report",
+    "write_psynet_session",
 ]

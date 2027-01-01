@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "gameId": "skyline",
+  "protocolVersion": 1,
+  "role": "join",
+  "server": {
+    "host": "relay.example.com",
+    "port": 27779
+  },
+  "room": {
+    "code": "OLD99"
+  },
+  "createdAtUtc": "2020-01-01T00:00:00Z"
+}

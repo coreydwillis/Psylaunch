@@ -507,6 +507,12 @@ def lint_game_dir(
                 _resolve_string(product[opt_key], f"product.{opt_key}", strings, std_strings, False, errors)
         if "icon" in product:
             _safe_relative_path(game_dir, product["icon"], "product.icon", errors)
+        if "theme" in product and isinstance(product["theme"], dict):
+            try:
+                from tools.check_theme_tokens import validate_product_theme
+            except ImportError:
+                from check_theme_tokens import validate_product_theme
+            errors.extend(validate_product_theme(product["theme"]))
 
     capabilities = launcher.get("capabilities") or {}
     if isinstance(capabilities, dict):

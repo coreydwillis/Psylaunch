@@ -595,6 +595,80 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             prompts = session.resolve_choices(prompt_ctrl)
             self.assertEqual([(c.value, c.label) for c in prompts], [("auto", "Automatic"), ("xbox", "Xbox Prompts"), ("playstation", "PlayStation Prompts")])
 
+    def test_psynet_files_and_product_theme(self) -> None:
+        from datetime import datetime, timezone
+        import os
+        import shutil
+        import stat
+        from psylaunch_core import PsyNetFiles, delete_psynet_session, read_psynet_session, read_psynet_status, write_psynet_session
+
+        golden_dir = ROOT / "tests" / "golden"
+        now = datetime(2027, 1, 1, 5, 1, 0, tzinfo=timezone.utc)
+        valid_session = json.loads((golden_dir / "psynet_session_valid.json").read_text(encoding="utf-8"))
+        old_session = json.loads((golden_dir / "psynet_session_old.json").read_text(encoding="utf-8"))
+        valid_status = json.loads((golden_dir / "psynet_status_valid.json").read_text(encoding="utf-8"))
+        incomplete_status = json.loads((golden_dir / "psynet_status_incomplete.json").read_text(encoding="utf-8"))
+        unknown_ver_status = json.loads((golden_dir / "psynet_status_unknown_version.json").read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            data_dir.mkdir()
+            written = write_psynet_session(data_dir, valid_session, now_utc=now)
+            self.assertEqual(stat.S_IMODE(os.stat(written).st_mode), 0o600)
+            loaded = read_psynet_session(data_dir, now_utc=now)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded["gameId"], "skyline")
+            self.assertEqual(loaded["role"], "host")
+            self.assertTrue(delete_psynet_session(data_dir))
+            self.assertFalse(delete_psynet_session(data_dir))
+
+            with_has_pw = dict(valid_session)
+            with_has_pw["room"] = {"name": "Room", "hasPassword": True}
+            write_psynet_session(data_dir, with_has_pw, now_utc=now)
+            loaded_pw = read_psynet_session(data_dir, now_utc=now)
+            self.assertIsNotNone(loaded_pw)
+            self.assertTrue(loaded_pw["room"]["hasPassword"])
+
+            (data_dir / PsyNetFiles.SESSION_FILENAME).write_text(json.dumps(old_session), encoding="utf-8")
+            self.assertIsNone(read_psynet_session(data_dir, now_utc=now))
+
+            bad_pw = dict(valid_session)
+            bad_pw["room"] = {"name": "Room", "password": "secret"}
+            with self.assertRaises(ValueError):
+                write_psynet_session(data_dir, bad_pw, now_utc=now)
+            (data_dir / PsyNetFiles.SESSION_FILENAME).write_text(json.dumps(bad_pw), encoding="utf-8")
+            self.assertIsNone(read_psynet_session(data_dir, now_utc=now))
+
+            (data_dir / PsyNetFiles.SESSION_FILENAME).write_text("{" + (" " * PsyNetFiles.MAX_BYTES) + "}", encoding="utf-8")
+            self.assertIsNone(read_psynet_session(data_dir, now_utc=now))
+
+            (data_dir / PsyNetFiles.STATUS_FILENAME).write_text(json.dumps(valid_status), encoding="utf-8")
+            st = read_psynet_status(data_dir, now_utc=now)
+            self.assertIsNotNone(st)
+            self.assertEqual(st["state"], "hosting")
+            self.assertIsNone(read_psynet_status(data_dir, now_utc=datetime(2027, 1, 1, 5, 3, 0, tzinfo=timezone.utc)))
+
+            for bad in (incomplete_status, unknown_ver_status):
+                (data_dir / PsyNetFiles.STATUS_FILENAME).write_text(json.dumps(bad), encoding="utf-8")
+                self.assertIsNone(read_psynet_status(data_dir, now_utc=now))
+
+            # Verify product.theme manifest parsing
+            game_dir = Path(td) / "themed"
+            shutil.copytree(DEMO_DIR, game_dir)
+            launcher_path = game_dir / "launcher.json"
+            launcher = json.loads(launcher_path.read_text(encoding="utf-8"))
+            launcher["product"]["theme"] = {
+                "accent": "#2563eb",
+                "heroStart": "#1b2838",
+                "heroEnd": "#0f172a",
+                "pillBackground": "#431407",
+                "pillForeground": "#ffedd5",
+            }
+            launcher_path.write_text(json.dumps(launcher, indent=2), encoding="utf-8")
+            themed = load_manifest(game_dir, platform="linux", environment="native")
+            self.assertEqual(themed.product_theme["accent"], "#2563eb")
+            self.assertEqual(themed.product_theme["pillForeground"], "#ffedd5")
+
 
 if __name__ == "__main__":
     unittest.main()

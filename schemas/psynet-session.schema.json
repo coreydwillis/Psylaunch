@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/coreydwillis/Psylaunch/schemas/psynet-session.schema.json",
+  "title": "Psylaunch PsyNet Session Handoff (psynet-session.json)",
+  "description": "Written atomically by Psylaunch before launching the game; read by psynet-ui or a game adapter. Never contains room passwords.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "gameId",
+    "protocolVersion",
+    "role",
+    "server",
+    "room",
+    "createdAtUtc"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "gameId": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,16}$"
+    },
+    "protocolVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "role": {
+      "enum": ["host", "join"]
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "port"],
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "room": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "public": {
+          "type": "boolean"
+        }
+      }
+    },
+    "hosting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "world", "rules"],
+      "properties": {
+        "mode": { "type": "string", "minLength": 1 },
+        "world": { "type": "string" },
+        "rules": {
+          "type": "object",
+          "propertyNames": {
+            "not": {
+              "pattern": "([pP][aA][sS][sS]([wW][oO][rR][dD]|[cC][oO][dD][eE])|[sS][eE][cC][rR][eE][tT]|[tT][oO][kK][eE][nN])"
+            }
+          }
+        }
+      }
+    },
+    "createdAtUtc": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

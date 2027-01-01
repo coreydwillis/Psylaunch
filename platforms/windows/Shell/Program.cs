@@ -275,19 +275,40 @@ namespace Psylaunch.Shell
                     instanceMutex = new System.Threading.Mutex(true, "Local\\Psylaunch-" + appId, out createdNew);
                     if (!createdNew)
                     {
-                        try
+                        string forwarded = string.Empty;
+                        if (cliInvite != null)
                         {
-                            using (var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.Out))
+                            if (!string.IsNullOrEmpty(cliInvite.Scheme) || !string.IsNullOrEmpty(cliInvite.Fingerprint))
                             {
-                                client.Connect(1000);
-                                using (var writer = new StreamWriter(client, new UTF8Encoding(false)))
-                                {
-                                    writer.WriteLine(cliInvite != null ? (cliInvite.Code + "@" + cliInvite.Server) : string.Empty);
-                                    writer.Flush();
-                                }
+                                string sch = !string.IsNullOrEmpty(cliInvite.Scheme) ? cliInvite.Scheme : "psynet";
+                                forwarded = sch + "://" + cliInvite.Server + "/" + cliInvite.Code
+                                    + (!string.IsNullOrEmpty(cliInvite.Fingerprint) ? "#" + cliInvite.Fingerprint : string.Empty);
+                            }
+                            else
+                            {
+                                forwarded = cliInvite.Code + "@" + cliInvite.Server;
                             }
                         }
-                        catch (Exception) { }
+                        for (int attempt = 0; attempt < 15; attempt++)
+                        {
+                            try
+                            {
+                                using (var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.Out))
+                                {
+                                    client.Connect(200);
+                                    using (var writer = new StreamWriter(client, new UTF8Encoding(false)))
+                                    {
+                                        writer.WriteLine(forwarded);
+                                        writer.Flush();
+                                    }
+                                    break;
+                                }
+                            }
+                            catch (Exception)
+                            {
+                                System.Threading.Thread.Sleep(100);
+                            }
+                        }
                         instanceMutex.Dispose();
                         return 0;
                     }

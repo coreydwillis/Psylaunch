@@ -126,6 +126,7 @@ namespace Psylaunch.Shell
         static volatile bool _stop;
         static volatile bool _started;
         static bool _hidConnected;
+        static bool _hidIsEventDriven;
         static long _hidLastReportMs;
         static string _hidStyle = "none";
         static string _hidName = "";
@@ -253,7 +254,7 @@ namespace Psylaunch.Shell
                 if (_hidConnected)
                 {
                     long ageMs = unchecked((uint)Environment.TickCount - (uint)_hidLastReportMs);
-                    if (ageMs > HID_STALE_MS)
+                    if (!_hidIsEventDriven && ageMs > HID_STALE_MS)
                     {
                         ClearHidLocked();
                     }
@@ -284,6 +285,7 @@ namespace Psylaunch.Shell
         static void ClearHidLocked()
         {
             _hidConnected = false;
+            _hidIsEventDriven = false;
             _hidStyle = "none";
             _hidName = "";
             _hidNavButtons = new HashSet<string>(StringComparer.Ordinal);
@@ -527,6 +529,7 @@ namespace Psylaunch.Shell
 
                             uint readLen = (inputLen > 0 && inputLen <= buf.Length) ? (uint)inputLen : (uint)buf.Length;
                             int lastReportTick = Environment.TickCount;
+                            bool eventDriven = false;
 
                             while (!_stop)
                             {
@@ -543,8 +546,11 @@ namespace Psylaunch.Shell
                                         while (!_stop)
                                         {
                                             if (ev.WaitOne(250)) { signaled = true; break; }
-                                            long idleMs = unchecked((uint)Environment.TickCount - (uint)lastReportTick);
-                                            if (idleMs >= HID_STALE_MS) break;
+                                            if (!eventDriven)
+                                            {
+                                                long idleMs = unchecked((uint)Environment.TickCount - (uint)lastReportTick);
+                                                if (idleMs >= HID_STALE_MS) break;
+                                            }
                                         }
                                         if (!signaled)
                                         {
@@ -552,8 +558,11 @@ namespace Psylaunch.Shell
                                             uint dummy;
                                             GetOverlappedResult(handle, ref ov, out dummy, true);
                                             if (_stop) break;
-                                            long idleMs = unchecked((uint)Environment.TickCount - (uint)lastReportTick);
-                                            if (idleMs >= HID_STALE_MS) break;
+                                            if (!eventDriven)
+                                            {
+                                                long idleMs = unchecked((uint)Environment.TickCount - (uint)lastReportTick);
+                                                if (idleMs >= HID_STALE_MS) break;
+                                            }
                                             continue;
                                         }
                                         if (!GetOverlappedResult(handle, ref ov, out read, false) || read == 0)
@@ -578,9 +587,12 @@ namespace Psylaunch.Shell
                                 if (parsed && report != null)
                                 {
                                     lastReportTick = Environment.TickCount;
+                                    // Switch simple HID report 0x3F only fires on state changes, so do not expire idle connections.
+                                    eventDriven = isNintendo && count > 0 && buf[0] == 0x3F;
                                     lock (_lock)
                                     {
                                         _hidConnected = true;
+                                        _hidIsEventDriven = eventDriven;
                                         _hidLastReportMs = lastReportTick;
                                         _hidStyle = report.Style;
                                         _hidName = name;

@@ -44,9 +44,9 @@ For every `std.*` control, a game manifest (`launcher.json`) can choose one of t
 | Controls | `std.controls.controller_diagram` | `controller_diagram` | N/A | Interactive Xbox / PlayStation / Nintendo vector diagram with optional `rebindControlId` live callout sync |
 | Controls | `std.controls.controller_status` | `info_row` | N/A | Live detected controller status (including unsupported-type warning suffix when unbound) |
 | Controls | `std.controls.controller_rumble` | `toggle` | `true` | Enables controller vibration feedback |
-| Controls | `std.controls.stick_deadzone` | `slider` | `15` | Range `5` to `60` %, step `1` |
-| Controls | `std.controls.stick_sensitivity` | `slider` | `100` | Range `25` to `300` %, step `5` |
-| Controls | `std.controls.stick_curve` | `slider` | `150` | Range `100` to `300` %, step `10` |
+| Controls | `std.controls.stick_deadzone` | `slider` | `24` | Range `5` to `60` %, step `1` |
+| Controls | `std.controls.stick_sensitivity` | `slider` | `100` | Range `10` to `300` %, step `5` |
+| Controls | `std.controls.stick_curve` | `slider` | `200` | Range `100` to `300` %, step `10` |
 | Launcher | `std.launcher.appearance` | `segmented` | `"system"` | Built-in System / Light / Dark switcher |
 | Launcher | `std.launcher.update_channel` | `segmented` | `"stable"` | Built-in Stable / Pre-release channel selector |
 | Launcher | `std.launcher.check_updates_on_start` | `toggle` | `true` | Built-in quiet startup update check (24-hour throttle) |

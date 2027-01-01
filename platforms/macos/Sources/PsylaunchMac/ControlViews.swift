@@ -565,10 +565,21 @@ private final class RebindCaptureController: ObservableObject {
         var pressed: [String] = []
         for controller in GCController.controllers() {
             guard let pad = controller.extendedGamepad else { continue }
-            if pad.buttonA.isPressed { pressed.append("GamepadSouth") }
-            if pad.buttonB.isPressed { pressed.append("GamepadEast") }
-            if pad.buttonX.isPressed { pressed.append("GamepadWest") }
-            if pad.buttonY.isPressed { pressed.append("GamepadNorth") }
+            let vendor = (controller.vendorName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cat = controller.productCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detectName = "\(vendor) \(cat)".trimmingCharacters(in: .whitespacesAndNewlines)
+            let ctrlStyle = ControllerNavProcessor.detectControllerStyle(name: detectName)
+            if ctrlStyle == "nintendo" {
+                if pad.buttonA.isPressed { pressed.append("GamepadEast") }
+                if pad.buttonB.isPressed { pressed.append("GamepadSouth") }
+                if pad.buttonX.isPressed { pressed.append("GamepadNorth") }
+                if pad.buttonY.isPressed { pressed.append("GamepadWest") }
+            } else {
+                if pad.buttonA.isPressed { pressed.append("GamepadSouth") }
+                if pad.buttonB.isPressed { pressed.append("GamepadEast") }
+                if pad.buttonX.isPressed { pressed.append("GamepadWest") }
+                if pad.buttonY.isPressed { pressed.append("GamepadNorth") }
+            }
             if pad.leftShoulder.isPressed { pressed.append("GamepadL1") }
             if pad.rightShoulder.isPressed { pressed.append("GamepadR1") }
             if pad.leftTrigger.isPressed { pressed.append("GamepadL2") }

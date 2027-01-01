@@ -1419,6 +1419,67 @@ namespace Psylaunch
             return ManifestLoader.EvaluatePredicate(ctrl.EnabledWhen, GetValue, Manifest.CapabilityEnabled);
         }
 
+        IDictionary<string, object> SimpleModeCap()
+        {
+            object raw;
+            if (Manifest.Capabilities != null && Manifest.Capabilities.TryGetValue("simpleMode", out raw) && raw is IDictionary<string, object>)
+                return (IDictionary<string, object>)raw;
+            return null;
+        }
+
+        public bool SimpleModeSupported
+        {
+            get
+            {
+                var cap = SimpleModeCap();
+                object en;
+                return cap != null && cap.TryGetValue("enabled", out en) && en is bool && (bool)en;
+            }
+        }
+
+        public bool GetSimpleMode()
+        {
+            if (!SimpleModeSupported) return false;
+            var cap = SimpleModeCap();
+            bool def = false;
+            object d;
+            if (cap != null && cap.TryGetValue("default", out d) && d is bool) def = (bool)d;
+            object val = JsonStore.Get("ui.simpleMode", def);
+            return val is bool ? (bool)val : def;
+        }
+
+        public void SetSimpleMode(bool enabled, bool save = true)
+        {
+            JsonStore.Set("ui.simpleMode", enabled);
+            if (save) JsonStore.Save();
+        }
+
+        bool IsIdInSimpleModeList(string fieldName, string id)
+        {
+            if (!GetSimpleMode() || string.IsNullOrEmpty(id)) return false;
+            var cap = SimpleModeCap();
+            object raw;
+            if (cap != null && cap.TryGetValue(fieldName, out raw) && raw is IList<object>)
+            {
+                foreach (var item in (IList<object>)raw)
+                {
+                    if (item is string && string.Equals((string)item, id, StringComparison.Ordinal))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        public bool IsTabHiddenBySimpleMode(string tabId)
+        {
+            return IsIdInSimpleModeList("hiddenTabs", tabId);
+        }
+
+        public bool IsControlHiddenBySimpleMode(string controlId)
+        {
+            return IsIdInSimpleModeList("hiddenControls", controlId);
+        }
+
         public object EffectiveHostingRuleDefault(HostingRuleSpec rule, string modeId)
         {
             if (rule.ModeDefaults != null && rule.ModeDefaults.Count > 0)

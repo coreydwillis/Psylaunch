@@ -1065,6 +1065,37 @@ class RuntimeSession:
     def is_control_enabled(self, ctrl: ControlSpec) -> bool:
         return evaluate_predicate(ctrl.enabled_when, self.get_value, self.manifest.capability_enabled)
 
+    def _simple_mode_cap(self) -> dict[str, Any]:
+        entry = self.manifest.capabilities.get("simpleMode")
+        return entry if isinstance(entry, dict) else {}
+
+    def simple_mode_supported(self) -> bool:
+        return bool(self._simple_mode_cap().get("enabled"))
+
+    def get_simple_mode(self) -> bool:
+        if not self.simple_mode_supported():
+            return False
+        default_val = bool(self._simple_mode_cap().get("default"))
+        val = self.json_store.get("ui.simpleMode", default_val)
+        return bool(val) if isinstance(val, bool) else default_val
+
+    def set_simple_mode(self, enabled: bool, save: bool = True) -> None:
+        self.json_store.set("ui.simpleMode", bool(enabled))
+        if save:
+            self.json_store.save()
+
+    def is_tab_hidden_by_simple_mode(self, tab_id: str) -> bool:
+        if not self.get_simple_mode():
+            return False
+        hidden = self._simple_mode_cap().get("hiddenTabs") or []
+        return tab_id in hidden
+
+    def is_control_hidden_by_simple_mode(self, control_id: str) -> bool:
+        if not self.get_simple_mode():
+            return False
+        hidden = self._simple_mode_cap().get("hiddenControls") or []
+        return control_id in hidden
+
     @staticmethod
     def effective_hosting_rule_default(rule: Any, mode_id: str) -> Any:
         md = getattr(rule, "mode_defaults", None)

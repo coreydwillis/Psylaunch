@@ -300,10 +300,17 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.header_title = Gtk.Label(label=self.ui["ui.nav.home"])
         self.header_title.add_css_class("heading")
         header.set_title_widget(self.header_title)
+        self.btn_simple_mode = Gtk.ToggleButton(label=self.ui["ui.simple_mode.label"])
+        self.btn_simple_mode.set_tooltip_text(self.ui["ui.simple_mode.tooltip"])
+        self.btn_simple_mode.update_property([Gtk.AccessibleProperty.LABEL], [self.ui["ui.simple_mode.label"]])
+        self.btn_simple_mode.set_active(self.session.get_simple_mode())
+        self.btn_simple_mode.set_visible(False)
+        self.btn_simple_mode.connect("toggled", self._on_simple_mode_toggled)
         self.btn_restore = Gtk.Button(label=self.ui["ui.tab.restore_defaults"])
         self.btn_restore.set_visible(False)
         self.btn_restore.connect("clicked", self._on_restore_clicked)
         header.pack_end(self.btn_restore)
+        header.pack_end(self.btn_simple_mode)
         right_box.append(header)
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)
@@ -543,8 +550,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
                         self.session.is_visible(t.visible_when)
+                        and not self.session.is_tab_hidden_by_simple_mode(t.id)
                         and self.session.is_visible(s.visible_when)
                         and self.session.is_visible(c.visible_when)
+                        and not self.session.is_control_hidden_by_simple_mode(c.id)
                     ),
                     is_enabled=lambda c=ctrl: self.session.is_control_enabled(c),
                 )
@@ -936,8 +945,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.footer_row.set_subtitle(status_sub)
         self.footer_row.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION], [status_title, status_sub])
 
+        first_vis = None
+        active_hidden = False
         for tab in self.manifest.tabs:
-            tab_vis = self.session.is_visible(tab.visible_when)
+            tab_vis = self.session.is_visible(tab.visible_when) and not self.session.is_tab_hidden_by_simple_mode(tab.id)
+            if tab_vis and first_vis is None:
+                first_vis = tab.id
+            if tab.id == self._active_page and not tab_vis:
+                active_hidden = True
             nav_row = self._nav_rows.get(tab.id)
             if nav_row is not None:
                 nav_row.set_visible(tab_vis)
@@ -946,9 +961,16 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 for g_widget, pred in sec_widgets:
                     g_widget.set_visible(tab_vis and self.session.is_visible(pred))
 
+        if hasattr(self, "btn_simple_mode"):
+            self.btn_simple_mode.set_visible(self.session.simple_mode_supported() and self._active_page != "home")
+
         for rc in self._rendered_controls.values():
             rc.refresh()
         self._rebuild_hosting_page()
+
+        if active_hidden:
+            self.show_page(first_vis or "home")
+            return
 
         for _, (arow, spec) in self._home_rows.items():
             arow.set_visible(self.session.is_visible(spec.visible_when))
@@ -1194,6 +1216,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 self._start_game()
             return
 
+    def _on_simple_mode_toggled(self, btn: Gtk.ToggleButton) -> None:
+        self.session.set_simple_mode(btn.get_active(), save=True)
+        self._refresh_all()
+
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
         while (child := self.search_results_list.get_first_child()) is not None:
             self.search_results_list.remove(child)
@@ -1205,13 +1231,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         hits = []
         for hit in raw_hits:
             tab = self.manifest.tab_by_id(hit.tab_id)
-            if tab is None or not self.session.is_visible(tab.visible_when):
+            if tab is None or not self.session.is_visible(tab.visible_when) or self.session.is_tab_hidden_by_simple_mode(tab.id):
                 continue
             sec = next((s for s in tab.sections if s.id == hit.section_id), None)
             if sec is None or not self.session.is_visible(sec.visible_when):
                 continue
             ctrl = next((c for c in sec.controls if c.id == hit.control_id), None)
-            if ctrl is None or not self.session.is_visible(ctrl.visible_when):
+            if ctrl is None or not self.session.is_visible(ctrl.visible_when) or self.session.is_control_hidden_by_simple_mode(ctrl.id):
                 continue
             hits.append(hit)
             if len(hits) >= 12:

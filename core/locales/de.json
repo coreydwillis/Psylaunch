@@ -4,6 +4,8 @@
   "strings": {
     "ui.nav.home": "Start",
     "ui.nav.back": "Zurück",
+    "ui.simple_mode.label": "Einfacher Modus",
+    "ui.simple_mode.tooltip": "Erweiterte Tabs und Optionen ausblenden, ohne gespeicherte Werte zu ändern",
     "ui.search.placeholder": "Einstellungen suchen",
     "ui.search.empty": "Keine passenden Einstellungen",
     "ui.tab.restore_defaults": "Standard wiederherstellen",

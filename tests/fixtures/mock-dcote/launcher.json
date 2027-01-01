@@ -80,6 +80,18 @@
         "playstation": "hid_sony",
         "nintendo": "sdl_gamepad"
       }
+    },
+    "simpleMode": {
+      "enabled": true,
+      "default": false,
+      "hiddenTabs": [
+        "graphics",
+        "reshade",
+        "compatibility",
+        "cheats",
+        "mods"
+      ],
+      "hiddenControls": []
     }
   },
   "settingsSchema": {
@@ -279,10 +291,6 @@
       "icon": "graphics",
       "kind": "settings",
       "restoreDefaults": true,
-      "visibleWhen": {
-        "setting": "simple_mode",
-        "equals": false
-      },
       "sections": [
         {
           "id": "graphics_main",
@@ -352,10 +360,6 @@
         "windows"
       ],
       "platformReason": "Uses Direct3D ReShade shaders on Windows.",
-      "visibleWhen": {
-        "setting": "simple_mode",
-        "equals": false
-      },
       "sections": [
         {
           "id": "reshade_main",
@@ -417,10 +421,6 @@
         "windows"
       ],
       "platformReason": "Applies Windows DirectX compatibility flags.",
-      "visibleWhen": {
-        "setting": "simple_mode",
-        "equals": false
-      },
       "sections": [
         {
           "id": "compat_main",
@@ -1089,10 +1089,6 @@
       "icon": "cheats",
       "kind": "settings",
       "restoreDefaults": true,
-      "visibleWhen": {
-        "setting": "simple_mode",
-        "equals": false
-      },
       "sections": [
         {
           "id": "cheats_main",
@@ -1138,10 +1134,6 @@
       "icon": "mods",
       "kind": "settings",
       "restoreDefaults": true,
-      "visibleWhen": {
-        "setting": "simple_mode",
-        "equals": false
-      },
       "sections": [
         {
           "id": "mods_main",
@@ -1204,17 +1196,6 @@
             {
               "id": "language",
               "use": "std.launcher.language"
-            },
-            {
-              "id": "simple_mode",
-              "type": "toggle",
-              "titleKey": "ctrl.simple_mode.title",
-              "subtitleKey": "ctrl.simple_mode.subtitle",
-              "default": false,
-              "bind": {
-                "driver": "launcher_json",
-                "key": "ui.simpleMode"
-              }
             },
             {
               "id": "check_updates_on_start",

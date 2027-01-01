@@ -1069,6 +1069,38 @@ public final class RuntimeSession {
         ManifestLoader.evaluatePredicate(ctrl.enabledWhen, getSetting: getValue, getCapability: manifest.capabilityEnabled)
     }
 
+    private var simpleModeCap: [String: Any] {
+        (manifest.capabilities["simpleMode"] as? [String: Any]) ?? [:]
+    }
+
+    public var simpleModeSupported: Bool {
+        (simpleModeCap["enabled"] as? Bool) == true
+    }
+
+    public func getSimpleMode() -> Bool {
+        guard simpleModeSupported else { return false }
+        let def = (simpleModeCap["default"] as? Bool) == true
+        if let v = jsonStore.get("ui.simpleMode", fallback: def) as? Bool { return v }
+        return def
+    }
+
+    public func setSimpleMode(_ enabled: Bool, save: Bool = true) throws {
+        jsonStore.set("ui.simpleMode", enabled)
+        if save { try jsonStore.save() }
+    }
+
+    public func isTabHiddenBySimpleMode(_ tabId: String) -> Bool {
+        guard getSimpleMode() else { return false }
+        let hidden = (simpleModeCap["hiddenTabs"] as? [String]) ?? []
+        return hidden.contains(tabId)
+    }
+
+    public func isControlHiddenBySimpleMode(_ controlId: String) -> Bool {
+        guard getSimpleMode() else { return false }
+        let hidden = (simpleModeCap["hiddenControls"] as? [String]) ?? []
+        return hidden.contains(controlId)
+    }
+
     public func effectiveHostingRuleDefault(_ rule: HostingRuleSpec, modeId: String) -> Any? {
         if !rule.modeDefaults.isEmpty {
             if let specific = rule.modeDefaults[modeId] { return specific }

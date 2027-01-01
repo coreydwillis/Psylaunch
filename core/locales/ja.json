@@ -4,6 +4,8 @@
   "strings": {
     "ui.nav.home": "ホーム",
     "ui.nav.back": "戻る",
+    "ui.simple_mode.label": "シンプルモード",
+    "ui.simple_mode.tooltip": "保存された設定を変えずに高度なタブと項目を隠します",
     "ui.search.placeholder": "設定を検索",
     "ui.search.empty": "一致する設定がありません",
     "ui.tab.restore_defaults": "初期設定に戻す",

@@ -787,9 +787,9 @@ final class LauncherViewModel: ObservableObject {
         if JoinIpc.inviteUsesCustomServer(invite, configured: configured) {
             let alert = NSAlert()
             alert.messageText = manifest.productName
-            alert.informativeText = uiText("ui.psynet.server_changed", ["server": invite.server])
-            alert.addButton(withTitle: uiText("ui.launch.warnings.continue"))
-            alert.addButton(withTitle: uiText("ui.launch.warnings.cancel"))
+            alert.informativeText = ManifestLoader.uiText(manifest.uiStrings, "ui.psynet.server_changed", ["server": invite.server])
+            alert.addButton(withTitle: ui("ui.launch.warnings.continue"))
+            alert.addButton(withTitle: ui("ui.launch.warnings.cancel"))
             if alert.runModal() == .alertFirstButtonReturn {
                 proceed()
             }

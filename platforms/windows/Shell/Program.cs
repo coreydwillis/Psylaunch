@@ -258,7 +258,11 @@ namespace Psylaunch.Shell
                     session.EnableSystemDynamicChoices();
 
                 bool useSingleInstance = !isDemo && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir);
-                string pipeName = "psylaunch-ipc-" + manifest.Id;
+                object appIdObj;
+                string appId = (manifest.Product != null && manifest.Product.TryGetValue("appId", out appIdObj) && appIdObj is string)
+                    ? (string)appIdObj
+                    : "io.github.coreydwillis.Psylaunch";
+                string pipeName = "psylaunch-ipc-" + appId;
                 object uObj;
                 string scheme = (manifest.Product != null && manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
                 string[] allowedSchemes = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
@@ -268,7 +272,7 @@ namespace Psylaunch.Shell
                 bool createdNew = true;
                 if (useSingleInstance)
                 {
-                    instanceMutex = new System.Threading.Mutex(true, "Local\\Psylaunch-" + manifest.Id, out createdNew);
+                    instanceMutex = new System.Threading.Mutex(true, "Local\\Psylaunch-" + appId, out createdNew);
                     if (!createdNew)
                     {
                         try

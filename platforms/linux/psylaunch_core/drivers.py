@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapter import GameAdapterRunner, LaunchPlan
-from .manifest import ControlSpec, ManifestError, ResolvedManifest, evaluate_predicate, resolve_safe_path
+from .manifest import ChoiceOption, ControlSpec, ManifestError, ResolvedManifest, evaluate_predicate, resolve_safe_path, ui_text
 
 
 def format_number(value: float) -> str:
@@ -434,6 +435,123 @@ class LauncherState:
             return True
 
 
+@dataclass(frozen=True)
+class MonitorInfo:
+    width: int
+    height: int
+    scale_factor: float = 1.0
+    is_primary: bool = False
+    modes: tuple[tuple[int, int], ...] = ()
+
+
+STANDARD_DISPLAY_MODES: tuple[tuple[int, int], ...] = (
+    (1280, 720),
+    (1280, 800),
+    (1366, 768),
+    (1600, 900),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1080),
+    (2560, 1440),
+    (2560, 1600),
+    (3440, 1440),
+    (3840, 2160),
+)
+
+
+def detect_steam_deck() -> bool:
+    return os.environ.get("SteamDeck") == "1" or os.environ.get("STEAM_DECK") == "1"
+
+
+def detect_gamescope_size() -> tuple[int, int] | None:
+    try:
+        w = int(os.environ.get("GAMESCOPE_WIDTH") or "0")
+        h = int(os.environ.get("GAMESCOPE_HEIGHT") or "0")
+    except ValueError:
+        return None
+    if w >= 640 and h >= 480:
+        return (w, h)
+    return None
+
+
+def detect_linux_monitors() -> list[MonitorInfo]:
+    monitors: list[MonitorInfo] = []
+    try:
+        from gi.repository import Gdk
+
+        disp = Gdk.Display.get_default()
+        if disp is not None:
+            primary = disp.get_primary_monitor() if hasattr(disp, "get_primary_monitor") else None
+            mons = disp.get_monitors()
+            for i in range(mons.get_n_items()):
+                m = mons.get_item(i)
+                if m is None:
+                    continue
+                geom = m.get_geometry()
+                scale = float(m.get_scale_factor() or 1.0)
+                is_prim = (m == primary) if primary is not None else (i == 0)
+                monitors.append(
+                    MonitorInfo(
+                        width=int(geom.width),
+                        height=int(geom.height),
+                        scale_factor=scale,
+                        is_primary=is_prim,
+                    )
+                )
+    except Exception:
+        pass
+    return monitors
+
+
+def build_display_mode_choices(
+    monitors: list[MonitorInfo],
+    *,
+    saved_value: Any = None,
+    ui_strings: dict[str, str] | None = None,
+    environment: str = "native",
+    gamescope_size: tuple[int, int] | None = None,
+    is_steam_deck: bool = False,
+    auto_label: str = "Automatic",
+) -> tuple[ChoiceOption, ...]:
+    selected = next((m for m in monitors if m.is_primary), monitors[0] if monitors else None)
+    raw_modes: set[tuple[int, int]] = set()
+    if selected is not None:
+        if selected.modes:
+            for w, h in selected.modes:
+                if w >= 640 and h >= 480:
+                    raw_modes.add((int(w), int(h)))
+        elif selected.width > 0 and selected.height > 0:
+            phys_w = int(round(selected.width * selected.scale_factor))
+            phys_h = int(round(selected.height * selected.scale_factor))
+            if phys_w >= 640 and phys_h >= 480:
+                raw_modes.add((phys_w, phys_h))
+                for mw, mh in STANDARD_DISPLAY_MODES:
+                    if mw <= phys_w and mh <= phys_h:
+                        raw_modes.add((mw, mh))
+    if environment == "steam_deck" or is_steam_deck:
+        raw_modes.add((1280, 800))
+    if gamescope_size is not None and gamescope_size[0] >= 640 and gamescope_size[1] >= 480:
+        raw_modes.add((int(gamescope_size[0]), int(gamescope_size[1])))
+
+    sorted_modes = sorted(raw_modes, key=lambda m: (m[0] * m[1], m[0], m[1]))
+    choices: list[ChoiceOption] = [ChoiceOption(value="auto", label=auto_label)]
+    seen: set[str] = {"auto"}
+    for w, h in sorted_modes:
+        val = f"{w}x{h}"
+        if val not in seen:
+            seen.add(val)
+            choices.append(ChoiceOption(value=val, label=f"{w} x {h}"))
+
+    if isinstance(saved_value, str) and saved_value and saved_value not in seen:
+        pretty = saved_value.replace("x", " x ")
+        if ui_strings and "ui.display.unavailable_suffix" in ui_strings:
+            label = ui_text(ui_strings, "ui.display.unavailable_suffix", label=pretty)
+        else:
+            label = f"{pretty} (unavailable on this display)"
+        choices.append(ChoiceOption(value=saved_value, label=label))
+    return tuple(choices)
+
+
 class RuntimeSession:
     """Coordinates manifest defaults, Config Drivers, predicates, and launch plan assembly."""
 
@@ -443,11 +561,16 @@ class RuntimeSession:
         data_dir: Path,
         game_dir: Path,
         adapter_runner: GameAdapterRunner | None = None,
+        *,
+        use_system_dynamic_choices: bool = False,
     ) -> None:
         self.manifest = manifest
         self.data_dir = data_dir.resolve()
         self.game_dir = game_dir.resolve()
         self.adapter_runner = adapter_runner
+        self.use_system_dynamic_choices = use_system_dynamic_choices
+        self._system_monitors: list[MonitorInfo] | None = None
+        self._adapter_prompt_packs: list[ChoiceOption] | None = None
         self.launcher_state = LauncherState(self.data_dir)
         schema = manifest.settings_schema
         store_rel = str(schema.get("storeFile") or "settings.json")
@@ -460,6 +583,56 @@ class RuntimeSession:
         self._ini_drivers: dict[Path, IniDriver] = {}
         self._memory: dict[str, Any] = {}
         self._load_adapter_managed_settings()
+
+    def enable_system_dynamic_choices(self, monitors: list[MonitorInfo] | None = None) -> None:
+        self.use_system_dynamic_choices = True
+        self._system_monitors = monitors
+
+    def resolve_choices(self, ctrl: ControlSpec) -> tuple[ChoiceOption, ...]:
+        if ctrl.dynamic_source == "display_modes" and self.use_system_dynamic_choices:
+            monitors = self._system_monitors if self._system_monitors is not None else detect_linux_monitors()
+            auto_label = ctrl.choices[0].label if ctrl.choices and ctrl.choices[0].value == "auto" else "Automatic"
+            return build_display_mode_choices(
+                monitors,
+                saved_value=self.get_value(ctrl.id),
+                ui_strings=self.manifest.ui_strings,
+                environment=self.manifest.environment,
+                gamescope_size=detect_gamescope_size(),
+                is_steam_deck=detect_steam_deck(),
+                auto_label=auto_label,
+            )
+        if ctrl.dynamic_source == "controller_prompts":
+            out = list(ctrl.choices)
+            seen = {c.value for c in out}
+            for opt in self.manifest.controller_prompts:
+                val = str(opt.value or "")
+                if val and val not in seen:
+                    seen.add(val)
+                    out.append(opt)
+            if self.adapter_runner is not None and self.manifest.capabilities.get("controllerPromptsFromAdapter"):
+                if self._adapter_prompt_packs is None:
+                    self._adapter_prompt_packs = []
+                    try:
+                        res = self.adapter_runner.invoke(
+                            "list_prompt_packs",
+                            game_dir=str(self.game_dir),
+                            data_dir=str(self.data_dir),
+                            settings=self.all_settings_snapshot(include_secrets=False),
+                        )
+                        if res.ok and res.result:
+                            for p in res.result.get("packs") or []:
+                                if isinstance(p, dict) and p.get("value"):
+                                    self._adapter_prompt_packs.append(
+                                        ChoiceOption(value=str(p["value"]), label=str(p.get("label") or p["value"]))
+                                    )
+                    except Exception:
+                        pass
+                for opt in self._adapter_prompt_packs:
+                    if opt.value not in seen:
+                        seen.add(opt.value)
+                        out.append(opt)
+            return tuple(out)
+        return ctrl.choices
 
     def _load_adapter_managed_settings(self) -> None:
         if self.adapter_runner is None:

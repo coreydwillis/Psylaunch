@@ -928,6 +928,59 @@ namespace PsylaunchTests
             Console.WriteLine("PASS launch_context_and_update_throttle");
         }
 
+        static void TestDisplayModesAndControllerPrompts(string demoDir, string stdPath)
+        {
+            var uw = new List<MonitorInfo>
+            {
+                new MonitorInfo(1920, 1080, 1.0, false),
+                new MonitorInfo(3440, 1440, 1.0, true, new List<DisplayModeSize> { new DisplayModeSize(1920, 1080), new DisplayModeSize(3440, 1440) }),
+            };
+            var uwVals = DisplayModes.BuildChoices(uw).ConvertAll(c => c.Value as string);
+            Assert(uwVals.Count == 3 && uwVals[0] == "auto" && uwVals[1] == "1920x1080" && uwVals[2] == "3440x1440", "Ultrawide/primary monitor mismatch");
+
+            var scaled = new List<MonitorInfo> { new MonitorInfo(1280, 720, 1.5, true) };
+            var scaledVals = DisplayModes.BuildChoices(scaled).ConvertAll(c => c.Value as string);
+            Assert(scaledVals.Contains("1920x1080") && !scaledVals.Contains("3840x2160"), "150% scaling physical resolution mismatch");
+
+            var deckVals = DisplayModes.BuildChoices(new List<MonitorInfo>(), null, null, "steam_deck", new DisplayModeSize(1280, 800)).ConvertAll(c => c.Value as string);
+            Assert(deckVals.Count == 2 && deckVals[0] == "auto" && deckVals[1] == "1280x800", "Steam Deck modes mismatch");
+
+            var emptyVals = DisplayModes.BuildChoices(new List<MonitorInfo>()).ConvertAll(c => c.Value as string);
+            Assert(emptyVals.Count == 1 && emptyVals[0] == "auto", "Empty display modes mismatch");
+
+            var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+            manifest.ControllerPrompts = new List<ChoiceOption>
+            {
+                new ChoiceOption { Value = "xbox", Label = "Xbox" },
+                new ChoiceOption { Value = "playstation", Label = "PlayStation" },
+            };
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var session = new RuntimeSession(manifest, dataDir, gameDir);
+                session.SetValue("resolution", "3440x1440");
+                session.EnableSystemDynamicChoices(new List<MonitorInfo> { new MonitorInfo(1920, 1080, 1.0, true) });
+                var resChoices = session.ResolveChoices(manifest.ControlsById["resolution"]);
+                Assert(Equals(session.GetValue("resolution"), "3440x1440"), "Saved resolution was overwritten");
+                var last = resChoices[resChoices.Count - 1];
+                Assert(Equals(last.Value, "3440x1440") && last.Label.Contains("unavailable on this display"), "Unavailable saved resolution label mismatch");
+
+                var promptCtrl = new ControlSpec
+                {
+                    Id = "prompt_icons",
+                    Type = "choice",
+                    DynamicSource = "controller_prompts",
+                    Choices = new List<ChoiceOption> { new ChoiceOption { Value = "auto", Label = "Automatic" } },
+                };
+                var promptVals = session.ResolveChoices(promptCtrl).ConvertAll(c => c.Value as string);
+                Assert(promptVals.Count == 3 && promptVals[0] == "auto" && promptVals[1] == "xbox" && promptVals[2] == "playstation", "controller_prompts mismatch");
+            });
+            Console.WriteLine("PASS display_modes_and_controller_prompts");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -962,6 +1015,7 @@ namespace PsylaunchTests
                 TestUITreeAndHosting(demoDir, stdPath);
                 TestPhase3Lifecycle(root, stdPath);
                 TestLaunchContextSecretsAndUpdateCheckThrottle(demoDir, stdPath);
+                TestDisplayModesAndControllerPrompts(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

@@ -275,6 +275,9 @@ func runCLI() -> Int32 {
                 return try SnapshotRenderer.capture(vm: vm, into: URL(fileURLWithPath: snapDir, isDirectory: true), theme: effectiveTheme)
             }
 
+            if !opts.isDemo {
+                session.enableSystemDynamicChoices()
+            }
             let window = SnapshotRenderer.makeWindow(vm: vm)
             window.makeKeyAndOrderFront(nil)
             app.activate(ignoringOtherApps: true)

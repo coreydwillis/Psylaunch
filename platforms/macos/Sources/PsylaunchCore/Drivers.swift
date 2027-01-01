@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 public enum AtomicFiles {
     public static func writeText(_ text: String, to url: URL) throws {
@@ -430,6 +433,123 @@ public final class LauncherState {
     }
 }
 
+public struct MonitorInfo: Equatable {
+    public let width: Int
+    public let height: Int
+    public let scaleFactor: Double
+    public let isPrimary: Bool
+    public let modes: [(Int, Int)]
+
+    public init(width: Int, height: Int, scaleFactor: Double = 1.0, isPrimary: Bool = false, modes: [(Int, Int)] = []) {
+        self.width = width
+        self.height = height
+        self.scaleFactor = scaleFactor
+        self.isPrimary = isPrimary
+        self.modes = modes
+    }
+
+    public static func == (lhs: MonitorInfo, rhs: MonitorInfo) -> Bool {
+        lhs.width == rhs.width && lhs.height == rhs.height && lhs.scaleFactor == rhs.scaleFactor && lhs.isPrimary == rhs.isPrimary
+    }
+}
+
+public enum DisplayModes {
+    public static let standardModes: [(Int, Int)] = [
+        (1280, 720), (1280, 800), (1366, 768), (1600, 900),
+        (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440),
+        (2560, 1600), (3440, 1440), (3840, 2160),
+    ]
+
+    public static func detectSystemMonitors() -> [MonitorInfo] {
+        var result: [MonitorInfo] = []
+        #if canImport(CoreGraphics)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return result }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return result }
+        for (idx, did) in ids.prefix(Int(count)).enumerated() {
+            let isMain = (CGDisplayIsMain(did) != 0) || idx == 0
+            var modes: [(Int, Int)] = []
+            if let cgModes = CGDisplayCopyAllDisplayModes(did, nil) as? [CGDisplayMode] {
+                for m in cgModes {
+                    let pw = Int(m.pixelWidth)
+                    let ph = Int(m.pixelHeight)
+                    if pw >= 640 && ph >= 480 {
+                        modes.append((pw, ph))
+                    }
+                }
+            }
+            let pw = Int(CGDisplayPixelsWide(did))
+            let ph = Int(CGDisplayPixelsHigh(did))
+            result.append(MonitorInfo(width: pw, height: ph, scaleFactor: 1.0, isPrimary: isMain, modes: modes))
+        }
+        #endif
+        return result
+    }
+
+    public static func buildChoices(
+        monitors: [MonitorInfo],
+        savedValue: Any? = nil,
+        uiStrings: [String: String]? = nil,
+        environment: String = "native",
+        gamescopeSize: (Int, Int)? = nil,
+        isSteamDeck: Bool = false,
+        autoLabel: String = "Automatic"
+    ) -> [ChoiceOption] {
+        let selected = monitors.first(where: { $0.isPrimary }) ?? monitors.first
+        var rawModes: [(Int, Int)] = []
+        var seenPairs = Set<String>()
+        func addMode(_ w: Int, _ h: Int) {
+            guard w >= 640 && h >= 480 else { return }
+            let k = "\(w)x\(h)"
+            if seenPairs.insert(k).inserted {
+                rawModes.append((w, h))
+            }
+        }
+        if let sel = selected {
+            if !sel.modes.isEmpty {
+                for (w, h) in sel.modes { addMode(w, h) }
+            } else if sel.width > 0 && sel.height > 0 {
+                let pw = Int((Double(sel.width) * sel.scaleFactor).rounded())
+                let ph = Int((Double(sel.height) * sel.scaleFactor).rounded())
+                addMode(pw, ph)
+                for (mw, mh) in standardModes where mw <= pw && mh <= ph {
+                    addMode(mw, mh)
+                }
+            }
+        }
+        if environment == "steam_deck" || isSteamDeck { addMode(1280, 800) }
+        if let gs = gamescopeSize { addMode(gs.0, gs.1) }
+
+        rawModes.sort {
+            let a0 = $0.0 * $0.1
+            let a1 = $1.0 * $1.1
+            if a0 != a1 { return a0 < a1 }
+            if $0.0 != $1.0 { return $0.0 < $1.0 }
+            return $0.1 < $1.1
+        }
+        var choices: [ChoiceOption] = [ChoiceOption(value: "auto", label: autoLabel)]
+        var seenVals = Set<String>(["auto"])
+        for (w, h) in rawModes {
+            let val = "\(w)x\(h)"
+            if seenVals.insert(val).inserted {
+                choices.append(ChoiceOption(value: val, label: "\(w) x \(h)"))
+            }
+        }
+        if let saved = savedValue as? String, !saved.isEmpty, !seenVals.contains(saved) {
+            let pretty = saved.replacingOccurrences(of: "x", with: " x ")
+            let label: String
+            if let ui = uiStrings, ui["ui.display.unavailable_suffix"] != nil {
+                label = ManifestLoader.uiText(ui, "ui.display.unavailable_suffix", ["label": pretty])
+            } else {
+                label = "\(pretty) (unavailable on this display)"
+            }
+            choices.append(ChoiceOption(value: saved, label: label))
+        }
+        return choices
+    }
+}
+
 public final class RuntimeSession {
     public let manifest: ResolvedManifest
     public let dataDir: URL
@@ -437,14 +557,18 @@ public final class RuntimeSession {
     public let jsonStore: JsonStoreDriver
     public let adapterRunner: GameAdapterRunner?
     public let launcherState: LauncherState
+    public private(set) var useSystemDynamicChoices: Bool
+    private var systemMonitors: [MonitorInfo]? = nil
+    private var adapterPromptPacks: [ChoiceOption]? = nil
     private var iniDrivers: [URL: IniDriver] = [:]
     private var memory: [String: Any] = [:]
 
-    public init(manifest: ResolvedManifest, dataDir: URL, gameDir: URL, adapterRunner: GameAdapterRunner? = nil) throws {
+    public init(manifest: ResolvedManifest, dataDir: URL, gameDir: URL, adapterRunner: GameAdapterRunner? = nil, useSystemDynamicChoices: Bool = false) throws {
         self.manifest = manifest
         self.dataDir = dataDir.standardizedFileURL.resolvingSymlinksInPath()
         self.gameDir = gameDir.standardizedFileURL.resolvingSymlinksInPath()
         self.adapterRunner = adapterRunner
+        self.useSystemDynamicChoices = useSystemDynamicChoices
         try FileManager.default.createDirectory(at: self.dataDir, withIntermediateDirectories: true)
         self.launcherState = LauncherState(dataDir: self.dataDir)
 
@@ -455,6 +579,60 @@ public final class RuntimeSession {
         let migrations = (schema["migrations"] as? [[String: Any]]) ?? []
         self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
         loadAdapterManagedSettings()
+    }
+
+    public func enableSystemDynamicChoices(monitors: [MonitorInfo]? = nil) {
+        self.useSystemDynamicChoices = true
+        self.systemMonitors = monitors
+    }
+
+    public func resolveChoices(_ ctrl: ControlSpec) -> [ChoiceOption] {
+        if ctrl.dynamicSource == "display_modes" && useSystemDynamicChoices {
+            let mons = systemMonitors ?? DisplayModes.detectSystemMonitors()
+            let autoLabel = ((ctrl.choices.first?.value as? String) == "auto" ? ctrl.choices.first?.label : nil) ?? "Automatic"
+            return DisplayModes.buildChoices(
+                monitors: mons,
+                savedValue: getValue(ctrl.id),
+                uiStrings: manifest.uiStrings,
+                environment: manifest.environment,
+                autoLabel: autoLabel
+            )
+        }
+        if ctrl.dynamicSource == "controller_prompts" {
+            var out = ctrl.choices
+            var seen = Set(out.compactMap { $0.value as? String })
+            for opt in manifest.controllerPrompts {
+                if let val = opt.value as? String, !val.isEmpty, seen.insert(val).inserted {
+                    out.append(opt)
+                }
+            }
+            if let runner = adapterRunner, JsonValues.asBool(manifest.capabilities["controllerPromptsFromAdapter"]) == true {
+                if adapterPromptPacks == nil {
+                    var packs: [ChoiceOption] = []
+                    if let res = try? runner.invoke(
+                        hook: "list_prompt_packs",
+                        gameDir: gameDir.path,
+                        dataDir: dataDir.path,
+                        settings: allSettingsSnapshot(includeSecrets: false)
+                    ), res.ok, let rawPacks = res.result?["packs"] as? [[String: Any]] {
+                        for p in rawPacks {
+                            if let val = p["value"] as? String, !val.isEmpty {
+                                let lbl = (p["label"] as? String) ?? val
+                                packs.append(ChoiceOption(value: val, label: lbl))
+                            }
+                        }
+                    }
+                    adapterPromptPacks = packs
+                }
+                for opt in adapterPromptPacks ?? [] {
+                    if let ov = opt.value as? String, seen.insert(ov).inserted {
+                        out.append(opt)
+                    }
+                }
+            }
+            return out
+        }
+        return ctrl.choices
     }
 
     private func loadAdapterManagedSettings() {

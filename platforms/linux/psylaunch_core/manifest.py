@@ -192,6 +192,7 @@ class ResolvedManifest:
     editions: dict[str, str] = field(default_factory=dict)
     home: HomeSpec = field(default_factory=lambda: HomeSpec(launch_title="", launch_subtitle="", rows=()))
     hosting: HostingSpec | None = None
+    controller_prompts: tuple[ChoiceOption, ...] = ()
 
     def capability_enabled(self, name: str) -> bool:
         entry = self.capabilities.get(name)
@@ -507,6 +508,16 @@ def load_manifest(
             )
         )
 
+    controller_prompts: list[ChoiceOption] = []
+    for opt in capabilities.get("controllerPrompts") or []:
+        if not isinstance(opt, dict) or not _matches_context(opt, platform, environment):
+            continue
+        if opt.get("labelKey"):
+            lbl, _ = _string_entry(str(opt["labelKey"]), strings, std_strings, False)
+        else:
+            lbl = str(opt.get("label") or opt.get("value") or "")
+        controller_prompts.append(ChoiceOption(value=opt.get("value"), label=lbl))
+
     return ResolvedManifest(
         manifest_dir=manifest_root,
         platform=platform,
@@ -527,6 +538,7 @@ def load_manifest(
         editions=editions,
         home=home_spec,
         hosting=hosting_spec,
+        controller_prompts=tuple(controller_prompts),
     )
 
 

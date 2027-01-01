@@ -331,7 +331,7 @@ namespace Psylaunch.Shell
                         Type = ctrl.Type,
                         Title = ctrl.Title,
                         Subtitle = ctrl.Subtitle,
-                        Choices = ctrl.Choices,
+                        Choices = _session.ResolveChoices(ctrl),
                         Unit = ctrl.Unit,
                         ButtonLabel = ctrl.ButtonLabel,
                         Placeholder = ctrl.Placeholder,

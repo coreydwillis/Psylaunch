@@ -87,7 +87,8 @@
     "ui.update.up_to_date": "Launcher is up to date",
     "ui.update.readonly_macos": "Move the app to /Applications before installing updates",
     "ui.update.rolled_back": "Psylaunch rolled back a previous update after repeated startup failures.",
-    "ui.update.rollback_failed": "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/{repo}/releases or remove {state_path} after verifying your installation."
+    "ui.update.rollback_failed": "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/{repo}/releases or remove {state_path} after verifying your installation.",
+    "ui.display.unavailable_suffix": "{label} (unavailable on this display)"
   },
   "dynamicChoices": {
     "display_modes": [

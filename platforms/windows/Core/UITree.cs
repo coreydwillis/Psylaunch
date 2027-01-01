@@ -431,7 +431,8 @@ namespace Psylaunch
                             bool ctrlVis = secVis && session.IsVisible(ctrl.VisibleWhen);
                             bool enabled = session.IsControlEnabled(ctrl);
                             object val = NormalizeControlValue(ctrl.Type, session.GetValue(ctrl.Id), ctrl.BuiltinAction, session.DataDir, session.GameDir, ready);
-                            string fmt = FormatControlValue(ctrl.Type, val, ctrl.Choices, ctrl.Unit, ctrl.ButtonLabel, manifest.UiStrings);
+                            var resolvedChoices = session.ResolveChoices(ctrl);
+                            string fmt = FormatControlValue(ctrl.Type, val, resolvedChoices, ctrl.Unit, ctrl.ButtonLabel, manifest.UiStrings);
                             ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                             {
                                 { "id", ctrl.Id },
@@ -442,7 +443,7 @@ namespace Psylaunch
                                 { "enabled", enabled },
                                 { "value", val },
                                 { "formattedValue", fmt },
-                                { "choices", SerializeChoices(ctrl.Choices) },
+                                { "choices", SerializeChoices(resolvedChoices) },
                                 { "tabOrder", ctrlVis ? tabOrder : -1L },
                                 { "accessibleLabel", ctrl.Title },
                                 { "accessibleDescription", !string.IsNullOrEmpty(ctrl.Subtitle) ? ctrl.Subtitle : fmt },

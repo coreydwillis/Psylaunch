@@ -360,8 +360,9 @@ public enum UITreeBuilder {
                             type: ctrl.type, raw: session.getValue(ctrl.id), builtinAction: ctrl.builtinAction,
                             dataDir: session.dataDir, gameDir: session.gameDir, gameReady: ready
                         )
+                        let resolvedChoices = session.resolveChoices(ctrl)
                         let fmt = formatControlValue(
-                            type: ctrl.type, value: val, choices: ctrl.choices,
+                            type: ctrl.type, value: val, choices: resolvedChoices,
                             unit: ctrl.unit, buttonLabel: ctrl.buttonLabel, uiStrings: ui
                         )
                         ctrlsOut.append([
@@ -373,7 +374,7 @@ public enum UITreeBuilder {
                             "enabled": enabled,
                             "value": val,
                             "formattedValue": fmt,
-                            "choices": ctrl.choices.map { ["value": $0.value, "label": $0.label] },
+                            "choices": resolvedChoices.map { ["value": $0.value, "label": $0.label] },
                             "tabOrder": ctrlVis ? tabOrder : -1,
                             "accessibleLabel": ctrl.title,
                             "accessibleDescription": ctrl.subtitle.isEmpty ? fmt : ctrl.subtitle,

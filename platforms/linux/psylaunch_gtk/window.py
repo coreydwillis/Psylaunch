@@ -410,7 +410,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     type=ctrl.type,
                     title=ctrl.title,
                     subtitle=ctrl.subtitle,
-                    choices=ctrl.choices,
+                    choices=self.session.resolve_choices(ctrl),
                     unit=ctrl.unit,
                     button_label=ctrl.button_label,
                     placeholder=ctrl.placeholder,
@@ -1502,6 +1502,9 @@ class PsylaunchApp(Adw.Application):
             sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
         else:
             sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+        if not self.is_demo and not self.dump_ui_tree and not self.snapshot_dir:
+            self.session.enable_system_dynamic_choices()
 
         win = PsylaunchWindow(
             self,

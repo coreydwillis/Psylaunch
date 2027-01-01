@@ -1140,6 +1140,7 @@
                 "properties": {
                   "keyboard": { "type": "string" },
                   "mouse": { "type": "string" },
+                  "wheel": { "type": "string" },
                   "gamepad": { "type": "string" }
                 }
               },
@@ -1167,6 +1168,7 @@
                       "properties": {
                         "keyboard": { "type": "string" },
                         "mouse": { "type": "string" },
+                        "wheel": { "type": "string" },
                         "gamepad": { "type": "string" }
                       }
                     }

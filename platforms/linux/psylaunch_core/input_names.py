@@ -133,23 +133,71 @@ def from_gdk_scroll(dx: float, dy: float) -> str | None:
     return None
 
 
+def to_canonical(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s in _DISPLAY_LABELS or (s.startswith("Key") and len(s) == 4 and "A" <= s[3] <= "Z") or (
+        s.startswith("Digit") and len(s) == 6 and "0" <= s[5] <= "9"
+    ) or (s.startswith("F") and s[1:].isdigit() and 1 <= int(s[1:]) <= 12):
+        return s
+    low = s.lower()
+    if len(low) == 1:
+        if "a" <= low <= "z":
+            return f"Key{low.upper()}"
+        if "0" <= low <= "9":
+            return f"Digit{low}"
+    if low.startswith("f") and low[1:].isdigit():
+        num = int(low[1:])
+        if 1 <= num <= 12:
+            return f"F{num}"
+    legacy_map = {
+        "space": "Space", "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape",
+        "tab": "Tab", "backspace": "Backspace", "del": "Delete", "delete": "Delete",
+        "ins": "Insert", "insert": "Insert", "home": "Home", "end": "End",
+        "pageup": "PageUp", "page_up": "PageUp", "pagedown": "PageDown", "page_down": "PageDown",
+        "up": "ArrowUp", "arrowup": "ArrowUp", "down": "ArrowDown", "arrowdown": "ArrowDown",
+        "left": "ArrowLeft", "arrowleft": "ArrowLeft", "right": "ArrowRight", "arrowright": "ArrowRight",
+        "shift": "ShiftLeft", "lshift": "ShiftLeft", "shiftleft": "ShiftLeft",
+        "rshift": "ShiftRight", "shiftright": "ShiftRight",
+        "ctrl": "ControlLeft", "lctrl": "ControlLeft", "controlleft": "ControlLeft", "lcontrol": "ControlLeft",
+        "rctrl": "ControlRight", "controlright": "ControlRight", "rcontrol": "ControlRight",
+        "alt": "AltLeft", "lalt": "AltLeft", "altleft": "AltLeft", "lmenu": "AltLeft",
+        "ralt": "AltRight", "altright": "AltRight", "rmenu": "AltRight",
+        "capslock": "CapsLock", "caps_lock": "CapsLock",
+        "mouse1": "MouseLeft", "mouseleft": "MouseLeft", "lbutton": "MouseLeft",
+        "mouse2": "MouseRight", "mouseright": "MouseRight", "rbutton": "MouseRight",
+        "mouse3": "MouseMiddle", "mousemiddle": "MouseMiddle", "mbutton": "MouseMiddle",
+        "mouse4": "MouseX1", "mousex1": "MouseX1", "mouse5": "MouseX2", "mousex2": "MouseX2",
+        "wheelup": "WheelUp", "wheeldown": "WheelDown", "wheelleft": "WheelLeft", "wheelright": "WheelRight",
+    }
+    if low in legacy_map:
+        return legacy_map[low]
+    pad = from_gamepad_button(s)
+    if pad:
+        return pad
+    return s
+
+
 def from_gamepad_button(name: str) -> str | None:
     low = (name or "").strip().lower()
     mapping = {
-        "a": "GamepadSouth", "south": "GamepadSouth", "cross": "GamepadSouth",
-        "b": "GamepadEast", "east": "GamepadEast", "circle": "GamepadEast",
-        "x": "GamepadWest", "west": "GamepadWest", "square": "GamepadWest",
-        "y": "GamepadNorth", "north": "GamepadNorth", "triangle": "GamepadNorth",
-        "lb": "GamepadL1", "l1": "GamepadL1", "leftshoulder": "GamepadL1",
-        "rb": "GamepadR1", "r1": "GamepadR1", "rightshoulder": "GamepadR1",
-        "lt": "GamepadL2", "l2": "GamepadL2", "lefttrigger": "GamepadL2",
-        "rt": "GamepadR2", "r2": "GamepadR2", "righttrigger": "GamepadR2",
-        "back": "GamepadSelect", "select": "GamepadSelect", "view": "GamepadSelect",
-        "start": "GamepadStart", "menu": "GamepadStart", "options": "GamepadStart",
-        "ls": "GamepadL3", "l3": "GamepadL3", "leftstick": "GamepadL3",
-        "rs": "GamepadR3", "r3": "GamepadR3", "rightstick": "GamepadR3",
-        "dpad_up": "GamepadDpadUp", "dpad_down": "GamepadDpadDown",
-        "dpad_left": "GamepadDpadLeft", "dpad_right": "GamepadDpadRight",
+        "a": "GamepadSouth", "south": "GamepadSouth", "cross": "GamepadSouth", "pada": "GamepadSouth",
+        "b": "GamepadEast", "east": "GamepadEast", "circle": "GamepadEast", "padb": "GamepadEast",
+        "x": "GamepadWest", "west": "GamepadWest", "square": "GamepadWest", "padx": "GamepadWest",
+        "y": "GamepadNorth", "north": "GamepadNorth", "triangle": "GamepadNorth", "pady": "GamepadNorth",
+        "lb": "GamepadL1", "l1": "GamepadL1", "leftshoulder": "GamepadL1", "padlb": "GamepadL1",
+        "rb": "GamepadR1", "r1": "GamepadR1", "rightshoulder": "GamepadR1", "padrb": "GamepadR1",
+        "lt": "GamepadL2", "l2": "GamepadL2", "lefttrigger": "GamepadL2", "padlt": "GamepadL2",
+        "rt": "GamepadR2", "r2": "GamepadR2", "righttrigger": "GamepadR2", "padrt": "GamepadR2",
+        "back": "GamepadSelect", "select": "GamepadSelect", "view": "GamepadSelect", "padback": "GamepadSelect",
+        "start": "GamepadStart", "menu": "GamepadStart", "options": "GamepadStart", "padstart": "GamepadStart",
+        "ls": "GamepadL3", "l3": "GamepadL3", "leftstick": "GamepadL3", "padlstick": "GamepadL3",
+        "rs": "GamepadR3", "r3": "GamepadR3", "rightstick": "GamepadR3", "padrstick": "GamepadR3",
+        "dpad_up": "GamepadDpadUp", "paddpadup": "GamepadDpadUp",
+        "dpad_down": "GamepadDpadDown", "paddpaddown": "GamepadDpadDown",
+        "dpad_left": "GamepadDpadLeft", "paddpadleft": "GamepadDpadLeft",
+        "dpad_right": "GamepadDpadRight", "paddpadright": "GamepadDpadRight",
     }
     if name in _DISPLAY_LABELS and name.startswith("Gamepad"):
         return name
@@ -162,24 +210,29 @@ def normalize_bindings_map(raw: Any, actions: tuple[Any, ...] | list[Any] = ()) 
         for k, v in raw.items():
             aid = str(k)
             if isinstance(v, str) and v:
-                slot = slot_for_device(device_for_input(v))
-                out[aid] = {slot: v}
+                canon = to_canonical(v)
+                slot = slot_for_device(device_for_input(canon))
+                out[aid] = {slot: canon}
             elif isinstance(v, dict):
                 slots: dict[str, str] = {}
                 for sk, sv in v.items():
                     if isinstance(sv, str) and sv:
+                        canon = to_canonical(sv)
                         ns = "gamepad" if sk == "gamepad" else "keyboard"
-                        slots[ns] = sv
+                        slots[ns] = canon
                 if slots:
                     out[aid] = slots
     for act in actions:
         if act.id not in out and act.default_bindings:
-            out[act.id] = dict(act.default_bindings)
+            out[act.id] = {sk: to_canonical(sv) for sk, sv in act.default_bindings.items()}
     return out
 
 
 def default_bindings_map(actions: tuple[Any, ...] | list[Any]) -> dict[str, dict[str, str]]:
-    return {act.id: dict(act.default_bindings) for act in actions if act.default_bindings}
+    return {
+        act.id: {sk: to_canonical(sv) for sk, sv in act.default_bindings.items()}
+        for act in actions if act.default_bindings
+    }
 
 
 def apply_preset(actions: tuple[Any, ...] | list[Any], preset: Any) -> dict[str, dict[str, str]]:
@@ -187,9 +240,9 @@ def apply_preset(actions: tuple[Any, ...] | list[Any], preset: Any) -> dict[str,
     for act in actions:
         p = preset.bindings.get(act.id)
         if p:
-            out[act.id] = dict(p)
+            out[act.id] = {sk: to_canonical(sv) for sk, sv in p.items()}
         elif act.default_bindings:
-            out[act.id] = dict(act.default_bindings)
+            out[act.id] = {sk: to_canonical(sv) for sk, sv in act.default_bindings.items()}
     return out
 
 
@@ -199,7 +252,8 @@ def apply_binding(
     action_id: str,
     canonical: str,
 ) -> tuple[dict[str, dict[str, str]], str | None, str | None]:
-    """Apply canonical input to action_id; swap conflicts only within same group & slot."""
+    """Apply canonical input to action_id; swap conflicts only within same device, group & slot."""
+    canonical = to_canonical(canonical)
     act_map = {a.id: a for a in actions}
     act = act_map.get(action_id)
     dev = device_for_input(canonical)
@@ -220,8 +274,11 @@ def apply_binding(
         other_group = other_act.group if other_act is not None else "default"
         if other_group != group:
             continue
-        if other_slots.get(slot) == canonical:
-            if prev_val:
+        other_val = other_slots.get(slot)
+        if other_val == canonical and device_for_input(other_val) == dev:
+            if prev_val and device_for_input(prev_val) == dev:
+                other_slots[slot] = prev_val
+            elif prev_val:
                 other_slots[slot] = prev_val
             else:
                 other_slots.pop(slot, None)

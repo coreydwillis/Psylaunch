@@ -71,6 +71,42 @@ namespace Psylaunch
             return DisplayLabels.TryGetValue(canonical, out label) ? label : canonical;
         }
 
+        static readonly Dictionary<int, string> WinScanToCanonical = new Dictionary<int, string>
+        {
+            { 0x01, "Escape" },
+            { 0x02, "Digit1" }, { 0x03, "Digit2" }, { 0x04, "Digit3" }, { 0x05, "Digit4" }, { 0x06, "Digit5" },
+            { 0x07, "Digit6" }, { 0x08, "Digit7" }, { 0x09, "Digit8" }, { 0x0A, "Digit9" }, { 0x0B, "Digit0" },
+            { 0x0C, "Minus" }, { 0x0D, "Equal" }, { 0x0E, "Backspace" }, { 0x0F, "Tab" },
+            { 0x10, "KeyQ" }, { 0x11, "KeyW" }, { 0x12, "KeyE" }, { 0x13, "KeyR" }, { 0x14, "KeyT" },
+            { 0x15, "KeyY" }, { 0x16, "KeyU" }, { 0x17, "KeyI" }, { 0x18, "KeyO" }, { 0x19, "KeyP" },
+            { 0x1A, "BracketLeft" }, { 0x1B, "BracketRight" }, { 0x1C, "Enter" }, { 0x1D, "ControlLeft" },
+            { 0x1E, "KeyA" }, { 0x1F, "KeyS" }, { 0x20, "KeyD" }, { 0x21, "KeyF" }, { 0x22, "KeyG" },
+            { 0x23, "KeyH" }, { 0x24, "KeyJ" }, { 0x25, "KeyK" }, { 0x26, "KeyL" }, { 0x27, "Semicolon" },
+            { 0x28, "Quote" }, { 0x29, "Backquote" }, { 0x2A, "ShiftLeft" }, { 0x2B, "Backslash" },
+            { 0x2C, "KeyZ" }, { 0x2D, "KeyX" }, { 0x2E, "KeyC" }, { 0x2F, "KeyV" }, { 0x30, "KeyB" },
+            { 0x31, "KeyN" }, { 0x32, "KeyM" }, { 0x33, "Comma" }, { 0x34, "Period" }, { 0x35, "Slash" },
+            { 0x36, "ShiftRight" }, { 0x38, "AltLeft" }, { 0x39, "Space" }, { 0x3A, "CapsLock" },
+            { 0x3B, "F1" }, { 0x3C, "F2" }, { 0x3D, "F3" }, { 0x3E, "F4" }, { 0x3F, "F5" }, { 0x40, "F6" },
+            { 0x41, "F7" }, { 0x42, "F8" }, { 0x43, "F9" }, { 0x44, "F10" }, { 0x57, "F11" }, { 0x58, "F12" },
+        };
+
+        static readonly Dictionary<int, string> WinExtScanToCanonical = new Dictionary<int, string>
+        {
+            { 0x1C, "Enter" }, { 0x1D, "ControlRight" }, { 0x38, "AltRight" },
+            { 0x47, "Home" }, { 0x48, "ArrowUp" }, { 0x49, "PageUp" },
+            { 0x4B, "ArrowLeft" }, { 0x4D, "ArrowRight" },
+            { 0x4F, "End" }, { 0x50, "ArrowDown" }, { 0x51, "PageDown" },
+            { 0x52, "Insert" }, { 0x53, "Delete" },
+        };
+
+        public static string FromWindowsScanCode(int scanCode, bool extended)
+        {
+            string mapped;
+            if (extended && WinExtScanToCanonical.TryGetValue(scanCode, out mapped))
+                return mapped;
+            return WinScanToCanonical.TryGetValue(scanCode, out mapped) ? mapped : null;
+        }
+
         public static string FromWinFormsKey(int keyCode)
         {
             int vk = keyCode & 0xFFFF;
@@ -101,30 +137,90 @@ namespace Psylaunch
             return null;
         }
 
+        static readonly Dictionary<string, string> LegacyMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "space", "Space" }, { "enter", "Enter" }, { "return", "Enter" }, { "esc", "Escape" }, { "escape", "Escape" },
+            { "tab", "Tab" }, { "backspace", "Backspace" }, { "del", "Delete" }, { "delete", "Delete" },
+            { "ins", "Insert" }, { "insert", "Insert" }, { "home", "Home" }, { "end", "End" },
+            { "pageup", "PageUp" }, { "page_up", "PageUp" }, { "pagedown", "PageDown" }, { "page_down", "PageDown" },
+            { "up", "ArrowUp" }, { "arrowup", "ArrowUp" }, { "down", "ArrowDown" }, { "arrowdown", "ArrowDown" },
+            { "left", "ArrowLeft" }, { "arrowleft", "ArrowLeft" }, { "right", "ArrowRight" }, { "arrowright", "ArrowRight" },
+            { "shift", "ShiftLeft" }, { "lshift", "ShiftLeft" }, { "shiftleft", "ShiftLeft" },
+            { "rshift", "ShiftRight" }, { "shiftright", "ShiftRight" },
+            { "ctrl", "ControlLeft" }, { "lctrl", "ControlLeft" }, { "controlleft", "ControlLeft" }, { "lcontrol", "ControlLeft" },
+            { "rctrl", "ControlRight" }, { "controlright", "ControlRight" }, { "rcontrol", "ControlRight" },
+            { "alt", "AltLeft" }, { "lalt", "AltLeft" }, { "altleft", "AltLeft" }, { "lmenu", "AltLeft" },
+            { "ralt", "AltRight" }, { "altright", "AltRight" }, { "rmenu", "AltRight" },
+            { "capslock", "CapsLock" }, { "caps_lock", "CapsLock" },
+            { "mouse1", "MouseLeft" }, { "mouseleft", "MouseLeft" }, { "lbutton", "MouseLeft" },
+            { "mouse2", "MouseRight" }, { "mouseright", "MouseRight" }, { "rbutton", "MouseRight" },
+            { "mouse3", "MouseMiddle" }, { "mousemiddle", "MouseMiddle" }, { "mbutton", "MouseMiddle" },
+            { "mouse4", "MouseX1" }, { "mousex1", "MouseX1" }, { "mouse5", "MouseX2" }, { "mousex2", "MouseX2" },
+            { "wheelup", "WheelUp" }, { "wheeldown", "WheelDown" }, { "wheelleft", "WheelLeft" }, { "wheelright", "WheelRight" },
+        };
+
+        public static string ToCanonical(string raw)
+        {
+            string s = (raw ?? "").Trim();
+            if (s.Length == 0) return "";
+            if (DisplayLabels.ContainsKey(s)) return s;
+            if (s.StartsWith("Key", StringComparison.Ordinal) && s.Length == 4 && s[3] >= 'A' && s[3] <= 'Z') return s;
+            if (s.StartsWith("Digit", StringComparison.Ordinal) && s.Length == 6 && s[5] >= '0' && s[5] <= '9') return s;
+            if (s.StartsWith("F", StringComparison.Ordinal) && s.Length >= 2 && s.Length <= 3)
+            {
+                int fn;
+                if (int.TryParse(s.Substring(1), out fn) && fn >= 1 && fn <= 12) return s;
+            }
+            string low = s.ToLowerInvariant();
+            if (low.Length == 1)
+            {
+                if (low[0] >= 'a' && low[0] <= 'z') return "Key" + char.ToUpperInvariant(low[0]);
+                if (low[0] >= '0' && low[0] <= '9') return "Digit" + low[0];
+            }
+            if (low.StartsWith("f", StringComparison.Ordinal) && low.Length >= 2 && low.Length <= 3)
+            {
+                int fn;
+                if (int.TryParse(low.Substring(1), out fn) && fn >= 1 && fn <= 12) return "F" + fn;
+            }
+            string mapped;
+            if (LegacyMap.TryGetValue(low, out mapped)) return mapped;
+            string pad = FromGamepadButton(s);
+            if (!string.IsNullOrEmpty(pad)) return pad;
+            return s;
+        }
+
         public static string FromGamepadButton(string name)
         {
             string low = (name ?? "").Trim().ToLowerInvariant();
             switch (low)
             {
-                case "a": case "south": case "cross": return "GamepadSouth";
-                case "b": case "east": case "circle": return "GamepadEast";
-                case "x": case "west": case "square": return "GamepadWest";
-                case "y": case "north": case "triangle": return "GamepadNorth";
-                case "lb": case "l1": case "leftshoulder": return "GamepadL1";
-                case "rb": case "r1": case "rightshoulder": return "GamepadR1";
-                case "lt": case "l2": case "lefttrigger": return "GamepadL2";
-                case "rt": case "r2": case "righttrigger": return "GamepadR2";
-                case "back": case "select": case "view": return "GamepadSelect";
-                case "start": case "menu": case "options": return "GamepadStart";
-                case "ls": case "l3": case "leftstick": return "GamepadL3";
-                case "rs": case "r3": case "rightstick": return "GamepadR3";
-                case "dpad_up": return "GamepadDpadUp";
-                case "dpad_down": return "GamepadDpadDown";
-                case "dpad_left": return "GamepadDpadLeft";
-                case "dpad_right": return "GamepadDpadRight";
+                case "a": case "south": case "cross": case "pada": return "GamepadSouth";
+                case "b": case "east": case "circle": case "padb": return "GamepadEast";
+                case "x": case "west": case "square": case "padx": return "GamepadWest";
+                case "y": case "north": case "triangle": case "pady": return "GamepadNorth";
+                case "lb": case "l1": case "leftshoulder": case "padlb": return "GamepadL1";
+                case "rb": case "r1": case "rightshoulder": case "padrb": return "GamepadR1";
+                case "lt": case "l2": case "lefttrigger": case "padlt": return "GamepadL2";
+                case "rt": case "r2": case "righttrigger": case "padrt": return "GamepadR2";
+                case "back": case "select": case "view": case "padback": return "GamepadSelect";
+                case "start": case "menu": case "options": case "padstart": return "GamepadStart";
+                case "ls": case "l3": case "leftstick": case "padlstick": return "GamepadL3";
+                case "rs": case "r3": case "rightstick": case "padrstick": return "GamepadR3";
+                case "dpad_up": case "paddpadup": return "GamepadDpadUp";
+                case "dpad_down": case "paddpaddown": return "GamepadDpadDown";
+                case "dpad_left": case "paddpadleft": return "GamepadDpadLeft";
+                case "dpad_right": case "paddpadright": return "GamepadDpadRight";
                 default:
                     return !string.IsNullOrEmpty(name) && name.StartsWith("Gamepad", StringComparison.Ordinal) && DisplayLabels.ContainsKey(name) ? name : null;
             }
+        }
+
+        static Dictionary<string, string> CanonicalizeSlotDict(IDictionary<string, string> src)
+        {
+            var d = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (src == null) return d;
+            foreach (var kv in src) d[kv.Key] = ToCanonical(kv.Value);
+            return d;
         }
 
         public static Dictionary<string, Dictionary<string, string>> NormalizeBindingsMap(object raw, IList<RebindActionSpec> actions = null)
@@ -137,7 +233,7 @@ namespace Psylaunch
                 {
                     if (kv.Value is string && ((string)kv.Value).Length > 0)
                     {
-                        string val = (string)kv.Value;
+                        string val = ToCanonical((string)kv.Value);
                         string slot = SlotForDevice(DeviceForInput(val));
                         outMap[kv.Key] = new Dictionary<string, string>(StringComparer.Ordinal) { { slot, val } };
                     }
@@ -147,7 +243,7 @@ namespace Psylaunch
                         foreach (var skv in (IDictionary<string, object>)kv.Value)
                         {
                             if (skv.Value is string && ((string)skv.Value).Length > 0)
-                                slots[skv.Key == "gamepad" ? "gamepad" : "keyboard"] = (string)skv.Value;
+                                slots[skv.Key == "gamepad" ? "gamepad" : "keyboard"] = ToCanonical((string)skv.Value);
                         }
                         if (slots.Count > 0) outMap[kv.Key] = slots;
                     }
@@ -158,7 +254,7 @@ namespace Psylaunch
                 foreach (var act in actions)
                 {
                     if (!outMap.ContainsKey(act.Id) && act.DefaultBindings != null && act.DefaultBindings.Count > 0)
-                        outMap[act.Id] = new Dictionary<string, string>(act.DefaultBindings, StringComparer.Ordinal);
+                        outMap[act.Id] = CanonicalizeSlotDict(act.DefaultBindings);
                 }
             }
             return outMap;
@@ -170,7 +266,7 @@ namespace Psylaunch
             if (actions == null) return outMap;
             foreach (var act in actions)
                 if (act.DefaultBindings != null && act.DefaultBindings.Count > 0)
-                    outMap[act.Id] = new Dictionary<string, string>(act.DefaultBindings, StringComparer.Ordinal);
+                    outMap[act.Id] = CanonicalizeSlotDict(act.DefaultBindings);
             return outMap;
         }
 
@@ -182,9 +278,9 @@ namespace Psylaunch
             {
                 Dictionary<string, string> p;
                 if (preset != null && preset.Bindings != null && preset.Bindings.TryGetValue(act.Id, out p))
-                    outMap[act.Id] = new Dictionary<string, string>(p, StringComparer.Ordinal);
+                    outMap[act.Id] = CanonicalizeSlotDict(p);
                 else if (act.DefaultBindings != null && act.DefaultBindings.Count > 0)
-                    outMap[act.Id] = new Dictionary<string, string>(act.DefaultBindings, StringComparer.Ordinal);
+                    outMap[act.Id] = CanonicalizeSlotDict(act.DefaultBindings);
             }
             return outMap;
         }
@@ -199,6 +295,7 @@ namespace Psylaunch
         {
             swappedWith = null;
             error = null;
+            canonical = ToCanonical(canonical);
             var actMap = new Dictionary<string, RebindActionSpec>(StringComparer.Ordinal);
             if (actions != null)
                 foreach (var a in actions) actMap[a.Id] = a;
@@ -232,7 +329,7 @@ namespace Psylaunch
                 string otherGroup = otherAct != null ? otherAct.Group : "default";
                 if (otherGroup != group) continue;
                 string otherVal;
-                if (kv.Value.TryGetValue(slot, out otherVal) && otherVal == canonical)
+                if (kv.Value.TryGetValue(slot, out otherVal) && otherVal == canonical && DeviceForInput(otherVal) == dev)
                 {
                     if (!string.IsNullOrEmpty(prevVal)) kv.Value[slot] = prevVal;
                     else kv.Value.Remove(slot);

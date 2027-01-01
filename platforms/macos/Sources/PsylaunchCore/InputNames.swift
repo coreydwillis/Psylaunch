@@ -90,25 +90,65 @@ public enum InputNames {
         return nil
     }
 
+    public static func toCanonical(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        if displayLabels[s] != nil { return s }
+        if s.hasPrefix("Key") && s.count == 4, let c = s.last, c >= "A" && c <= "Z" { return s }
+        if s.hasPrefix("Digit") && s.count == 6, let c = s.last, c >= "0" && c <= "9" { return s }
+        if s.hasPrefix("F"), let num = Int(s.dropFirst()), (1...12).contains(num) { return s }
+        let low = s.lowercased()
+        if low.count == 1, let ch = low.first {
+            if ch >= "a" && ch <= "z" { return "Key" + String(ch).uppercased() }
+            if ch >= "0" && ch <= "9" { return "Digit" + String(ch) }
+        }
+        if low.hasPrefix("f"), let num = Int(low.dropFirst()), (1...12).contains(num) {
+            return "F\(num)"
+        }
+        let legacy: [String: String] = [
+            "space": "Space", "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape",
+            "tab": "Tab", "backspace": "Backspace", "del": "Delete", "delete": "Delete",
+            "ins": "Insert", "insert": "Insert", "home": "Home", "end": "End",
+            "pageup": "PageUp", "page_up": "PageUp", "pagedown": "PageDown", "page_down": "PageDown",
+            "up": "ArrowUp", "arrowup": "ArrowUp", "down": "ArrowDown", "arrowdown": "ArrowDown",
+            "left": "ArrowLeft", "arrowleft": "ArrowLeft", "right": "ArrowRight", "arrowright": "ArrowRight",
+            "shift": "ShiftLeft", "lshift": "ShiftLeft", "shiftleft": "ShiftLeft",
+            "rshift": "ShiftRight", "shiftright": "ShiftRight",
+            "ctrl": "ControlLeft", "lctrl": "ControlLeft", "controlleft": "ControlLeft", "lcontrol": "ControlLeft",
+            "rctrl": "ControlRight", "controlright": "ControlRight", "rcontrol": "ControlRight",
+            "alt": "AltLeft", "lalt": "AltLeft", "altleft": "AltLeft", "lmenu": "AltLeft",
+            "ralt": "AltRight", "altright": "AltRight", "rmenu": "AltRight",
+            "capslock": "CapsLock", "caps_lock": "CapsLock",
+            "mouse1": "MouseLeft", "mouseleft": "MouseLeft", "lbutton": "MouseLeft",
+            "mouse2": "MouseRight", "mouseright": "MouseRight", "rbutton": "MouseRight",
+            "mouse3": "MouseMiddle", "mousemiddle": "MouseMiddle", "mbutton": "MouseMiddle",
+            "mouse4": "MouseX1", "mousex1": "MouseX1", "mouse5": "MouseX2", "mousex2": "MouseX2",
+            "wheelup": "WheelUp", "wheeldown": "WheelDown", "wheelleft": "WheelLeft", "wheelright": "WheelRight",
+        ]
+        if let mapped = legacy[low] { return mapped }
+        if let pad = fromGamepadButton(s) { return pad }
+        return s
+    }
+
     public static func fromGamepadButton(_ name: String) -> String? {
         let low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch low {
-        case "a", "south", "cross": return "GamepadSouth"
-        case "b", "east", "circle": return "GamepadEast"
-        case "x", "west", "square": return "GamepadWest"
-        case "y", "north", "triangle": return "GamepadNorth"
-        case "lb", "l1", "leftshoulder": return "GamepadL1"
-        case "rb", "r1", "rightshoulder": return "GamepadR1"
-        case "lt", "l2", "lefttrigger": return "GamepadL2"
-        case "rt", "r2", "righttrigger": return "GamepadR2"
-        case "back", "select", "view": return "GamepadSelect"
-        case "start", "menu", "options": return "GamepadStart"
-        case "ls", "l3", "leftstick": return "GamepadL3"
-        case "rs", "r3", "rightstick": return "GamepadR3"
-        case "dpad_up": return "GamepadDpadUp"
-        case "dpad_down": return "GamepadDpadDown"
-        case "dpad_left": return "GamepadDpadLeft"
-        case "dpad_right": return "GamepadDpadRight"
+        case "a", "south", "cross", "pada": return "GamepadSouth"
+        case "b", "east", "circle", "padb": return "GamepadEast"
+        case "x", "west", "square", "padx": return "GamepadWest"
+        case "y", "north", "triangle", "pady": return "GamepadNorth"
+        case "lb", "l1", "leftshoulder", "padlb": return "GamepadL1"
+        case "rb", "r1", "rightshoulder", "padrb": return "GamepadR1"
+        case "lt", "l2", "lefttrigger", "padlt": return "GamepadL2"
+        case "rt", "r2", "righttrigger", "padrt": return "GamepadR2"
+        case "back", "select", "view", "padback": return "GamepadSelect"
+        case "start", "menu", "options", "padstart": return "GamepadStart"
+        case "ls", "l3", "leftstick", "padlstick": return "GamepadL3"
+        case "rs", "r3", "rightstick", "padrstick": return "GamepadR3"
+        case "dpad_up", "paddpadup": return "GamepadDpadUp"
+        case "dpad_down", "paddpaddown": return "GamepadDpadDown"
+        case "dpad_left", "paddpadleft": return "GamepadDpadLeft"
+        case "dpad_right", "paddpadright": return "GamepadDpadRight"
         default:
             return name.hasPrefix("Gamepad") && displayLabels[name] != nil ? name : nil
         }
@@ -119,13 +159,14 @@ public enum InputNames {
         if let dict = raw as? [String: Any] {
             for (k, v) in dict {
                 if let s = v as? String, !s.isEmpty {
-                    let slot = slotForDevice(deviceForInput(s))
-                    out[k] = [slot: s]
+                    let canon = toCanonical(s)
+                    let slot = slotForDevice(deviceForInput(canon))
+                    out[k] = [slot: canon]
                 } else if let d = v as? [String: Any] {
                     var slots: [String: String] = [:]
                     for (sk, sv) in d {
                         if let s = sv as? String, !s.isEmpty {
-                            slots[sk == "gamepad" ? "gamepad" : "keyboard"] = s
+                            slots[sk == "gamepad" ? "gamepad" : "keyboard"] = toCanonical(s)
                         }
                     }
                     if !slots.isEmpty { out[k] = slots }
@@ -133,7 +174,7 @@ public enum InputNames {
             }
         }
         for act in actions where out[act.id] == nil && !act.defaultBindings.isEmpty {
-            out[act.id] = act.defaultBindings
+            out[act.id] = act.defaultBindings.mapValues { toCanonical($0) }
         }
         return out
     }
@@ -141,7 +182,7 @@ public enum InputNames {
     public static func defaultBindingsMap(_ actions: [RebindActionSpec]) -> [String: [String: String]] {
         var out: [String: [String: String]] = [:]
         for act in actions where !act.defaultBindings.isEmpty {
-            out[act.id] = act.defaultBindings
+            out[act.id] = act.defaultBindings.mapValues { toCanonical($0) }
         }
         return out
     }
@@ -150,9 +191,9 @@ public enum InputNames {
         var out: [String: [String: String]] = [:]
         for act in actions {
             if let p = preset.bindings[act.id] {
-                out[act.id] = p
+                out[act.id] = p.mapValues { toCanonical($0) }
             } else if !act.defaultBindings.isEmpty {
-                out[act.id] = act.defaultBindings
+                out[act.id] = act.defaultBindings.mapValues { toCanonical($0) }
             }
         }
         return out
@@ -162,8 +203,9 @@ public enum InputNames {
         _ bindings: [String: [String: String]],
         actions: [RebindActionSpec],
         actionId: String,
-        canonical: String
+        canonical rawCanonical: String
     ) -> (bindings: [String: [String: String]], swappedWith: String?, error: String?) {
+        let canonical = toCanonical(rawCanonical)
         let actMap = Dictionary(uniqueKeysWithValues: actions.map { ($0.id, $0) })
         let act = actMap[actionId]
         let dev = deviceForInput(canonical)
@@ -180,7 +222,7 @@ public enum InputNames {
         for (otherId, var otherSlots) in updated where otherId != actionId {
             let otherGroup = actMap[otherId]?.group ?? "default"
             if otherGroup != group { continue }
-            if otherSlots[slot] == canonical {
+            if let otherVal = otherSlots[slot], otherVal == canonical && deviceForInput(otherVal) == dev {
                 if let prev = prevVal, !prev.isEmpty {
                     otherSlots[slot] = prev
                 } else {

@@ -767,6 +767,23 @@ namespace Psylaunch.Shell
             }
         }
 
+        sealed class ScanCodeMessageFilter : IMessageFilter
+        {
+            public int LastScanCode;
+            public bool LastExtended;
+
+            public bool PreFilterMessage(ref Message m)
+            {
+                if (m.Msg == 0x0100 || m.Msg == 0x0104)
+                {
+                    long lp = m.LParam.ToInt64();
+                    LastScanCode = (int)((lp >> 16) & 0xFF);
+                    LastExtended = (lp & 0x01000000) != 0;
+                }
+                return false;
+            }
+        }
+
         static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged)
         {
             using (var dlg = new Form
@@ -781,6 +798,8 @@ namespace Psylaunch.Shell
             })
             using (var padTimer = new Timer { Interval = 30 })
             {
+                var scanFilter = new ScanCodeMessageFilter();
+                Application.AddMessageFilter(scanFilter);
                 var actions = binding.Actions ?? new List<RebindActionSpec>();
                 var presets = binding.Presets ?? new List<RebindPresetSpec>();
                 var working = InputNames.NormalizeBindingsMap(binding.Getter(), actions);
@@ -986,7 +1005,7 @@ namespace Psylaunch.Shell
                                     var clrKb = new FluentButton
                                     {
                                         Text = Ui(ui, "ui.rebind.clear"),
-                                        AccessibleName = Ui(ui, "ui.rebind.clear") + ": " + act.Label,
+                                        AccessibleName = Ui(ui, "ui.rebind.clear") + " (" + Ui(ui, "ui.rebind.keyboard_slot") + "): " + act.Label,
                                         Location = new Point(rx, Theme.S(4)),
                                         Width = Theme.S(58),
                                     };
@@ -1031,7 +1050,7 @@ namespace Psylaunch.Shell
                                     var clrPad = new FluentButton
                                     {
                                         Text = Ui(ui, "ui.rebind.clear"),
-                                        AccessibleName = Ui(ui, "ui.rebind.clear") + ": " + act.Label,
+                                        AccessibleName = Ui(ui, "ui.rebind.clear") + " (" + Ui(ui, "ui.rebind.gamepad_slot") + "): " + act.Label,
                                         Location = new Point(rx, Theme.S(4)),
                                         Width = Theme.S(58),
                                     };
@@ -1091,7 +1110,8 @@ namespace Psylaunch.Shell
                     }
                     else
                     {
-                        string canon = InputNames.FromWinFormsKey((int)ke.KeyCode);
+                        string canon = InputNames.FromWindowsScanCode(scanFilter.LastScanCode, scanFilter.LastExtended)
+                            ?? InputNames.FromWinFormsKey((int)ke.KeyCode);
                         if (!string.IsNullOrEmpty(canon)) commitBinding(capturingAct, canon);
                     }
                     ke.Handled = true;
@@ -1129,7 +1149,11 @@ namespace Psylaunch.Shell
                     }
                 };
 
-                dlg.FormClosed += (s, e) => stopCapture();
+                dlg.FormClosed += (s, e) =>
+                {
+                    stopCapture();
+                    Application.RemoveMessageFilter(scanFilter);
+                };
                 rebuildRows();
                 dlg.Controls.Add(panel);
                 if (presetBar != null) dlg.Controls.Add(presetBar);

@@ -759,6 +759,27 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         defs = default_bindings_map(actions)
         self.assertEqual(defs["jump"]["keyboard"], "Space")
 
+        # Legacy values normalize to canonical names
+        legacy = normalize_bindings_map({"jump": {"keyboard": "e", "gamepad": "PadA"}, "crouch": "lctrl"}, actions)
+        self.assertEqual(legacy["jump"]["keyboard"], "KeyE")
+        self.assertEqual(legacy["jump"]["gamepad"], "GamepadSouth")
+        self.assertEqual(legacy["crouch"]["keyboard"], "ControlLeft")
+
+        # core/input_names.json must be honored by all three cores
+        from psylaunch_core.input_names import device_for_input, display_label, to_canonical
+
+        reg = json.loads((ROOT / "core" / "input_names.json").read_text(encoding="utf-8"))
+        swift_src = (ROOT / "platforms" / "macos" / "Sources" / "PsylaunchCore" / "InputNames.swift").read_text(encoding="utf-8")
+        cs_src = (ROOT / "platforms" / "windows" / "Core" / "InputNames.cs").read_text(encoding="utf-8")
+        for dev, names in reg["devices"].items():
+            for name in names:
+                self.assertEqual(device_for_input(name), dev, name)
+                self.assertEqual(to_canonical(name), name, name)
+                self.assertTrue(display_label(name), name)
+                if not (name.startswith("Key") or name.startswith("Digit") or (name.startswith("F") and name[1:].isdigit())):
+                    self.assertIn(f'"{name}"', swift_src)
+                    self.assertIn(f'"{name}"', cs_src)
+
 
 if __name__ == "__main__":
     unittest.main()

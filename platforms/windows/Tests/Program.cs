@@ -1129,6 +1129,18 @@ namespace PsylaunchTests
             var applied = InputNames.ApplyPreset(actions, preset);
             Assert(applied["jump"]["keyboard"] == "KeyW", "Preset apply mismatch");
             Assert(InputNames.DefaultBindingsMap(actions)["jump"]["keyboard"] == "Space", "DefaultBindingsMap mismatch");
+            Assert(InputNames.FromWindowsScanCode(0x11, false) == "KeyW", "ScanCode 0x11 should map to KeyW");
+            Assert(InputNames.FromWindowsScanCode(0x48, true) == "ArrowUp", "Extended scanCode 0x48 should map to ArrowUp");
+            Assert(InputNames.FromGamepadButton("PadA") == "GamepadSouth", "PadA should map to GamepadSouth");
+            var legacyRaw = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "jump", new Dictionary<string, object>(StringComparer.Ordinal) { { "keyboard", "e" }, { "gamepad", "PadA" } } },
+                { "crouch", "lctrl" }
+            };
+            var legacyNorm = InputNames.NormalizeBindingsMap(legacyRaw, actions);
+            Assert(legacyNorm["jump"]["keyboard"] == "KeyE", "Legacy 'e' should normalize to KeyE");
+            Assert(legacyNorm["jump"]["gamepad"] == "GamepadSouth", "Legacy 'PadA' should normalize to GamepadSouth");
+            Assert(legacyNorm["crouch"]["keyboard"] == "ControlLeft", "Legacy 'lctrl' should normalize to ControlLeft");
             Console.WriteLine("PASS canonical_input_names_and_rebind_conflicts");
         }
 

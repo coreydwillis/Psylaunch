@@ -196,20 +196,57 @@ def select_latest_release(
     return best
 
 
-def select_platform_asset(update: ReleaseUpdate, platform_name: str, asset_prefix: str = "") -> ReleaseAsset | None:
+def _detect_host_arch() -> str:
+    import platform as _plat
+
+    mach = (_plat.machine() or "").lower()
+    if mach in ("arm64", "aarch64", "arm64e"):
+        return "arm64"
+    return "x64"
+
+
+def select_platform_asset(
+    update: ReleaseUpdate,
+    platform_name: str,
+    asset_prefix: str = "",
+    arch: str | None = None,
+) -> ReleaseAsset | None:
     low_prefix = (asset_prefix or "").lower()
     exts = {
         "linux": (".tar.xz", ".tar.gz"),
         "macos": (".dmg",),
         "windows": (".exe", ".zip"),
     }.get(platform_name, (".tar.xz",))
+    target_arch = (arch or _detect_host_arch()).lower()
+    if target_arch in ("aarch64", "arm64e"):
+        target_arch = "arm64"
+    elif target_arch in ("x86_64", "amd64"):
+        target_arch = "x64"
+
+    want_tokens = ("arm64", "aarch64") if target_arch == "arm64" else ("x64", "x86_64", "amd64")
+    other_tokens = ("x64", "x86_64", "amd64") if target_arch == "arm64" else ("arm64", "aarch64")
+    other_platforms = {
+        "linux": ("windows", "win32", "win64", "macos", "darwin"),
+        "macos": ("windows", "win32", "win64", "linux"),
+        "windows": ("macos", "darwin", "linux"),
+    }.get(platform_name, ())
+
+    neutral: ReleaseAsset | None = None
     for asset in update.assets:
         low = asset.name.lower()
         if low_prefix and not low.startswith(low_prefix):
             continue
-        if any(low.endswith(ext) for ext in exts):
+        if not any(low.endswith(ext) for ext in exts):
+            continue
+        if any(op in low for op in other_platforms):
+            continue
+        if any(ot in low for ot in other_tokens):
+            continue
+        if any(wt in low for wt in want_tokens):
             return asset
-    return None
+        if neutral is None:
+            neutral = asset
+    return neutral
 
 
 def check_for_updates(

@@ -183,10 +183,22 @@ def main(argv: list[str] | None = None) -> int:
     if manifest_arg:
         manifest_dir = Path(manifest_arg).resolve()
     else:
-        manifest_dir = (REPO_ROOT / "demo-game").resolve()
-        is_demo = True
+        exe_dir = Path(sys.argv[0]).resolve().parent if sys.argv and sys.argv[0] else Path.cwd()
+        candidates = [exe_dir, exe_dir / "resources", Path("/app/share/psylaunch")]
+        env_res = os.environ.get("PSYLAUNCH_RESOURCES", "").strip()
+        if env_res:
+            candidates.insert(0, Path(env_res))
+        found = next((c for c in candidates if (c / "launcher.json").is_file()), None)
+        if found is None:
+            print("Error: packaged launcher.json not found. Pass --manifest <dir> or --demo <dir>.", file=sys.stderr)
+            return 1
+        manifest_dir = found.resolve()
 
-    std_path = Path(args.std_catalog).resolve() if args.std_catalog else DEFAULT_STD_PATH
+    if args.std_catalog:
+        std_path = Path(args.std_catalog).resolve()
+    else:
+        std_candidates = [manifest_dir / "std_controls.json", manifest_dir / "core" / "std_controls.json", DEFAULT_STD_PATH]
+        std_path = next((p for p in std_candidates if p.is_file()), DEFAULT_STD_PATH)
     env_name = args.environment or detect_environment()
 
     req_locale = args.locale

@@ -202,18 +202,49 @@ namespace Psylaunch
             return best;
         }
 
-        public static ReleaseAsset SelectPlatformAsset(ReleaseUpdate update, string platform = "windows", string assetPrefix = "")
+        static string DetectHostArch()
+        {
+            string proc = (Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432") ?? Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") ?? "").ToLowerInvariant();
+            if (proc.Contains("arm64") || proc.Contains("aarch64")) return "arm64";
+            return "x64";
+        }
+
+        public static ReleaseAsset SelectPlatformAsset(ReleaseUpdate update, string platform = "windows", string assetPrefix = "", string arch = null)
         {
             string lowPrefix = (assetPrefix ?? "").ToLowerInvariant();
             string[] exts = platform == "macos" ? new[] { ".dmg" } : platform == "linux" ? new[] { ".tar.xz", ".tar.gz" } : new[] { ".exe", ".zip" };
+            string[] otherPlatforms = platform == "macos" ? new[] { "windows", "win32", "win64", "linux" }
+                : platform == "linux" ? new[] { "windows", "win32", "win64", "macos", "darwin" }
+                : new[] { "macos", "darwin", "linux" };
+            string targetArch = (arch ?? DetectHostArch()).ToLowerInvariant();
+            if (targetArch == "aarch64" || targetArch == "arm64e") targetArch = "arm64";
+            else if (targetArch == "x86_64" || targetArch == "amd64") targetArch = "x64";
+
+            string[] wantTokens = targetArch == "arm64" ? new[] { "arm64", "aarch64" } : new[] { "x64", "x86_64", "amd64" };
+            string[] otherTokens = targetArch == "arm64" ? new[] { "x64", "x86_64", "amd64" } : new[] { "arm64", "aarch64" };
+
+            ReleaseAsset neutral = null;
             foreach (var asset in update.Assets)
             {
                 string low = asset.Name.ToLowerInvariant();
                 if (lowPrefix.Length > 0 && !low.StartsWith(lowPrefix, StringComparison.Ordinal)) continue;
+                bool extOk = false;
                 foreach (string ext in exts)
-                    if (low.EndsWith(ext, StringComparison.Ordinal)) return asset;
+                    if (low.EndsWith(ext, StringComparison.Ordinal)) { extOk = true; break; }
+                if (!extOk) continue;
+                bool badPlat = false;
+                foreach (string op in otherPlatforms)
+                    if (low.Contains(op)) { badPlat = true; break; }
+                if (badPlat) continue;
+                bool badArch = false;
+                foreach (string ot in otherTokens)
+                    if (low.Contains(ot)) { badArch = true; break; }
+                if (badArch) continue;
+                foreach (string wt in wantTokens)
+                    if (low.Contains(wt)) return asset;
+                if (neutral == null) neutral = asset;
             }
-            return null;
+            return neutral;
         }
 
         static FetchResponse DefaultFetch(string url, IDictionary<string, string> headers)

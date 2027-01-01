@@ -123,10 +123,38 @@ namespace Psylaunch.Shell
             string root = FindRepoRoot();
             if (string.IsNullOrEmpty(manifestArg))
             {
-                manifestArg = Path.Combine(root, "demo-game");
-                isDemo = true;
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates = new[] { baseDir, Path.Combine(baseDir, "resources") };
+                string found = null;
+                foreach (var c in candidates)
+                {
+                    if (File.Exists(Path.Combine(c, "launcher.json"))) { found = c; break; }
+                }
+                if (found == null)
+                {
+                    string msg = "Packaged launcher.json not found. Pass --manifest <dir> or --demo <dir>.";
+                    Console.Error.WriteLine("Error: " + msg);
+                    if (!play && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir))
+                        MessageBox.Show(msg, "Psylaunch", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
+                manifestArg = found;
             }
-            string stdPath = !string.IsNullOrEmpty(stdArg) ? Path.GetFullPath(stdArg) : Path.Combine(root, "core", "std_controls.json");
+            string stdPath = !string.IsNullOrEmpty(stdArg) ? Path.GetFullPath(stdArg) : null;
+            if (string.IsNullOrEmpty(stdPath))
+            {
+                string[] stdCandidates = new[]
+                {
+                    Path.Combine(manifestArg, "std_controls.json"),
+                    Path.Combine(manifestArg, "core", "std_controls.json"),
+                    Path.Combine(root, "core", "std_controls.json"),
+                };
+                foreach (var sc in stdCandidates)
+                {
+                    if (File.Exists(sc)) { stdPath = sc; break; }
+                }
+                if (string.IsNullOrEmpty(stdPath)) stdPath = Path.Combine(root, "core", "std_controls.json");
+            }
 
             if (scaleOverride.HasValue) Theme.ApplyScale(scaleOverride.Value);
 

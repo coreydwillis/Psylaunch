@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  verify:
+    name: Verify tag and build deterministic tarball
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Check VERSION matches tag
+        id: ver
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          FILE_VER="$(tr -d ' \t\r\n' < VERSION)"
+          if [ "$TAG_VER" != "$FILE_VER" ]; then
+            echo "Tag version ($TAG_VER) does not match VERSION ($FILE_VER)"
+            exit 1
+          fi
+          echo "version=$FILE_VER" >> "$GITHUB_OUTPUT"
+      - name: Run Gate 1 and unit tests
+        run: |
+          ! git grep -n $'\u2014'
+          /usr/bin/python3 tools/check_shell_strings.py
+          /usr/bin/python3 tools/lint_manifest.py demo-game
+          /usr/bin/python3 -m unittest discover -s platforms/linux/tests
+      - name: Build deterministic tarball twice and compare hashes
+        run: |
+          /usr/bin/python3 tools/build_release_tarball.py --out-dir dist-a
+          /usr/bin/python3 tools/build_release_tarball.py --out-dir dist-b
+          cmp dist-a/SHA256SUMS dist-b/SHA256SUMS
+          cp -r dist-a dist
+      - uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2
+        with:
+          subject-path: "dist/psylaunch-${{ steps.ver.outputs.version }}.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-bundle
+          path: dist/*
+
+  gates:
+    name: Parity CI (Gates 1-4)
+    uses: ./.github/workflows/parity.yml
+
+  publish:
+    name: Publish immutable GitHub Release
+    needs: [verify, gates]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+        with:
+          name: release-bundle
+          path: dist
+      - name: Create GitHub Release (fail if tag already has release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; never overwrite published releases."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Psylaunch $GITHUB_REF_NAME" \
+            --generate-notes

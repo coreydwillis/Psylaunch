@@ -981,5 +981,19 @@ final class GoldenContractTests: XCTestCase {
         let merged = HostingIO.mergeLobbies(relay, parsed)
         XCTAssertEqual(merged.count, 2)
         XCTAssertEqual(HostingIO.sampleBrowserLobbies(protocolVersion: 2).count, 2)
+
+        let upd = ReleaseUpdate(
+            tag: "v1.2.0",
+            title: "v1.2.0",
+            notes: "",
+            htmlURL: "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.2.0",
+            prerelease: false,
+            assets: [
+                ReleaseAsset(name: "demo-1.2.0-macos-x64.dmg", url: "https://github.com/a/b/1", sha256: nil),
+                ReleaseAsset(name: "demo-1.2.0-macos-arm64.dmg", url: "https://github.com/a/b/2", sha256: nil)
+            ]
+        )
+        XCTAssertEqual(SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: "demo-", arch: "arm64")?.name, "demo-1.2.0-macos-arm64.dmg")
+        XCTAssertEqual(SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: "demo-", arch: "x64")?.name, "demo-1.2.0-macos-x64.dmg")
     }
 }

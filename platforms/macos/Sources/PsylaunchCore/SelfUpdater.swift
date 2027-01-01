@@ -187,19 +187,47 @@ public enum SelfUpdater {
         return best
     }
 
-    public static func selectPlatformAsset(update: ReleaseUpdate, platform: String = "macos", assetPrefix: String = "") -> ReleaseAsset? {
+    private static func hostArch() -> String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "x64"
+        #endif
+    }
+
+    public static func selectPlatformAsset(update: ReleaseUpdate, platform: String = "macos", assetPrefix: String = "", arch: String? = nil) -> ReleaseAsset? {
         let lowPrefix = assetPrefix.lowercased()
         let exts: [String]
+        let otherPlatforms: [String]
         switch platform {
-        case "macos": exts = [".dmg"]
-        case "windows": exts = [".exe", ".zip"]
-        default: exts = [".tar.xz", ".tar.gz"]
+        case "macos":
+            exts = [".dmg"]
+            otherPlatforms = ["windows", "win32", "win64", "linux"]
+        case "windows":
+            exts = [".exe", ".zip"]
+            otherPlatforms = ["macos", "darwin", "linux"]
+        default:
+            exts = [".tar.xz", ".tar.gz"]
+            otherPlatforms = ["windows", "win32", "win64", "macos", "darwin"]
         }
-        return update.assets.first { asset in
+        var targetArch = (arch ?? hostArch()).lowercased()
+        if targetArch == "aarch64" || targetArch == "arm64e" { targetArch = "arm64" }
+        else if targetArch == "x86_64" || targetArch == "amd64" { targetArch = "x64" }
+
+        let wantTokens = targetArch == "arm64" ? ["arm64", "aarch64"] : ["x64", "x86_64", "amd64"]
+        let otherTokens = targetArch == "arm64" ? ["x64", "x86_64", "amd64"] : ["arm64", "aarch64"]
+
+        var neutral: ReleaseAsset? = nil
+        for asset in update.assets {
             let low = asset.name.lowercased()
-            if !lowPrefix.isEmpty && !low.hasPrefix(lowPrefix) { return false }
-            return exts.contains { low.hasSuffix($0) }
+            if !lowPrefix.isEmpty && !low.hasPrefix(lowPrefix) { continue }
+            if !exts.contains(where: { low.hasSuffix($0) }) { continue }
+            if otherPlatforms.contains(where: { low.contains($0) }) { continue }
+            if otherTokens.contains(where: { low.contains($0) }) { continue }
+            if wantTokens.contains(where: { low.contains($0) }) { return asset }
+            if neutral == nil { neutral = asset }
         }
+        return neutral
     }
 
     public static func fetchTrustedData(

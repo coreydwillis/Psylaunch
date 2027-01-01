@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 1,
+  "locale": "de",
+  "strings": {
+    "ui.nav.home": "Start",
+    "ui.nav.back": "Zurück",
+    "ui.search.placeholder": "Einstellungen suchen",
+    "ui.search.empty": "Keine passenden Einstellungen",
+    "ui.tab.restore_defaults": "Standard wiederherstellen",
+    "ui.home.menu": "Menü",
+    "ui.home.menu.settings": "Einstellungen",
+    "ui.home.menu.whats_new": "Neuigkeiten",
+    "ui.home.menu.problem_report": "Problem melden",
+    "ui.home.menu.open_game_folder": "Spielordner öffnen",
+    "ui.home.menu.about": "Über",
+    "ui.home.status.ready": "Bereit zum Starten",
+    "ui.home.status.missing_game": "Kein Spielordner ausgewählt",
+    "ui.home.choose_game": "Spiel wählen",
+    "ui.home.starting": "Wird gestartet...",
+    "ui.home.running": "Läuft",
+    "ui.value.on": "Ein",
+    "ui.value.off": "Aus",
+    "ui.path.browse": "Durchsuchen",
+    "ui.path.open_folder": "Ordner öffnen",
+    "ui.rebind.configure": "Belegung anpassen",
+    "ui.rebind.default_summary": "Standardbelegung",
+    "ui.rebind.unbound": "Nicht belegt",
+    "ui.rebind.action_placeholder": "Aktionsname",
+    "ui.rebind.add": "Hinzufügen",
+    "ui.rebind.close": "Schließen",
+    "ui.rebind.count_one": "{count} Belegung",
+    "ui.rebind.count_other": "{count} Belegungen",
+    "ui.list.empty": "Keine Einträge konfiguriert",
+    "ui.list.move_up": "Nach oben",
+    "ui.list.move_down": "Nach unten",
+    "ui.list.count_one": "{count} Eintrag",
+    "ui.list.count_other": "{count} Einträge",
+    "ui.hosting.section_session": "Sitzung einrichten",
+    "ui.hosting.mode": "Spielmodus",
+    "ui.hosting.world": "Welt",
+    "ui.hosting.start": "Hosting starten",
+    "ui.launch.warnings.title": "Startwarnungen",
+    "ui.launch.warnings.continue": "Fortfahren",
+    "ui.launch.warnings.cancel": "Abbrechen",
+    "ui.launch.exe_not_found": "Ausführbare Datei nicht gefunden: {executable}",
+    "ui.home.status.compatible": "Kompatible Spielkopie",
+    "ui.home.status.unsupported": "Nicht unterstützte oder verschlüsselte Spielkopie",
+    "ui.home.status.unknown_edition": "Nicht verifizierte Spielkopie",
+    "ui.installer.missing_parts": "Fehlende GOG-Installer-.bin-Teile",
+    "ui.installer.missing_extractor": "Installiere innoextract und unar zum Entpacken von GOG-Offline-Installern",
+    "ui.installer.extracting": "GOG-Offline-Installer wird entpackt...",
+    "ui.installer.complete": "Spiel in Benutzerordner entpackt",
+    "ui.installer.choose_folder": "Spielordner auswählen",
+    "ui.installer.choose_installer": "GOG-Installer (.exe) auswählen",
+    "ui.installer.filter_exe": "GOG-Installer (*.exe)",
+    "ui.installer.filter_all": "Alle Dateien",
+    "ui.prep.title": "Erstvorbereitung",
+    "ui.prep.starting": "Spieldateien werden vorbereitet...",
+    "ui.prep.hide": "Ausblenden",
+    "ui.prep.cancel": "Abbrechen",
+    "ui.prep.close": "Schließen",
+    "ui.prep.export_log": "Fehlerprotokoll exportieren",
+    "ui.prep.canceled": "Vorbereitung abgebrochen",
+    "ui.prep.failed": "Vorbereitung fehlgeschlagen",
+    "ui.report.saved": "Geschwärzten Problembericht gespeichert",
+    "ui.update.available": "Update verfügbar",
+    "ui.update.whats_new": "Neuigkeiten",
+    "ui.update.install_restart": "Installieren & Neu starten",
+    "ui.update.open_release": "Release-Seite öffnen",
+    "ui.update.up_to_date": "Launcher ist aktuell",
+    "ui.update.readonly_macos": "Verschiebe die App nach /Applications vor dem Installieren von Updates",
+    "ui.update.rolled_back": "Psylaunch hat ein früheres Update nach wiederholten Startfehlern zurückgesetzt.",
+    "ui.update.rollback_failed": "Psylaunch konnte ein fehlgeschlagenes Update nicht automatisch zurücksetzen. Installiere von https://github.com/{repo}/releases neu oder entferne {state_path} nach Überprüfung deiner Installation.",
+    "ui.display.unavailable_suffix": "{label} (auf diesem Display nicht verfügbar)",
+    "std.display.resolution.title": {
+      "text": "Auflösung",
+      "keywords": ["bildschirm", "größe", "breite", "höhe"]
+    },
+    "std.display.resolution.subtitle": "Ausgabeauflösung der Anzeige. Standardmäßig die native Bildschirmgröße.",
+    "std.display.resolution.auto": "Automatisch",
+    "std.display.window_mode.title": {
+      "text": "Fenstermodus",
+      "keywords": ["vollbild", "fenster", "anzeigemodus"]
+    },
+    "std.display.window_mode.fullscreen": "Vollbild",
+    "std.display.window_mode.windowed": "Fenstermodus",
+    "std.display.window_mode.borderless": "Rahmenloses Fenster",
+    "std.display.vsync.title": {
+      "text": "VSync",
+      "keywords": ["vertikale synchronisierung", "bildrate"]
+    },
+    "std.display.vsync.subtitle": "Synchronisiert Bilder mit der Bildwiederholfrequenz des Displays.",
+    "std.display.frame_rate_cap.title": {
+      "text": "Bildratenbegrenzung",
+      "keywords": ["fps", "limit", "bildrate"]
+    },
+    "std.display.fov.title": {
+      "text": "Sichtfeld",
+      "keywords": ["sichtfeld", "kamera"]
+    },
+    "std.display.gamma.title": {
+      "text": "Gamma / Helligkeit",
+      "keywords": ["helligkeit", "gamma"]
+    },
+    "std.display.show_fps.title": {
+      "text": "Bildrate anzeigen",
+      "keywords": ["fps", "zähler", "leistung"]
+    },
+    "std.graphics.anti_aliasing.title": {
+      "text": "Kantenglättung",
+      "keywords": ["glättung", "msaa"]
+    },
+    "std.graphics.anti_aliasing.off": "Aus",
+    "std.graphics.anisotropic_filtering.title": {
+      "text": "Anisotrope Filterung",
+      "keywords": ["texturen", "schärfe"]
+    },
+    "std.graphics.anisotropic_filtering.off": "Aus",
+    "std.audio.master_volume.title": {
+      "text": "Gesamtlautstärke",
+      "keywords": ["ton", "audio", "lautstärke"]
+    },
+    "std.audio.music_volume.title": {
+      "text": "Musiklautstärke",
+      "keywords": ["musik", "soundtrack"]
+    },
+    "std.audio.sfx_volume.title": {
+      "text": "Effektlautstärke",
+      "keywords": ["effekte", "geräusche"]
+    },
+    "std.audio.speaker_mode.title": {
+      "text": "Audioausgabe",
+      "keywords": ["stereo", "kopfhörer", "surround"]
+    },
+    "std.audio.speaker_mode.headphones": "Kopfhörer / Spatial",
+    "std.audio.speaker_mode.surround": "5.1 Surround",
+    "std.accessibility.subtitles.title": {
+      "text": "Untertitel",
+      "keywords": ["untertitel", "text"]
+    },
+    "std.accessibility.subtitle_size.title": {
+      "text": "Untertitelgröße",
+      "keywords": ["schriftgröße", "untertitel"]
+    },
+    "std.accessibility.subtitle_color.title": {
+      "text": "Untertitelfarbe",
+      "keywords": ["kontrast", "farbe"]
+    },
+    "std.accessibility.camera_shake.title": {
+      "text": "Kamerawackeln",
+      "keywords": ["bewegung", "kamera"]
+    },
+    "std.accessibility.flashes.title": {
+      "text": "Blitzintensität",
+      "keywords": ["lichtblitze", "flackern"]
+    },
+    "std.controls.mouse_sensitivity.title": {
+      "text": "Mausempfindlichkeit",
+      "keywords": ["maus", "geschwindigkeit"]
+    },
+    "std.controls.invert_y.title": {
+      "text": "Vertikale Sicht umkehren",
+      "keywords": ["umkehren", "y-achse"]
+    },
+    "std.controls.controller_enabled.title": {
+      "text": "Controller aktivieren",
+      "keywords": ["gamepad", "controller"]
+    },
+    "std.controls.prompt_icons.title": {
+      "text": "Tastensymbole",
+      "keywords": ["symbole", "xbox", "playstation"]
+    },
+    "std.controls.prompt_icons.auto": "Automatisch",
+    "std.controls.rebind_table.title": {
+      "text": "Tasten- & Controller-Belegung",
+      "keywords": ["tastenbelegung", "steuerung"]
+    },
+    "std.launcher.appearance.title": {
+      "text": "Erscheinungsbild",
+      "keywords": ["design", "dunkel", "hell"]
+    },
+    "std.launcher.appearance.system": "System",
+    "std.launcher.appearance.light": "Hell",
+    "std.launcher.appearance.dark": "Dunkel",
+    "std.launcher.language.title": {
+      "text": "Sprache",
+      "keywords": ["sprache", "übersetzung"]
+    },
+    "std.launcher.language.auto": "Automatisch",
+    "std.launcher.update_channel.title": {
+      "text": "Update-Kanal",
+      "keywords": ["updates", "beta", "stabil"]
+    },
+    "std.launcher.update_channel.stable": "Stabil",
+    "std.launcher.update_channel.prerelease": "Vorabversion",
+    "std.launcher.check_updates_on_start.title": {
+      "text": "Beim Start nach Updates suchen",
+      "keywords": ["auto-update", "start"]
+    },
+    "std.launcher.problem_report.title": {
+      "text": "Problembericht erstellen",
+      "keywords": ["fehlerbericht", "diagnose"]
+    },
+    "std.launcher.problem_report.subtitle": "Erstellt eine geschwärzte Diagnosezusammenfassung ohne lokale Pfade und Geheimnisse.",
+    "std.launcher.problem_report.button": "Bericht erstellen",
+    "std.game.install_location.title": {
+      "text": "Spielordner",
+      "keywords": ["installationspfad", "ordner"]
+    },
+    "std.game.saves_folder.title": {
+      "text": "Spielstände",
+      "keywords": ["speicherstände", "ordner"]
+    },
+    "std.game.saves_folder.button": "Ordner öffnen"
+  }
+}

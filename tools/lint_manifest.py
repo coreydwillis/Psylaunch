@@ -497,6 +497,54 @@ def lint_game_dir(
     _run_jsonschema_if_available(strings_doc, schemas_dir / "strings.schema.json", strings_file, errors)
     strings: dict[str, Any] = strings_doc.get("strings", {}) if isinstance(strings_doc, dict) else {}
 
+    def _entry_text(raw_val: Any) -> str | None:
+        if isinstance(raw_val, str):
+            return raw_val
+        if isinstance(raw_val, dict) and isinstance(raw_val.get("text"), str):
+            return raw_val["text"]
+        return None
+
+    def _placeholders(txt: str) -> set[str]:
+        return set(re.findall(r"\{([A-Za-z0-9_]+)\}", txt))
+
+    raw_locales = launcher.get("stringsLocales")
+    if isinstance(raw_locales, dict):
+        for loc_tag, loc_rel in raw_locales.items():
+            if not isinstance(loc_tag, str) or not isinstance(loc_rel, str):
+                continue
+            loc_path = _safe_relative_path(game_dir, loc_rel, f"stringsLocales.{loc_tag}", errors)
+            if loc_path is None:
+                continue
+            if not loc_path.is_file():
+                errors.append(f"Missing locale strings file {loc_path}")
+                continue
+            loc_ok, loc_doc = _load_json_safe(loc_path, loc_rel, errors)
+            if not loc_ok or not isinstance(loc_doc, dict):
+                continue
+            _run_jsonschema_if_available(loc_doc, schemas_dir / "strings.schema.json", loc_rel, errors)
+            if loc_doc.get("locale") != loc_tag:
+                errors.append(f"{loc_rel}: locale {loc_doc.get('locale')!r} does not match stringsLocales key {loc_tag!r}")
+            loc_strings = loc_doc.get("strings") or {}
+            if not isinstance(loc_strings, dict):
+                continue
+            for lk, lv in loc_strings.items():
+                if lk not in strings:
+                    errors.append(f"{loc_rel}: unknown string key {lk!r} not in {strings_file}")
+                    continue
+                base_txt = _entry_text(strings.get(lk))
+                loc_txt = _entry_text(lv)
+                if base_txt is not None and loc_txt is not None:
+                    if _placeholders(base_txt) != _placeholders(loc_txt):
+                        errors.append(
+                            f"{loc_rel}: placeholder mismatch for {lk!r}: expected {sorted(_placeholders(base_txt))}, got {sorted(_placeholders(loc_txt))}"
+                        )
+            translated_count = sum(1 for k in strings if k in loc_strings)
+            missing_count = len(strings) - translated_count
+            if missing_count > 0:
+                sys.stderr.write(
+                    f"WARN {loc_rel}: {translated_count}/{len(strings)} keys translated ({missing_count} missing)\n"
+                )
+
     product = launcher.get("product") or {}
     product_name = game_dir.name
     if isinstance(product, dict):

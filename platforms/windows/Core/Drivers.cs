@@ -457,6 +457,7 @@ namespace Psylaunch
         public string FilePath { get; private set; }
         public string GameDir { get; private set; }
         public string Appearance { get; private set; }
+        public string Language { get; private set; }
         public string UpdateChannel { get; private set; }
         public bool CheckUpdatesOnStart { get; private set; }
         public string LastUpdateCheckUtc { get; private set; }
@@ -466,6 +467,7 @@ namespace Psylaunch
             FilePath = Path.Combine(Path.GetFullPath(dataDir), "launcher-state.json");
             GameDir = "";
             Appearance = "system";
+            Language = "auto";
             UpdateChannel = "stable";
             CheckUpdatesOnStart = true;
             LastUpdateCheckUtc = "";
@@ -486,6 +488,8 @@ namespace Psylaunch
                     string a = (string)v;
                     if (a == "system" || a == "light" || a == "dark") Appearance = a;
                 }
+                if (raw.TryGetValue("language", out v) && v is string && !string.IsNullOrWhiteSpace((string)v))
+                    Language = ((string)v).Trim();
                 if (raw.TryGetValue("updateChannel", out v) && v is string)
                 {
                     string c = (string)v;
@@ -504,6 +508,7 @@ namespace Psylaunch
                 { "schemaVersion", 1L },
                 { "gameDir", GameDir ?? "" },
                 { "appearance", Appearance ?? "system" },
+                { "language", Language ?? "auto" },
                 { "updateChannel", UpdateChannel ?? "stable" },
                 { "checkUpdatesOnStart", CheckUpdatesOnStart },
                 { "lastUpdateCheckUtc", LastUpdateCheckUtc ?? "" },
@@ -520,6 +525,13 @@ namespace Psylaunch
         public void SetAppearance(string appearance, bool save = true)
         {
             Appearance = (appearance == "light" || appearance == "dark" || appearance == "system") ? appearance : "system";
+            if (save) Save();
+        }
+
+        public void SetLanguage(string language, bool save = true)
+        {
+            string trimmed = (language ?? "").Trim();
+            Language = string.IsNullOrEmpty(trimmed) ? "auto" : trimmed;
             if (save) Save();
         }
 
@@ -799,6 +811,25 @@ namespace Psylaunch
                     ? ctrl.Choices[0].Label : "Automatic";
                 return DisplayModes.BuildChoices(mons, GetValue(ctrl.Id), Manifest.UiStrings, Manifest.Environment, null, false, autoLabel);
             }
+            if (ctrl.DynamicSource == "launcher_languages")
+            {
+                var outList = new List<ChoiceOption>(ctrl.Choices);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var c in outList)
+                {
+                    string s = c.Value as string;
+                    if (!string.IsNullOrEmpty(s)) seen.Add(s);
+                }
+                if (Manifest.AvailableLocales != null)
+                {
+                    foreach (var opt in Manifest.AvailableLocales)
+                    {
+                        string val = opt.Value as string;
+                        if (!string.IsNullOrEmpty(val) && seen.Add(val)) outList.Add(opt);
+                    }
+                }
+                return outList;
+            }
             if (ctrl.DynamicSource == "controller_prompts")
             {
                 var outList = new List<ChoiceOption>(ctrl.Choices ?? new List<ChoiceOption>());
@@ -967,6 +998,7 @@ namespace Psylaunch
             if (ctrl.Bind == null)
             {
                 if (controlId == "appearance") return State.Appearance;
+                if (controlId == "language") return State.Language;
                 if (controlId == "update_channel") return State.UpdateChannel;
                 if (controlId == "check_updates_on_start") return State.CheckUpdatesOnStart;
                 object mv;
@@ -1015,6 +1047,11 @@ namespace Psylaunch
                 if (controlId == "appearance")
                 {
                     State.SetAppearance(value as string ?? "system", save);
+                    return;
+                }
+                if (controlId == "language")
+                {
+                    State.SetLanguage(value as string ?? "auto", save);
                     return;
                 }
                 if (controlId == "update_channel")

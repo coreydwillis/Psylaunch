@@ -1059,6 +1059,41 @@ namespace PsylaunchTests
             Console.WriteLine("PASS psynet_files_and_product_theme");
         }
 
+        static void TestI18nLocaleFallbackAndSearch(string demoDir, string stdPath)
+        {
+            var ja = ManifestLoader.Load(demoDir, "windows", "native", stdPath, "ja");
+            Assert(ja.Locale == "ja", "Expected locale ja");
+            Assert(ja.Home.LaunchTitle == "起動", "Expected Japanese LaunchTitle");
+            Assert(ja.UiStrings["ui.nav.back"] == "戻る", "Expected Japanese ui.nav.back");
+
+            var deAt = ManifestLoader.Load(demoDir, "windows", "native", stdPath, "de-AT");
+            Assert(deAt.Locale == "de", "Expected de-AT to fall back to de");
+            Assert(deAt.Home.LaunchTitle == "Starten", "Expected German LaunchTitle");
+            Assert(deAt.UiStrings["ui.nav.back"] == "Zurück", "Expected German ui.nav.back");
+
+            var hitsEnKw = SettingsSearch.Search(ja, "dark mode");
+            Assert(hitsEnKw.Exists(h => h.ControlId == "appearance"), "Expected English keyword search to match in Japanese");
+            var hitsJa = SettingsSearch.Search(ja, "外観");
+            Assert(hitsJa.Exists(h => h.ControlId == "appearance"), "Expected Japanese search to match Appearance");
+
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var sess = new RuntimeSession(ja, dataDir, gameDir);
+                var choices = sess.ResolveChoices(ja.ControlsById["language"]);
+                var vals = choices.ConvertAll(c => c.Value as string);
+                Assert(vals.Count == 4 && vals[0] == "auto" && vals[1] == "en" && vals[2] == "de" && vals[3] == "ja", "language choices mismatch");
+                Assert(choices[3].Label == "日本語", "Expected Japanese autonym");
+                sess.SetValue("language", "ja");
+                Assert((string)sess.GetValue("language") == "ja", "language get mismatch");
+                Assert(new LauncherState(dataDir).Language == "ja", "LauncherState.Language mismatch");
+            });
+            Console.WriteLine("PASS i18n_locale_fallback_and_search");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1095,6 +1130,7 @@ namespace PsylaunchTests
                 TestLaunchContextSecretsAndUpdateCheckThrottle(demoDir, stdPath);
                 TestDisplayModesAndControllerPrompts(demoDir, stdPath);
                 TestPsyNetFilesAndProductTheme(root, demoDir, stdPath);
+                TestI18nLocaleFallbackAndSearch(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

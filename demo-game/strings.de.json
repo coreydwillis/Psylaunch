@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "locale": "de",
+  "strings": {
+    "product.name": "Skyline Beispiel",
+    "product.eyebrow": "SYNTHETISCHE DEMO (2026)",
+    "product.subtitle": "Clean-Room-Referenz für Psylaunch",
+    "edition.reference_demo": "Synthetischer Demo-Build",
+    "home.launch.title": "Starten",
+    "home.launch.subtitle": "Synthetische Demo-Umgebung starten",
+    "home.join.title": "Spiel beitreten",
+    "home.join.subtitle": "Eine Beispielsitzung online oder im LAN finden",
+    "home.join.badge": "Online & LAN",
+    "home.host.title": "Spiel hosten",
+    "home.host.subtitle": "Demositzung konfigurieren und Hosting starten",
+    "home.settings.title": "Einstellungen",
+    "home.settings.subtitle": "Anzeige, Steuerung, Mods und Diagnose",
+    "tab.display": "Anzeige",
+    "tab.controls": "Steuerung & Mods",
+    "tab.hosting": "Hosting",
+    "tab.launcher": "Launcher",
+    "section.screen": "Bildschirm",
+    "section.graphics": "Grafik",
+    "section.accessibility": "Barrierefreiheit & Profil",
+    "section.input": "Eingabe & Mod-Reihenfolge",
+    "section.preferences": "Launcher-Einstellungen",
+    "control.gamescope.title": {
+      "text": "Gamescope-Compositor",
+      "keywords": ["steam deck", "wayland", "upscale"]
+    },
+    "control.gamescope.subtitle": "In einem verschachtelten Gamescope-Fenster starten, falls installiert.",
+    "opt.aa.off": "Aus",
+    "opt.aa.msaa_4x": "4x MSAA",
+    "opt.aa.metalfx": "MetalFX-Skalierung",
+    "control.profile_name.title": {
+      "text": "Spielername",
+      "keywords": ["spitzname", "profil"]
+    },
+    "control.profile_name.placeholder": "Anzeigenamen eingeben",
+    "control.access_token.title": {
+      "text": "Sitzungstoken",
+      "keywords": ["geheimnis", "passwort"]
+    },
+    "control.access_token.placeholder": "Optionales temporäres Token",
+    "control.mod_order.title": {
+      "text": "Mod-Pakete",
+      "keywords": ["erweiterungen", "ladereihenfolge"]
+    },
+    "control.mod_order.subtitle": "Synthetische Beispielpakete umschalten und sortieren.",
+    "control.verify_files.title": "Demodateien prüfen",
+    "control.verify_files.subtitle": "Führt die Überprüfungsaktion des Mock-Game-Adapters aus.",
+    "control.verify_files.button": "Prüfen",
+    "hosting.group.match": "Spielregeln",
+    "hosting.mode.coop.name": "Koop-Patrouille",
+    "hosting.mode.coop.help": "Gemeinsam den synthetischen Hub erkunden.",
+    "hosting.mode.time_trial.name": "Zeitfahren",
+    "hosting.mode.time_trial.help": "Durch synthetische Kontrollpunkte rasen.",
+    "hosting.world.station_hub": "Stations-Hub",
+    "hosting.world.cloud_deck": "Wolkendeck",
+    "hosting.rule.friendly_fire": "Eigenbeschuss",
+    "hosting.rule.round_seconds": "Rundenlänge",
+    "hosting.rule.round_60": "1:00",
+    "hosting.rule.round_180": "3:00",
+    "hosting.rule.weather": "Wettermodus",
+    "hosting.rule.weather.clear": "Klar",
+    "hosting.rule.weather.volumetric": "Volumetrischer Nebel"
+  }
+}

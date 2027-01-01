@@ -16,6 +16,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from psylaunch_core import (  # noqa: E402
     GameAdapterRunner,
+    LauncherState,
     RuntimeSession,
     load_manifest,
     resolve_launch_executable,
@@ -162,6 +163,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--std-catalog", help="Optional override path for core/std_controls.json")
     parser.add_argument("--environment", choices=("native", "flatpak", "steam_deck"), help="Override runtime environment")
     parser.add_argument("--theme", choices=("system", "light", "dark"), default=None, help="UI theme override")
+    parser.add_argument("--locale", default=None, help="UI locale override (e.g. en, de, ja)")
     parser.add_argument("--light", action="store_true", help="Force light theme")
     parser.add_argument("--dark", action="store_true", help="Force dark theme")
     parser.add_argument("--play", action="store_true", help="Launch headlessly without opening the window")
@@ -185,7 +187,10 @@ def main(argv: list[str] | None = None) -> int:
     std_path = Path(args.std_catalog).resolve() if args.std_catalog else DEFAULT_STD_PATH
     env_name = args.environment or detect_environment()
 
-    manifest = load_manifest(manifest_dir, platform="linux", environment=env_name, std_catalog_path=std_path)
+    req_locale = args.locale
+    if not req_locale and args.data_dir:
+        req_locale = LauncherState(Path(args.data_dir)).language
+    manifest = load_manifest(manifest_dir, platform="linux", environment=env_name, std_catalog_path=std_path, locale=req_locale)
     runner = build_adapter_runner(manifest)
 
     temp_holder: list[tempfile.TemporaryDirectory[str]] = []

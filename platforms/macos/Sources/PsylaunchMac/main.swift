@@ -10,6 +10,7 @@ struct CliOptions {
     var stdCatalog: String?
     var environment = "native"
     var theme: String? = nil
+    var locale: String? = nil
     var play = false
     var dryRun = false
     var launchPlanOut: String?
@@ -37,6 +38,7 @@ func parseArgs(_ argv: [String]) -> CliOptions {
         case "--std-catalog": opts.stdCatalog = nextValue()
         case "--environment": opts.environment = nextValue() ?? "native"
         case "--theme": opts.theme = nextValue() ?? "system"
+        case "--locale": opts.locale = nextValue()
         case "--light": opts.theme = "light"
         case "--dark": opts.theme = "dark"
         case "--play": opts.play = true
@@ -147,11 +149,16 @@ if let sc = opts.stdCatalog {
 
 func runCLI() -> Int32 {
     do {
+        var reqLocale = opts.locale
+        if reqLocale == nil, let dd = opts.dataDir {
+            reqLocale = LauncherState(dataDir: URL(fileURLWithPath: dd)).language
+        }
         let manifest = try ManifestLoader.load(
             manifestDir: manifestDir,
             platform: "macos",
             environment: opts.environment,
-            stdCatalogURL: stdURL
+            stdCatalogURL: stdURL,
+            locale: reqLocale
         )
         var runner: GameAdapterRunner? = nil
         if let adapter = manifest.adapter,

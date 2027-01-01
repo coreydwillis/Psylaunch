@@ -348,6 +348,7 @@ class LauncherState:
         self.path = data_dir.resolve() / "launcher-state.json"
         self.game_dir: str = ""
         self.appearance: str = "system"
+        self.language: str = "auto"
         self.update_channel: str = "stable"
         self.check_updates_on_start: bool = True
         self.last_update_check_utc: str = ""
@@ -368,6 +369,9 @@ class LauncherState:
         app = raw.get("appearance")
         if isinstance(app, str) and app in ("system", "light", "dark"):
             self.appearance = app
+        lang = raw.get("language")
+        if isinstance(lang, str) and lang.strip():
+            self.language = lang.strip()
         ch = raw.get("updateChannel")
         if isinstance(ch, str) and ch in ("stable", "prerelease"):
             self.update_channel = ch
@@ -384,6 +388,7 @@ class LauncherState:
             "schemaVersion": 1,
             "gameDir": self.game_dir,
             "appearance": self.appearance,
+            "language": self.language,
             "updateChannel": self.update_channel,
             "checkUpdatesOnStart": self.check_updates_on_start,
             "lastUpdateCheckUtc": self.last_update_check_utc,
@@ -399,6 +404,12 @@ class LauncherState:
 
     def set_appearance(self, appearance: str, *, save: bool = True) -> None:
         self.appearance = appearance if appearance in ("system", "light", "dark") else "system"
+        if save:
+            self.save()
+
+    def set_language(self, language: str, *, save: bool = True) -> None:
+        cleaned = (language or "").strip()
+        self.language = cleaned if cleaned else "auto"
         if save:
             self.save()
 
@@ -601,6 +612,15 @@ class RuntimeSession:
                 is_steam_deck=detect_steam_deck(),
                 auto_label=auto_label,
             )
+        if ctrl.dynamic_source == "launcher_languages":
+            out = list(ctrl.choices)
+            seen = {str(c.value) for c in out}
+            for opt in self.manifest.available_locales:
+                val = str(opt.value or "")
+                if val and val not in seen:
+                    seen.add(val)
+                    out.append(opt)
+            return tuple(out)
         if ctrl.dynamic_source == "controller_prompts":
             out = list(ctrl.choices)
             seen = {c.value for c in out}
@@ -703,6 +723,8 @@ class RuntimeSession:
         if bind is None:
             if control_id == "appearance":
                 return self.launcher_state.appearance
+            if control_id == "language":
+                return self.launcher_state.language
             if control_id == "update_channel":
                 return self.launcher_state.update_channel
             if control_id == "check_updates_on_start":
@@ -749,6 +771,9 @@ class RuntimeSession:
         if bind is None:
             if control_id == "appearance":
                 self.launcher_state.set_appearance(str(value or "system"), save=save)
+                return
+            if control_id == "language":
+                self.launcher_state.set_language(str(value or "auto"), save=save)
                 return
             if control_id == "update_channel":
                 self.launcher_state.set_update_channel(str(value or "stable"), save=save)

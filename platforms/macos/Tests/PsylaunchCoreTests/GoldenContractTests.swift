@@ -612,4 +612,35 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertEqual(themed.productTheme["pillForeground"], "#ffedd5")
         }
     }
+
+    func testI18nLocaleFallbackAndSearch() throws {
+        let ja = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL, locale: "ja")
+        XCTAssertEqual(ja.locale, "ja")
+        XCTAssertEqual(ja.home.launchTitle, "起動")
+        XCTAssertEqual(ja.uiStrings["ui.nav.back"], "戻る")
+
+        let deAt = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL, locale: "de-AT")
+        XCTAssertEqual(deAt.locale, "de")
+        XCTAssertEqual(deAt.home.launchTitle, "Starten")
+        XCTAssertEqual(deAt.uiStrings["ui.nav.back"], "Zurück")
+
+        let hitsEnKw = SettingsSearch.search(manifest: ja, query: "dark mode")
+        XCTAssertTrue(hitsEnKw.contains { $0.controlId == "appearance" })
+        let hitsJa = SettingsSearch.search(manifest: ja, query: "外観")
+        XCTAssertTrue(hitsJa.contains { $0.controlId == "appearance" })
+
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let sess = try RuntimeSession(manifest: ja, dataDir: dataDir, gameDir: gameDir)
+            let choices = sess.resolveChoices(ja.controlsById["language"]!)
+            XCTAssertEqual(choices.compactMap { $0.value as? String }, ["auto", "en", "de", "ja"])
+            XCTAssertEqual(choices.last?.label, "日本語")
+            try sess.setValue("language", value: "ja")
+            XCTAssertEqual(sess.getValue("language") as? String, "ja")
+            XCTAssertEqual(LauncherState(dataDir: dataDir).language, "ja")
+        }
+    }
 }

@@ -669,6 +669,39 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(themed.product_theme["accent"], "#2563eb")
             self.assertEqual(themed.product_theme["pillForeground"], "#ffedd5")
 
+    def test_i18n_locale_fallback_and_search(self) -> None:
+        from psylaunch_core import LauncherState, search_settings
+
+        ja = load_manifest(DEMO_DIR, platform="linux", environment="native", locale="ja")
+        self.assertEqual(ja.locale, "ja")
+        self.assertEqual(ja.home.launch_title, "起動")
+        self.assertEqual(ja.ui_strings["ui.nav.back"], "戻る")
+
+        # de-AT should fall back to de
+        de_at = load_manifest(DEMO_DIR, platform="linux", environment="native", locale="de-AT")
+        self.assertEqual(de_at.locale, "de")
+        self.assertEqual(de_at.home.launch_title, "Starten")
+        self.assertEqual(de_at.ui_strings["ui.nav.back"], "Zurück")
+
+        # Default-language keywords ("dark mode") still match Appearance in Japanese
+        hits_en_kw = search_settings(ja, "dark mode")
+        self.assertTrue(any(h.control_id == "appearance" for h in hits_en_kw))
+        hits_ja = search_settings(ja, "外観")
+        self.assertTrue(any(h.control_id == "appearance" for h in hits_ja))
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            sess = RuntimeSession(ja, data_dir, game_dir)
+            lang_choices = sess.resolve_choices(ja.controls_by_id["language"])
+            self.assertEqual([c.value for c in lang_choices], ["auto", "en", "de", "ja"])
+            self.assertEqual(lang_choices[-1].label, "日本語")
+            sess.set_value("language", "ja")
+            self.assertEqual(sess.get_value("language"), "ja")
+            self.assertEqual(LauncherState(data_dir).language, "ja")
+
 
 if __name__ == "__main__":
     unittest.main()

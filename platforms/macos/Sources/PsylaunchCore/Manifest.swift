@@ -194,6 +194,8 @@ public struct ResolvedManifest {
     public let hosting: HostingSpec?
     public let controllerPrompts: [ChoiceOption]
     public let productTheme: [String: String]
+    public let locale: String
+    public let availableLocales: [ChoiceOption]
 
     public func capabilityEnabled(_ name: String) -> Bool {
         guard let entry = capabilities[name] as? [String: Any] else { return false }
@@ -264,32 +266,149 @@ public enum ManifestLoader {
         return (key, [])
     }
 
+    public static let localeAutonyms: [String: String] = [
+        "en": "English",
+        "en-US": "English (US)",
+        "en-GB": "English (UK)",
+        "de": "Deutsch",
+        "de-AT": "Deutsch (Österreich)",
+        "de-DE": "Deutsch (Deutschland)",
+        "es": "Español",
+        "fr": "Français",
+        "ja": "日本語",
+        "cs": "Čeština",
+        "it": "Italiano",
+        "pt": "Português",
+        "pt-BR": "Português (Brasil)",
+        "zh": "中文",
+        "ko": "한국어",
+        "ru": "Русский",
+        "pl": "Polski",
+    ]
+
+    public static func detectOSLocale() -> String? {
+        if let raw = Locale.preferredLanguages.first, !raw.isEmpty {
+            return raw.replacingOccurrences(of: "_", with: "-")
+        }
+        let id = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+        return id.isEmpty ? nil : id
+    }
+
+    public static func buildLocaleCandidates(requested: String?, osLocale: String?, defaultLocale: String) -> [String] {
+        let reqTrim = (requested ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let eff = (!reqTrim.isEmpty && reqTrim.lowercased() != "auto") ? reqTrim : (osLocale ?? defaultLocale)
+        let normalized = eff.replacingOccurrences(of: "_", with: "-")
+        let parts = normalized.split(separator: "-").map(String.init).filter { !$0.isEmpty }
+        var out: [String] = []
+        for i in stride(from: parts.count, through: 1, by: -1) {
+            let cand = parts.prefix(i).joined(separator: "-")
+            if !out.contains(cand) { out.append(cand) }
+        }
+        if !defaultLocale.isEmpty && !out.contains(defaultLocale) {
+            out.append(defaultLocale)
+        }
+        return out
+    }
+
+    private static func mergeStringCatalog(target: inout [String: Any], overlay: [String: Any], base: [String: Any]) {
+        for (k, v) in overlay {
+            let baseDict = base[k] as? [String: Any]
+            let baseKws = (baseDict?["keywords"] as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
+            if let s = v as? String, !s.isEmpty {
+                if !baseKws.isEmpty {
+                    target[k] = ["text": s, "keywords": baseKws]
+                } else {
+                    target[k] = s
+                }
+            } else if var d = v as? [String: Any], let txt = d["text"] as? String, !txt.isEmpty {
+                var kws = (d["keywords"] as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
+                for bkw in baseKws where !kws.contains(bkw) {
+                    kws.append(bkw)
+                }
+                if !kws.isEmpty { d["keywords"] = kws }
+                target[k] = d
+            }
+        }
+    }
+
     public static func load(
         manifestDir: URL,
         platform: String = "macos",
         environment: String = "native",
-        stdCatalogURL: URL
+        stdCatalogURL: URL,
+        locale: String? = nil
     ) throws -> ResolvedManifest {
         let root = manifestDir.standardizedFileURL.resolvingSymlinksInPath()
         let launcher = try loadJsonObject(url: root.appendingPathComponent("launcher.json"))
         let stringsRel = (launcher["stringsFile"] as? String) ?? "strings.json"
         let stringsDoc = try loadJsonObject(url: try resolveSafePath(baseDir: root, relPath: stringsRel, fieldName: "stringsFile"))
-        let strings = (stringsDoc["strings"] as? [String: Any]) ?? [:]
+        let baseStrings = (stringsDoc["strings"] as? [String: Any]) ?? [:]
+        var strings = baseStrings
+
+        let defaultLocale = (launcher["defaultLocale"] as? String) ?? (stringsDoc["locale"] as? String) ?? "en"
+        var stringsLocales: [String: String] = [:]
+        if let rawLoc = launcher["stringsLocales"] as? [String: Any] {
+            for (k, v) in rawLoc {
+                if let s = v as? String, !s.isEmpty { stringsLocales[k] = s }
+            }
+        }
 
         let stdDoc = try loadJsonObject(url: stdCatalogURL)
         let stdControls = (stdDoc["controls"] as? [String: Any]) ?? [:]
-        let stdStrings = (stdDoc["defaultStrings"] as? [String: Any]) ?? [:]
+        let baseStdStrings = (stdDoc["defaultStrings"] as? [String: Any]) ?? [:]
+        var stdStrings = baseStdStrings
         let stdUiStrings = (stdDoc["uiStrings"] as? [String: Any]) ?? [:]
         let stdDynamicChoices = (stdDoc["dynamicChoices"] as? [String: Any]) ?? [:]
+
+        let osLoc = detectOSLocale()
+        let candidates = buildLocaleCandidates(requested: locale, osLocale: osLoc, defaultLocale: defaultLocale)
+        let coreLocalesDir = stdCatalogURL.deletingLastPathComponent().appendingPathComponent("locales")
 
         var uiStrings: [String: String] = [:]
         for (k, v) in stdUiStrings {
             if let s = v as? String { uiStrings[k] = s }
         }
+
+        var resolvedLocale = defaultLocale
+        for cand in candidates.reversed() {
+            if cand.lowercased() == defaultLocale.lowercased() { continue }
+            let coreLocURL = coreLocalesDir.appendingPathComponent("\(cand).json")
+            if FileManager.default.fileExists(atPath: coreLocURL.path) {
+                let coreLocDoc = try loadJsonObject(url: coreLocURL)
+                let coreLocStrings = (coreLocDoc["strings"] as? [String: Any]) ?? [:]
+                mergeStringCatalog(target: &stdStrings, overlay: coreLocStrings, base: baseStdStrings)
+                for (k, v) in coreLocStrings where k.hasPrefix("ui.") {
+                    if let txt = v as? String, !txt.isEmpty {
+                        uiStrings[k] = txt
+                    } else if let d = v as? [String: Any], let txt = d["text"] as? String, !txt.isEmpty {
+                        uiStrings[k] = txt
+                    }
+                }
+                resolvedLocale = cand
+            }
+            if let locRel = stringsLocales.first(where: { $0.key.lowercased() == cand.lowercased() })?.value {
+                let locDoc = try loadJsonObject(url: try resolveSafePath(baseDir: root, relPath: locRel, fieldName: "stringsLocales.\(cand)"))
+                mergeStringCatalog(target: &strings, overlay: (locDoc["strings"] as? [String: Any]) ?? [:], base: baseStrings)
+                resolvedLocale = cand
+            }
+        }
+
         for k in strings.keys where k.hasPrefix("ui.") {
             let (txt, _) = stringEntry(k, strings: strings, stdStrings: [:], allowStdFallback: false)
             if !txt.isEmpty { uiStrings[k] = txt }
         }
+
+        var availTags: [String] = [defaultLocale]
+        for lk in stringsLocales.keys.sorted() where !availTags.contains(lk) {
+            availTags.append(lk)
+        }
+        if stringsLocales.isEmpty, let files = try? FileManager.default.contentsOfDirectory(at: coreLocalesDir, includingPropertiesForKeys: nil) {
+            for f in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where f.pathExtension == "json" {
+                let stem = f.deletingPathExtension().lastPathComponent
+                if !availTags.contains(stem) { availTags.append(stem) }
+            }
+        }
+        let availableLocales = availTags.map { ChoiceOption(value: $0, label: localeAutonyms[$0] ?? $0) }
 
         let product = (launcher["product"] as? [String: Any]) ?? [:]
         var productIconURL: URL? = nil
@@ -548,7 +667,9 @@ public enum ManifestLoader {
             home: homeSpec,
             hosting: hostingSpec,
             controllerPrompts: controllerPrompts,
-            productTheme: productTheme
+            productTheme: productTheme,
+            locale: resolvedLocale,
+            availableLocales: availableLocales
         )
     }
 

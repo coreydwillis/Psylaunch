@@ -19,7 +19,7 @@ DEMO_DIR = ROOT / "demo-game"
 def _copy_demo(tmp: Path) -> Path:
     dest = tmp / "game"
     dest.mkdir()
-    for name in ("launcher.json", "strings.json", "hosting-options.json", "psylaunch.lock.json"):
+    for name in ("launcher.json", "strings.json", "strings.de.json", "strings.ja.json", "hosting-options.json", "psylaunch.lock.json"):
         (dest / name).write_text((DEMO_DIR / name).read_text(encoding="utf-8"), encoding="utf-8")
     return dest
 

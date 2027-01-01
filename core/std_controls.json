@@ -227,6 +227,11 @@
     "std.launcher.appearance.system": "System",
     "std.launcher.appearance.light": "Light",
     "std.launcher.appearance.dark": "Dark",
+    "std.launcher.language.title": {
+      "text": "Language",
+      "keywords": ["locale", "translation", "english", "japanese", "german"]
+    },
+    "std.launcher.language.auto": "Automatic",
     "std.launcher.update_channel.title": {
       "text": "Update Channel",
       "keywords": ["updates", "beta", "prerelease", "stable"]
@@ -473,6 +478,16 @@
         { "value": "system", "labelKey": "std.launcher.appearance.system" },
         { "value": "light", "labelKey": "std.launcher.appearance.light" },
         { "value": "dark", "labelKey": "std.launcher.appearance.dark" }
+      ]
+    },
+    "std.launcher.language": {
+      "type": "choice",
+      "titleKey": "std.launcher.language.title",
+      "default": "auto",
+      "dynamicSource": "launcher_languages",
+      "requiresBind": false,
+      "choices": [
+        { "value": "auto", "labelKey": "std.launcher.language.auto" }
       ]
     },
     "std.launcher.update_channel": {

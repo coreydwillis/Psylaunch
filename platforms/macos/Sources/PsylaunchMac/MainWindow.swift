@@ -568,7 +568,8 @@ struct MainLauncherView: View {
                             getValue: { vm.session.getValue(ctrl.id) },
                             setValue: { vm.setControlValue(ctrl.id, value: $0) },
                             actions: ctrl.actions,
-                            presets: ctrl.presets
+                            presets: ctrl.presets,
+                            callouts: ctrl.callouts
                         )
                         GenericControlRow(desc: desc, vm: vm)
                     }

@@ -85,6 +85,8 @@ class ControlSpec:
     picker_mode: str = ""
     actions: tuple[RebindActionSpec, ...] = ()
     presets: tuple[RebindPresetSpec, ...] = ()
+    binding_control_id: str | None = None
+    callouts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -655,6 +657,13 @@ def load_manifest(
                                     pre_bindings[str(aid)] = slots
                     rebind_presets.append(RebindPresetSpec(id=str(raw_pre["id"]), label=pre_label, bindings=pre_bindings))
 
+                callouts: dict[str, str] = {}
+                if isinstance(merged.get("callouts"), dict):
+                    for ck, cv in merged["callouts"].items():
+                        cval, ckws = _string_entry(str(cv), strings, std_strings, allow_std)
+                        kws.extend(ckws)
+                        callouts[str(ck)] = cval
+
                 spec = ControlSpec(
                     id=str(merged["id"]),
                     type=str(merged["type"]),
@@ -678,6 +687,8 @@ def load_manifest(
                     picker_mode=picker_mode,
                     actions=tuple(rebind_actions),
                     presets=tuple(rebind_presets),
+                    binding_control_id=merged.get("bindingControlId"),
+                    callouts=callouts,
                 )
                 controls.append(spec)
                 controls_by_id[spec.id] = spec

@@ -69,6 +69,8 @@ def normalize_control_value(
         return {} if raw is None else raw
     if ctrl_type == "ordered_list":
         return [] if raw is None else list(raw) if isinstance(raw, (list, tuple)) else []
+    if ctrl_type == "controller_diagram":
+        return "auto" if raw is None else str(raw)
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         num = float(raw)
         if num.is_integer() and abs(num) < 1e15:
@@ -110,6 +112,10 @@ def format_control_value(
         return "" if value is None else str(value)
     if ctrl_type == "action_row":
         return button_label
+    if ctrl_type == "controller_diagram":
+        from .manifest import ui_text
+
+        return ui_text(ui_strings, "ui.controller.diagram_title")
     if ctrl_type == "rebind_table":
         from .manifest import ui_text
 

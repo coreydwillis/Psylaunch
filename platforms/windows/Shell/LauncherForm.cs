@@ -356,6 +356,7 @@ namespace Psylaunch.Shell
                         ActionId = ctrl.ActionId,
                         Actions = ctrl.Actions,
                         Presets = ctrl.Presets,
+                        Callouts = ctrl.Callouts,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {

@@ -802,6 +802,18 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         self.assertTrue(is_steam_gamepad_ui({"SteamDeck": "1"}))
         self.assertFalse(is_steam_gamepad_ui({}))
 
+        from psylaunch_core.controller_nav import detect_controller_style
+
+        self.assertEqual(detect_controller_style("Sony DualSense Wireless Controller"), "playstation")
+        self.assertEqual(detect_controller_style("Generic Pad", vendor_id=0x054C), "playstation")
+        self.assertEqual(detect_controller_style("Xbox Wireless Controller"), "xbox")
+
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        diag = manifest.controls_by_id.get("controller_diagram")
+        self.assertIsNotNone(diag)
+        self.assertEqual(diag.type, "controller_diagram")
+        self.assertEqual(diag.callouts.get("L2"), "Focus / Aim")
+
 
 if __name__ == "__main__":
     unittest.main()

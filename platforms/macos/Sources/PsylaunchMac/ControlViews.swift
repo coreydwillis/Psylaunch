@@ -24,6 +24,7 @@ struct GenericControlDescriptor {
     let setValue: (Any?) -> Void
     var actions: [RebindActionSpec] = []
     var presets: [RebindPresetSpec] = []
+    var callouts: [String: String] = [:]
 }
 
 private func colorFromHex(_ hex: String) -> Color {
@@ -233,6 +234,8 @@ struct GenericControlRow: View {
             }
         case "ordered_list":
             orderedListBody
+        case "controller_diagram":
+            ControllerDiagramView(title: desc.title, uiStrings: vm.manifest.uiStrings, callouts: desc.callouts)
         default:
             LabeledContent {
                 Text(formattedValue)

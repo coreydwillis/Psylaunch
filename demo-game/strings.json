@@ -63,6 +63,15 @@
     "hosting.rule.round_180": "3:00",
     "hosting.rule.weather": "Weather Mode",
     "hosting.rule.weather.clear": "Clear",
-    "hosting.rule.weather.volumetric": "Volumetric Fog"
+    "hosting.rule.weather.volumetric": "Volumetric Fog",
+    "control.controller_diagram.title": "Controller Layout",
+    "control.controller_diagram.l2": "Focus / Aim",
+    "control.controller_diagram.l1": "Gadget",
+    "control.controller_diagram.ls": "Move",
+    "control.controller_diagram.dpad": "Quick Slots",
+    "control.controller_diagram.r2": "Use / Fire",
+    "control.controller_diagram.r1": "Sprint",
+    "control.controller_diagram.face": "Jump / Interact",
+    "control.controller_diagram.rs": "Camera"
   }
 }

@@ -40,6 +40,7 @@ class ControlBinding:
     is_enabled: Callable[[], bool]
     actions: tuple[Any, ...] = ()
     presets: tuple[Any, ...] = ()
+    callouts: dict[str, str] | None = None
 
 
 class RenderedControl:
@@ -415,6 +416,14 @@ def build_control_widget(
         row.add_suffix(btn)
         return RenderedControl(binding, row, btn, lambda _v: None, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
+    if ctype == "controller_diagram":
+        from .controller_diagram import build_controller_diagram_widget
+
+        cur_val = str(binding.getter() or "").lower()
+        default_ps = cur_val == "playstation"
+        widget, focus_w = build_controller_diagram_widget(binding.title, ui, binding.callouts, default_ps)
+        return RenderedControl(binding, widget, focus_w, lambda _v: None, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
         btn = Gtk.Button(label=ui["ui.rebind.configure"], valign=Gtk.Align.CENTER)
@@ -590,16 +599,25 @@ class LinuxPadPoller:
     def _scan_devices(self) -> None:
         if self._fds:
             return
+        import fcntl
+
         for idx in range(4):
             dev = f"/dev/input/js{idx}"
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
-                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0)
+                name = ""
+                try:
+                    buf = bytearray(128)
+                    fcntl.ioctl(fd, 0x80806A13, buf)
+                    name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+                except OSError:
+                    pass
+                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0, name)
             except OSError:
                 continue
 
     def poll(self):
-        from psylaunch_core.controller_nav import ControllerState
+        from psylaunch_core.controller_nav import ControllerState, detect_controller_style
 
         self._scan_ticks += 1
         if not self._fds and (self._scan_ticks == 1 or self._scan_ticks % 33 == 0):
@@ -611,8 +629,11 @@ class LinuxPadPoller:
         all_buttons: set[str] = set()
         lx = 0.0
         ly = 0.0
+        first_name = ""
         for fd in list(self._fds.keys()):
-            btns, flx, fly, dx, dy = self._fds[fd]
+            btns, flx, fly, dx, dy, dev_name = self._fds[fd]
+            if not first_name and dev_name:
+                first_name = dev_name
             while True:
                 try:
                     raw = os.read(fd, 8)
@@ -648,7 +669,7 @@ class LinuxPadPoller:
                     elif number == 7:
                         dy = norm
             if fd in self._fds:
-                self._fds[fd] = (btns, flx, fly, dx, dy)
+                self._fds[fd] = (btns, flx, fly, dx, dy, dev_name)
                 all_buttons.update(btns)
                 if dx < -0.5:
                     all_buttons.add("left")
@@ -662,7 +683,9 @@ class LinuxPadPoller:
                     lx = flx
                 if abs(fly) > abs(ly):
                     ly = fly
-        return ControllerState(connected=bool(self._fds), buttons=frozenset(all_buttons), lx=lx, ly=ly)
+        connected = bool(self._fds)
+        style = detect_controller_style(first_name) if connected else "none"
+        return ControllerState(connected=connected, buttons=frozenset(all_buttons), lx=lx, ly=ly, style=style, device_name=first_name)
 
     def close(self) -> None:
         for fd in list(self._fds.keys()):

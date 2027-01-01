@@ -32,6 +32,7 @@ namespace Psylaunch.Shell
         public Func<bool> IsEnabled { get; set; }
         public List<RebindActionSpec> Actions { get; set; }
         public List<RebindPresetSpec> Presets { get; set; }
+        public Dictionary<string, string> Callouts { get; set; }
     }
 
     sealed class RowCard : Panel
@@ -514,6 +515,14 @@ namespace Psylaunch.Shell
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
+            if (type == "controller_diagram")
+            {
+                string curStyle = Convert.ToString(binding.Getter(), CultureInfo.InvariantCulture) ?? "";
+                bool defaultPs = string.Equals(curStyle, "playstation", StringComparison.OrdinalIgnoreCase);
+                var diag = new ControllerDiagramControl(binding.Title, ui, binding.Callouts, defaultPs);
+                return new RowCard(binding, diag, new List<Control>(), diag, null, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
             return new RowCard(binding, null, new List<Control>(), null, null, ui, session.DataDir, gameDirFn, gameReadyFn);
         }
 
@@ -711,17 +720,64 @@ namespace Psylaunch.Shell
                 public uint dwReserved2;
             }
 
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            struct JoyCapsW
+            {
+                public ushort wMid;
+                public ushort wPid;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+                public string szPname;
+                public uint wXmin, wXmax, wYmin, wYmax, wZmin, wZmax;
+                public uint wNumButtons, wPeriodMin, wPeriodMax;
+                public uint wRmin, wRmax, wUmin, wUmax, wVmin, wVmax;
+                public uint wCaps, wMaxAxes, wNumAxes, wMaxButtons;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+                public string szRegKey;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+                public string szOEMVxD;
+            }
+
             [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
             static extern uint XInputGetState(uint dwUserIndex, out XInputState pState);
 
             [DllImport("winmm.dll", EntryPoint = "joyGetPosEx")]
             static extern uint JoyGetPosEx(uint uJoyID, ref JoyInfoEx pji);
 
+            [DllImport("winmm.dll", EntryPoint = "joyGetDevCapsW", CharSet = CharSet.Unicode)]
+            static extern uint JoyGetDevCaps(uint uJoyID, out JoyCapsW pjc, uint cbjc);
+
             public static ControllerState PollControllerState()
             {
                 var buttons = new HashSet<string>(StringComparer.Ordinal);
                 double lx = 0.0, ly = 0.0;
                 bool connected = false;
+                string devName = "";
+                int vendorId = 0;
+                try
+                {
+                    for (uint id = 0; id < 4; id++)
+                    {
+                        JoyCapsW caps;
+                        if (JoyGetDevCaps(id, out caps, (uint)Marshal.SizeOf(typeof(JoyCapsW))) == 0)
+                        {
+                            if (caps.wMid == 0x054C || (!string.IsNullOrEmpty(caps.szPname) &&
+                                ControllerNavProcessor.DetectControllerStyle(caps.szPname, caps.wMid) == "playstation"))
+                            {
+                                vendorId = caps.wMid;
+                                devName = caps.szPname ?? "PlayStation Controller";
+                                break;
+                            }
+                            if (string.IsNullOrEmpty(devName) && !string.IsNullOrEmpty(caps.szPname))
+                            {
+                                vendorId = caps.wMid;
+                                devName = caps.szPname;
+                            }
+                        }
+                    }
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+
                 try
                 {
                     for (uint i = 0; i < 4; i++)
@@ -744,7 +800,8 @@ namespace Psylaunch.Shell
                         if (Math.Abs(nx) > Math.Abs(lx)) lx = nx;
                         if (Math.Abs(ny) > Math.Abs(ly)) ly = ny;
                     }
-                    if (connected) return new ControllerState(true, buttons, lx, ly);
+                    if (connected)
+                        return new ControllerState(true, buttons, lx, ly, ControllerNavProcessor.DetectControllerStyle(devName, vendorId), devName);
                 }
                 catch (DllNotFoundException) { }
                 catch (EntryPointNotFoundException) { }
@@ -777,7 +834,8 @@ namespace Psylaunch.Shell
                 }
                 catch (DllNotFoundException) { }
                 catch (EntryPointNotFoundException) { }
-                return new ControllerState(connected, buttons, lx, ly);
+                string style = connected ? ControllerNavProcessor.DetectControllerStyle(devName, vendorId) : "none";
+                return new ControllerState(connected, buttons, lx, ly, style, devName);
             }
 
             public static List<string> GetPressedButtons()

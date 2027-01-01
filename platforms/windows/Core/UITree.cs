@@ -115,6 +115,8 @@ namespace Psylaunch
                 if (raw is IList<object>) return MiniJson.DeepClone(raw);
                 return new List<object>();
             }
+            if (type == "controller_diagram")
+                return raw == null ? "auto" : (Convert.ToString(raw, CultureInfo.InvariantCulture) ?? "auto");
             if (MiniJson.IsNumber(raw))
             {
                 double num = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
@@ -166,6 +168,7 @@ namespace Psylaunch
             if (type == "color") return value is string ? ((string)value).ToUpperInvariant() : "";
             if (type == "path_picker") return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
             if (type == "action_row") return buttonLabel ?? "";
+            if (type == "controller_diagram") return ManifestLoader.UiText(uiStrings, "ui.controller.diagram_title");
             if (type == "rebind_table")
             {
                 string fallback = ManifestLoader.UiText(uiStrings, "ui.rebind.default_summary");

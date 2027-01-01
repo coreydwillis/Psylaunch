@@ -478,6 +478,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     action_id=ctrl.action_id,
                     actions=ctrl.actions,
                     presets=ctrl.presets,
+                    callouts=ctrl.callouts,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (

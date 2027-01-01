@@ -10,16 +10,26 @@ namespace Psylaunch
         public HashSet<string> Buttons = new HashSet<string>(StringComparer.Ordinal);
         public double LX;
         public double LY;
+        public string Style = "none";
+        public string DeviceName = "";
 
         public ControllerState() { }
 
-        public ControllerState(bool connected, IEnumerable<string> buttons, double lx = 0.0, double ly = 0.0)
+        public ControllerState(
+            bool connected,
+            IEnumerable<string> buttons,
+            double lx = 0.0,
+            double ly = 0.0,
+            string style = "none",
+            string deviceName = "")
         {
             Connected = connected;
             if (buttons != null)
                 foreach (var b in buttons) Buttons.Add(b);
             LX = lx;
             LY = ly;
+            Style = string.IsNullOrEmpty(style) ? (connected ? "xbox" : "none") : style;
+            DeviceName = deviceName ?? "";
         }
     }
 
@@ -40,6 +50,16 @@ namespace Psylaunch
             _repeatDelayMs = repeatDelayMs;
             _repeatIntervalMs = repeatIntervalMs;
             _stickThreshold = stickThreshold;
+        }
+
+        public static string DetectControllerStyle(string name = "", int vendorId = 0)
+        {
+            if (vendorId == 0x054C) return "playstation";
+            string low = (name ?? "").ToLowerInvariant();
+            if (low.Contains("dualsense") || low.Contains("dualshock") || low.Contains("playstation")
+                || low.Contains("sony") || low.Contains("ps4") || low.Contains("ps5"))
+                return "playstation";
+            return "xbox";
         }
 
         public static bool IsSteamGamepadUI()

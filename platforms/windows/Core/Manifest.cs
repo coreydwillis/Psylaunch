@@ -43,6 +43,8 @@ namespace Psylaunch
         public string PickerMode { get; set; }
         public List<RebindActionSpec> Actions { get; set; }
         public List<RebindPresetSpec> Presets { get; set; }
+        public string BindingControlId { get; set; }
+        public Dictionary<string, string> Callouts { get; set; }
     }
 
     public sealed class RebindActionSpec
@@ -907,6 +909,19 @@ namespace Psylaunch
                                 }
                             }
 
+                            var callouts = new Dictionary<string, string>(StringComparer.Ordinal);
+                            var rawCallouts = GetDict(merged, "callouts");
+                            if (rawCallouts != null)
+                            {
+                                foreach (var kv in rawCallouts)
+                                {
+                                    List<string> ckws;
+                                    string cval = StringEntry(kv.Value as string, strings, stdStrings, allowStd, out ckws);
+                                    allKws.AddRange(ckws);
+                                    callouts[kv.Key] = cval;
+                                }
+                            }
+
                             object defVal = null;
                             bool hasDefault = merged.TryGetValue("default", out defVal);
                             var spec = new ControlSpec
@@ -934,6 +949,8 @@ namespace Psylaunch
                                 PickerMode = pickerMode,
                                 Actions = rebindActions,
                                 Presets = rebindPresets,
+                                BindingControlId = GetString(merged, "bindingControlId", null),
+                                Callouts = callouts,
                             };
                             controls.Add(spec);
                             controlsById[spec.Id] = spec;

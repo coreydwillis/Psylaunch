@@ -92,6 +92,8 @@ public enum UITreeBuilder {
         case "ordered_list":
             if let a = raw as? [Any] { return a }
             return [Any]()
+        case "controller_diagram":
+            return raw.flatMap { $0 is NSNull ? nil : String(describing: $0) } ?? "auto"
         default:
             if let n = JsonValues.asNumber(raw), n.isFinite && n.rounded(.towardZero) == n && abs(n) < 1e15 {
                 return Int(n)
@@ -134,6 +136,8 @@ public enum UITreeBuilder {
             return (value as? String) ?? ""
         case "action_row":
             return buttonLabel
+        case "controller_diagram":
+            return ManifestLoader.uiText(uiStrings, "ui.controller.diagram_title")
         case "rebind_table":
             let fallback = ManifestLoader.uiText(uiStrings, "ui.rebind.default_summary")
             if let d = value as? [String: Any] {

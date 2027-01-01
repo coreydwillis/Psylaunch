@@ -139,6 +139,7 @@
     "ui.hosting.import_setup": "Setup importieren",
     "ui.hosting.include_secrets_prompt": "Raumcode und Passwort in die exportierte Datei aufnehmen?",
     "ui.hosting.import_skipped": "Setup importiert (ungültige Felder übersprungen: {fields})",
+    "ui.hosting.import_failed": "Host-Einstellungen konnten nicht importiert werden ({reason})",
     "ui.browser.title": "Öffentliche Spiele",
     "ui.browser.refresh": "Aktualisieren",
     "ui.browser.join": "Beitreten",

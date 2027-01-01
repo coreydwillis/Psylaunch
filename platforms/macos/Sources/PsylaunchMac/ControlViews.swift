@@ -274,25 +274,13 @@ struct GenericControlRow: View {
             let lo = desc.minValue ?? 0
             let hi = desc.maxValue ?? 2147483647
             LabeledContent {
-                TextField(desc.placeholder, text: Binding(
-                    get: {
-                        if let i = desc.getValue() as? Int { return String(i) }
-                        if let d = desc.getValue() as? Double { return String(d) }
-                        return ""
-                    },
-                    set: { raw in
-                        if let parsed = Double(raw) {
-                            let clamped = min(hi, max(lo, parsed))
-                            if abs(clamped - clamped.rounded()) < 1e-9 {
-                                desc.setValue(Int(clamped.rounded()))
-                            } else {
-                                desc.setValue(clamped)
-                            }
-                        }
-                    }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 140)
+                NumberControlField(
+                    placeholder: desc.placeholder,
+                    minValue: lo,
+                    maxValue: hi,
+                    value: desc.getValue(),
+                    onCommit: { desc.setValue($0) }
+                )
             } label: {
                 labelStack
             }
@@ -527,20 +515,102 @@ struct GenericControlRow: View {
     }
 }
 
+private struct NumberControlField: View {
+    let placeholder: String
+    let minValue: Double
+    let maxValue: Double
+    let value: Any?
+    let onCommit: (Any) -> Void
+
+    @State private var text: String = ""
+    @FocusState private var isFocused: Bool
+
+    private static func format(_ val: Any?) -> String {
+        if let i = val as? Int { return String(i) }
+        if let d = val as? Double {
+            if abs(d - d.rounded()) < 1e-9 { return String(Int(d.rounded())) }
+            return String(d)
+        }
+        return ""
+    }
+
+    private func commitClamped() {
+        guard let parsed = Double(text.trimmingCharacters(in: .whitespaces)) else {
+            text = Self.format(value)
+            return
+        }
+        let clamped = min(maxValue, max(minValue, parsed))
+        if abs(clamped - clamped.rounded()) < 1e-9 {
+            let iv = Int(clamped.rounded())
+            text = String(iv)
+            onCommit(iv)
+        } else {
+            text = String(clamped)
+            onCommit(clamped)
+        }
+    }
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 140)
+            .focused($isFocused)
+            .onAppear { text = Self.format(value) }
+            .onChange(of: Self.format(value)) { _, next in
+                if !isFocused && text != next { text = next }
+            }
+            .onChange(of: text) { _, next in
+                guard isFocused, let parsed = Double(next.trimmingCharacters(in: .whitespaces)),
+                      parsed >= minValue, parsed <= maxValue else { return }
+                if abs(parsed - parsed.rounded()) < 1e-9 {
+                    onCommit(Int(parsed.rounded()))
+                } else {
+                    onCommit(parsed)
+                }
+            }
+            .onSubmit { commitClamped() }
+            .onChange(of: isFocused) { _, focused in
+                if !focused { commitClamped() }
+            }
+    }
+}
+
 @MainActor
 private final class RebindCaptureController: ObservableObject {
     private var keyMonitor: Any? = nil
     private var padTimer: Timer? = nil
 
-    func start(onCapture: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+    func start(slot: String, onCapture: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
         stop()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]) { event in
+        let isGamepad = (slot == "gamepad")
+        let mask: NSEvent.EventTypeMask = isGamepad
+            ? [.keyDown]
+            : [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
             if event.type == .keyDown {
                 if event.keyCode == 53 {
                     onCancel()
                     return nil
                 }
+                if isGamepad {
+                    return nil
+                }
                 if let keyName = InputNames.fromMacKeyCode(event.keyCode) {
+                    onCapture(keyName)
+                }
+                return nil
+            }
+            if event.type == .flagsChanged {
+                let flags = event.modifierFlags
+                let isDown: Bool
+                switch event.keyCode {
+                case 56, 60: isDown = flags.contains(.shift)
+                case 58, 61: isDown = flags.contains(.option)
+                case 59, 62: isDown = flags.contains(.control)
+                case 57: isDown = flags.contains(.capsLock)
+                default: isDown = false
+                }
+                if isDown, let keyName = InputNames.fromMacKeyCode(event.keyCode) {
                     onCapture(keyName)
                 }
                 return nil
@@ -560,13 +630,15 @@ private final class RebindCaptureController: ObservableObject {
             return event
         }
 
-        let initialPressed = Self.currentPressedPadButtons()
-        padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard self != nil else { return }
-                let nowPressed = Self.currentPressedPadButtons()
-                if let newlyPressed = nowPressed.first(where: { !initialPressed.contains($0) }) {
-                    onCapture(newlyPressed)
+        if isGamepad {
+            let initialPressed = Self.currentPressedPadButtons()
+            padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard self != nil else { return }
+                    let nowPressed = Self.currentPressedPadButtons()
+                    if let newlyPressed = nowPressed.first(where: { !initialPressed.contains($0) }) {
+                        onCapture(newlyPressed)
+                    }
                 }
             }
         }
@@ -667,6 +739,7 @@ struct RebindSheetView: View {
         capturingKey = "\(action):\(slot)"
         statusText = vm.ui("ui.rebind.press_prompt")
         captureController.start(
+            slot: slot,
             onCapture: { input in
                 commitBinding(action: action, input: input)
             },
@@ -714,51 +787,56 @@ struct RebindSheetView: View {
                 Text(vm.ui("ui.rebind.default_summary"))
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(actionsToShow, id: \.id) { item in
-                    HStack(spacing: 8) {
-                        Text(item.label)
-                        Spacer()
-                        if item.allowedDevices.contains(where: { $0 == "keyboard" || $0 == "mouse" || $0 == "wheel" }) {
-                            let curKb = bindings[item.id]?["keyboard"] ?? ""
-                            let capId = "\(item.id):keyboard"
-                            Button(capturingKey == capId ? "..." : (curKb.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curKb))) {
-                                startCapture(action: item.id, slot: "keyboard")
-                            }
-                            .font(.callout.monospaced())
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("\(item.label): \(vm.ui("ui.rebind.keyboard_slot"))")
-                            if item.allowEmpty {
-                                Button(vm.ui("ui.rebind.clear")) {
-                                    stopCapture()
-                                    bindings = InputNames.clearBinding(bindings, actions: desc.actions, actionId: item.id, slot: "keyboard")
-                                    desc.setValue(bindings)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(actionsToShow, id: \.id) { item in
+                            HStack(spacing: 8) {
+                                Text(item.label)
+                                Spacer()
+                                if item.allowedDevices.contains(where: { $0 == "keyboard" || $0 == "mouse" || $0 == "wheel" }) {
+                                    let curKb = bindings[item.id]?["keyboard"] ?? ""
+                                    let capId = "\(item.id):keyboard"
+                                    Button(capturingKey == capId ? "..." : (curKb.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curKb))) {
+                                        startCapture(action: item.id, slot: "keyboard")
+                                    }
+                                    .font(.callout.monospaced())
+                                    .buttonStyle(.bordered)
+                                    .accessibilityLabel("\(item.label): \(vm.ui("ui.rebind.keyboard_slot"))")
+                                    if item.allowEmpty {
+                                        Button(vm.ui("ui.rebind.clear")) {
+                                            stopCapture()
+                                            bindings = InputNames.clearBinding(bindings, actions: desc.actions, actionId: item.id, slot: "keyboard")
+                                            desc.setValue(bindings)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityLabel("\(vm.ui("ui.rebind.clear")): \(item.label) (\(vm.ui("ui.rebind.keyboard_slot")))")
+                                    }
                                 }
-                                .buttonStyle(.bordered)
-                                .accessibilityLabel("\(vm.ui("ui.rebind.clear")): \(item.label) (\(vm.ui("ui.rebind.keyboard_slot")))")
-                            }
-                        }
-                        if item.allowedDevices.contains("gamepad") {
-                            let curPad = bindings[item.id]?["gamepad"] ?? ""
-                            let capId = "\(item.id):gamepad"
-                            let padStyle = vm.session.activePromptStyle()
-                            Button(capturingKey == capId ? "..." : (curPad.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curPad, style: padStyle))) {
-                                startCapture(action: item.id, slot: "gamepad")
-                            }
-                            .font(.callout.monospaced())
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("\(item.label): \(vm.ui("ui.rebind.gamepad_slot"))")
-                            if item.allowEmpty {
-                                Button(vm.ui("ui.rebind.clear")) {
-                                    stopCapture()
-                                    bindings = InputNames.clearBinding(bindings, actions: desc.actions, actionId: item.id, slot: "gamepad")
-                                    desc.setValue(bindings)
+                                if item.allowedDevices.contains("gamepad") {
+                                    let curPad = bindings[item.id]?["gamepad"] ?? ""
+                                    let capId = "\(item.id):gamepad"
+                                    let padStyle = vm.session.activePromptStyle()
+                                    Button(capturingKey == capId ? "..." : (curPad.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curPad, style: padStyle))) {
+                                        startCapture(action: item.id, slot: "gamepad")
+                                    }
+                                    .font(.callout.monospaced())
+                                    .buttonStyle(.bordered)
+                                    .accessibilityLabel("\(item.label): \(vm.ui("ui.rebind.gamepad_slot"))")
+                                    if item.allowEmpty {
+                                        Button(vm.ui("ui.rebind.clear")) {
+                                            stopCapture()
+                                            bindings = InputNames.clearBinding(bindings, actions: desc.actions, actionId: item.id, slot: "gamepad")
+                                            desc.setValue(bindings)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityLabel("\(vm.ui("ui.rebind.clear")): \(item.label) (\(vm.ui("ui.rebind.gamepad_slot")))")
+                                    }
                                 }
-                                .buttonStyle(.bordered)
-                                .accessibilityLabel("\(vm.ui("ui.rebind.clear")): \(item.label) (\(vm.ui("ui.rebind.gamepad_slot")))")
                             }
                         }
                     }
                 }
+                .frame(maxHeight: 360)
             }
             HStack {
                 Spacer()

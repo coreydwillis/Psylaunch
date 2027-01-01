@@ -20,11 +20,23 @@ import json, pathlib, shlex, sys
 mdir = pathlib.Path(sys.argv[1])
 m = json.loads((mdir / "launcher.json").read_text(encoding="utf-8"))
 p = m["product"]
+name_key = p.get("nameKey", "")
+display_name = p["id"]
+for rel in ("uiStrings/strings.json", "strings.json"):
+    spath = mdir / rel
+    if spath.is_file():
+        sdoc = json.loads(spath.read_text(encoding="utf-8"))
+        table = sdoc.get("strings", sdoc) if isinstance(sdoc, dict) else {}
+        if isinstance(table, dict) and isinstance(table.get(name_key), str) and table[name_key].strip():
+            display_name = table[name_key].strip()
+        break
+discord_id = str(p.get("discordAppId") or m.get("capabilities", {}).get("multiplayer", {}).get("discordAppId", "") or "")
 print("PRODUCT_ID=" + shlex.quote(p["id"]))
+print("DISPLAY_NAME=" + shlex.quote(display_name))
 print("APP_ID=" + shlex.quote(p["appId"]))
 print("VERSION=" + shlex.quote(p["version"]))
 print("URI_SCHEME=" + shlex.quote(p.get("uriScheme", "")))
-print("DISCORD_ID=" + shlex.quote(str(m.get("capabilities", {}).get("multiplayer", {}).get("discordAppId", ""))))
+print("DISCORD_ID=" + shlex.quote(discord_id))
 PY
 )"
 
@@ -45,6 +57,7 @@ find "$STAGE" -name "__pycache__" -type d -exec rm -rf {} +
 cat > "$STAGE/$PRODUCT_ID" <<'SH'
 #!/usr/bin/env bash
 HERE="$(cd "$(dirname "$0")" && pwd)"
+export PSYLAUNCH_INSTALL_DIR="$HERE"
 export PSYLAUNCH_RESOURCES="$HERE"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 exec /usr/bin/python3 -m psylaunch_gtk "$@"
@@ -58,7 +71,7 @@ MIME_TYPES=""
 cat > "$STAGE/${APP_ID}.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=${PRODUCT_ID}
+Name=${DISPLAY_NAME}
 Exec=${PRODUCT_ID} %u
 Terminal=false
 Categories=Game;

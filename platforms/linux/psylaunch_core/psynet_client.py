@@ -68,6 +68,7 @@ class PsyNetLobby:
     version: int
     ping_ms: int | None = None
     is_compatible: bool = True
+    is_lan: bool = False
 
 
 @dataclass(frozen=True)
@@ -299,6 +300,12 @@ def parse_psynet_invite(
 
     if "@" in text:
         code, authority = text.split("@", 1)
+        fingerprint = None
+        if "#" in authority:
+            authority, fp_raw = authority.split("#", 1)
+            if not fp_raw or not _FINGERPRINT_RE.match(fp_raw):
+                return None
+            fingerprint = fp_raw
         if not _ROOM_CODE_RE.match(code):
             return None
         parsed_hp = parse_host_port(authority, default_port=default_port)
@@ -308,7 +315,7 @@ def parse_psynet_invite(
             code=code,
             host=parsed_hp[0],
             port=parsed_hp[1],
-            fingerprint=None,
+            fingerprint=fingerprint,
             scheme=None,
         )
 
@@ -354,7 +361,7 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
         return None
 
     mode = _sanitize_utf8_exact(parts[7], 24)
-    level = _sanitize_utf8_exact(parts[8], 16)
+    level = _sanitize_utf8_exact(parts[8], 32)
     host_name = _sanitize_utf8_exact(parts[9], 32)
     server_name = _sanitize_utf8_exact(parts[11], 48)
     if mode is None or level is None or host_name is None or server_name is None:
@@ -593,10 +600,18 @@ class PsyNetClient:
 
             lobbies: list[PsyNetLobby] = []
             seen_codes: set[str] = set()
+            list_end_count: int | None = None
             deadline = time.monotonic() + timeout_seconds
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    if list_end_count is not None:
+                        return PsyNetListResult(
+                            ok=True,
+                            lobbies=lobbies,
+                            expected_count=list_end_count,
+                            retried=retried,
+                        )
                     return PsyNetListResult(
                         ok=False,
                         lobbies=lobbies,
@@ -608,6 +623,13 @@ class PsyNetClient:
                 try:
                     data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
                 except OSError:
+                    if list_end_count is not None:
+                        return PsyNetListResult(
+                            ok=True,
+                            lobbies=lobbies,
+                            expected_count=list_end_count,
+                            retried=retried,
+                        )
                     return PsyNetListResult(
                         ok=False,
                         lobbies=lobbies,
@@ -640,13 +662,23 @@ class PsyNetClient:
                     if lobby.code not in seen_codes and len(lobbies) < PSYNET_MAX_ROOMS:
                         seen_codes.add(lobby.code)
                         lobbies.append(lobby)
+                    if list_end_count is not None and len(lobbies) >= list_end_count:
+                        return PsyNetListResult(
+                            ok=True,
+                            lobbies=lobbies,
+                            expected_count=list_end_count,
+                            retried=retried,
+                        )
                 elif kind == "LIST_END":
-                    return PsyNetListResult(
-                        ok=True,
-                        lobbies=lobbies,
-                        expected_count=int(parsed["count"]),
-                        retried=retried,
-                    )
+                    list_end_count = int(parsed["count"])
+                    if len(lobbies) >= list_end_count:
+                        return PsyNetListResult(
+                            ok=True,
+                            lobbies=lobbies,
+                            expected_count=list_end_count,
+                            retried=retried,
+                        )
+                    deadline = min(deadline, time.monotonic() + 0.25)
                 elif kind == "UNSUPPORTED_GAME":
                     return PsyNetListResult(
                         ok=False,

@@ -115,6 +115,33 @@ def _dir_names_for_manifest(manifest: ResolvedManifest) -> list[str]:
     return names
 
 
+def _resolve_case_insensitive(root: Path, rel: str) -> Path | None:
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
+    if not parts:
+        return None
+    cur = root
+    for part in parts:
+        direct = cur / part
+        if direct.exists():
+            cur = direct
+            continue
+        if not cur.is_dir():
+            return None
+        low = part.lower()
+        match: Path | None = None
+        try:
+            for entry in cur.iterdir():
+                if entry.name.lower() == low:
+                    match = entry
+                    break
+        except OSError:
+            return None
+        if match is None:
+            return None
+        cur = match
+    return cur
+
+
 def has_file_markers(directory: Path, manifest: ResolvedManifest) -> tuple[bool, tuple[str, ...]]:
     inst = manifest.capabilities.get("installer") or {}
     markers = [str(m) for m in (inst.get("fileMarkers") or []) if isinstance(m, str) and m]
@@ -127,8 +154,14 @@ def has_file_markers(directory: Path, manifest: ResolvedManifest) -> tuple[bool,
             missing.append(m)
             continue
         cand = (root / m.replace("\\", "/")).resolve()
-        if not cand.is_relative_to(root) or not cand.exists():
-            missing.append(m)
+        if cand.is_relative_to(root) and cand.exists():
+            continue
+        ci_cand = _resolve_case_insensitive(root, m)
+        if ci_cand is not None:
+            ci_res = ci_cand.resolve()
+            if ci_res.is_relative_to(root) and ci_res.exists():
+                continue
+        missing.append(m)
     return len(missing) == 0, tuple(missing)
 
 
@@ -195,7 +228,12 @@ def _parse_lutris_yaml_paths(yaml_file: Path) -> list[Path]:
                 val = stripped[len(prefix) :].strip().strip("'\"")
                 if val:
                     p = Path(val)
-                    found.append(p.parent if prefix == "exe:" else p)
+                    if prefix == "exe:":
+                        found.append(p.parent)
+                        if p.parent.parent != p.parent:
+                            found.append(p.parent.parent)
+                    else:
+                        found.append(p)
     return found
 
 
@@ -555,7 +593,7 @@ def inspect_gog_installer(path: Path | str, manifest: ResolvedManifest) -> GogIn
             exe = target
     elif target.is_dir():
         try:
-            for entry in sorted(target.iterdir()):
+            for entry in sorted(target.iterdir(), reverse=True):
                 low = entry.name.lower()
                 if entry.is_file() and low.startswith(prefix) and low.endswith(".exe"):
                     exe = entry

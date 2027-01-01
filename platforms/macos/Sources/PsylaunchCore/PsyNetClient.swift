@@ -37,6 +37,7 @@ public struct PsyNetLobby: Equatable {
     public let version: Int
     public let pingMs: Int?
     public let isCompatible: Bool
+    public let isLan: Bool
 
     public init(
         code: String,
@@ -51,7 +52,8 @@ public struct PsyNetLobby: Equatable {
         serverName: String,
         version: Int,
         pingMs: Int? = nil,
-        isCompatible: Bool = true
+        isCompatible: Bool = true,
+        isLan: Bool = false
     ) {
         self.code = code
         self.hostIp = hostIp
@@ -66,6 +68,7 @@ public struct PsyNetLobby: Equatable {
         self.version = version
         self.pingMs = pingMs
         self.isCompatible = isCompatible
+        self.isLan = isLan
     }
 }
 
@@ -406,10 +409,17 @@ public enum PsyNetClient {
 
         if let atIdx = text.firstIndex(of: "@") {
             let code = String(text[..<atIdx])
-            let authority = String(text[text.index(after: atIdx)...])
+            var authority = String(text[text.index(after: atIdx)...])
+            var fingerprint: String? = nil
+            if let hashIdx = authority.firstIndex(of: "#") {
+                let fp = String(authority[authority.index(after: hashIdx)...])
+                guard !fp.isEmpty, matchesPattern(fp, "^[A-Za-z0-9:_-]{1,128}$") else { return nil }
+                fingerprint = fp
+                authority = String(authority[..<hashIdx])
+            }
             guard matchesPattern(code, "^[A-Za-z0-9_-]{1,32}$") else { return nil }
             guard let hp = parseHostPort(authority, defaultPort: defaultPort) else { return nil }
-            return PsyNetInvite(code: code, host: hp.0, port: hp.1, fingerprint: nil, scheme: nil)
+            return PsyNetInvite(code: code, host: hp.0, port: hp.1, fingerprint: fingerprint, scheme: nil)
         }
 
         return nil
@@ -444,13 +454,13 @@ public enum PsyNetClient {
         }
 
         guard let mode = sanitizeUtf8Exact(parts[7], maxBytes: 24),
-              let level = sanitizeUtf8Exact(parts[8], maxBytes: 16),
+              let level = sanitizeUtf8Exact(parts[8], maxBytes: 32),
               let hostName = sanitizeUtf8Exact(parts[9], maxBytes: 32),
               let serverName = sanitizeUtf8Exact(parts[11], maxBytes: 48) else {
             return nil
         }
         if (!mode.isEmpty && !matchesPattern(mode, "^[A-Za-z0-9_-]{1,24}$")) ||
-           (!level.isEmpty && !matchesPattern(level, "^[A-Za-z0-9_-]{1,16}$")) {
+           (!level.isEmpty && !matchesPattern(level, "^[A-Za-z0-9_-]{1,32}$")) {
             return nil
         }
 
@@ -657,16 +667,23 @@ public enum PsyNetClient {
 
         var lobbies: [PsyNetLobby] = []
         var seenCodes = Set<String>()
+        var listEndCount: Int? = nil
         deadline = Date().addingTimeInterval(timeoutSeconds)
 
         while true {
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0 {
+                if let expected = listEndCount {
+                    return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: expected, retried: retried)
+                }
                 return PsyNetListResult(ok: false, lobbies: lobbies, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
             }
             setSocketTimeout(fd, seconds: remaining)
             let received = recv(fd, &buffer, buffer.count, 0)
             if received <= 0 {
+                if let expected = listEndCount {
+                    return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: expected, retried: retried)
+                }
                 return PsyNetListResult(ok: false, lobbies: lobbies, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
             }
             let packet = String(decoding: buffer[0..<received], as: UTF8.self)
@@ -693,8 +710,16 @@ public enum PsyNetClient {
                     seenCodes.insert(lobby.code)
                     lobbies.append(lobby)
                 }
+                if let expected = listEndCount, lobbies.count >= expected {
+                    return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: expected, retried: retried)
+                }
             case .listEnd(let count):
-                return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: count, retried: retried)
+                listEndCount = count
+                if lobbies.count >= count {
+                    return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: count, retried: retried)
+                }
+                let tailDeadline = Date().addingTimeInterval(0.25)
+                if tailDeadline < deadline { deadline = tailDeadline }
             case .unsupportedGame:
                 return PsyNetListResult(ok: false, errorCode: "unsupported_game", errorStringKey: errorKeyForCode("unsupported_game"), retried: retried)
             case .updateRequired(_, let minVer):

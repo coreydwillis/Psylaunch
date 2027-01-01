@@ -93,7 +93,7 @@ public final class PreparationCoordinator {
                 settings: settings,
                 payload: payload,
                 secrets: secrets,
-                timeoutMs: timeoutMs,
+                timeoutMs: timeoutMs ?? 600_000,
                 cancelHandle: cancelHandle,
                 onProgress: { [weak self] frac, msg, step in
                     let pct = max(0, min(100, Int((frac * 100.0).rounded())))

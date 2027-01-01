@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,8 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango  # noqa: E402
 
 from psylaunch_core import (  # noqa: E402
+    HOSTING_SETUP_MAX_BYTES,
+    PSYNET_DEFAULT_PORT,
     STEAM_KEYBOARD_URI,
     ControllerNavProcessor,
     ControllerState,
@@ -51,6 +54,7 @@ from psylaunch_core import (  # noqa: E402
     is_steam_gamepad_ui,
     merge_lobbies,
     parse_local_rooms,
+    parse_psynet_invite,
     resolve_chosen_game_dir,
     resolve_launch_executable,
     sample_browser_lobbies,
@@ -211,6 +215,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._tab_pages: dict[str, tuple[Gtk.Widget, list[tuple[Gtk.Widget, Any]], list[RenderedControl]]] = {}
         self._hosting_dynamic_group: Adw.PreferencesGroup | None = None
         self._hosting_controls: dict[str, RenderedControl] = {}
+        self._hosting_built_mode: str | None = None
         self._home_rows: dict[str, tuple[Adw.ActionRow, Any]] = {}
         self._status_bar_label: Gtk.Label | None = None
         self._controller_hints_label: Gtk.Label | None = None
@@ -219,6 +224,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._browser_list: Gtk.ListBox | None = None
         self._browser_status_lbl: Gtk.Label | None = None
         self._browser_join_btn: Gtk.Button | None = None
+        self._browser_relay_endpoint: Any = None
+        self._psynet_poll_in_flight = False
+        self._active_launch_mode = "default"
         self._pad_poller = LinuxPadPoller()
         self._pad_nav = ControllerNavProcessor()
         self._capturing_rebind = False
@@ -561,11 +569,17 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._tab_pages[tab.id] = (page, [], list(self._hosting_controls.values()))
         return page
 
-    def _rebuild_hosting_page(self) -> None:
+    def _rebuild_hosting_page(self, force: bool = False) -> None:
+        cur_mode = self.session.get_hosting_mode()
+        if not force and self._hosting_built_mode == cur_mode and self._hosting_controls:
+            for rc in self._hosting_controls.values():
+                rc.refresh()
+            return
         for g in self._hosting_groups:
             self._hosting_page.remove(g)
         self._hosting_groups.clear()
         self._hosting_controls.clear()
+        self._hosting_built_mode = cur_mode
 
         for sec in synthesize_hosting_sections(self.session):
             group = Adw.PreferencesGroup(title=GLib.markup_escape_text(sec["title"] or ""), description=GLib.markup_escape_text(sec["subtitle"] or ""))
@@ -715,27 +729,22 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         raw = entry.get_text().strip()
         if not raw:
             return
+        scheme = str(self.manifest.product.get("uriScheme") or "").strip()
+        allowed = [scheme] if scheme else None
+        parsed = parse_psynet_invite(raw, default_port=PSYNET_DEFAULT_PORT, allowed_schemes=allowed)
+        if parsed is not None:
+            invite = build_join_launch_invite(parsed)
+            invite["source"] = "direct_join"
+            if parsed.code:
+                self.session.set_hosting_room_code(parsed.code)
+            self._start_game(launch_mode="multiplayer_join", invite=invite)
+            return
+
         code = ""
         host = ""
         port = 0
         server = ""
-        if "@" in raw:
-            code_part, host_part = raw.split("@", 1)
-            code = code_part.strip()
-            hp = host_part.strip()
-            if ":" in hp:
-                h_str, p_str = hp.rsplit(":", 1)
-                if p_str.isdigit() and 1 <= int(p_str) <= 65535:
-                    host = h_str.strip()
-                    port = int(p_str)
-                else:
-                    host = hp
-                    port = self.session.get_hosting_port()
-            else:
-                host = hp
-                port = self.session.get_hosting_port()
-            server = f"{host}:{port}" if host else ""
-        elif ":" in raw:
+        if ":" in raw and "://" not in raw and "@" not in raw:
             h_str, p_str = raw.rsplit(":", 1)
             if p_str.isdigit() and 1 <= int(p_str) <= 65535:
                 host = h_str.strip()
@@ -745,6 +754,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 code = raw
         else:
             code = raw
+            ep = discover_psynet_server(self.manifest.capabilities, data_dir=self.session.data_dir)
+            if ep is not None:
+                host = ep.host
+                port = ep.port
+                server = f"{ep.host}:{ep.port}"
         if code:
             self.session.set_hosting_room_code(code)
         invite = {
@@ -804,7 +818,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             left.append(t_lbl)
             left.append(sub_lbl)
             box.append(left)
-            if lobby.ping_ms >= 0:
+            if lobby.ping_ms is not None and lobby.ping_ms >= 0:
                 ping_text = f"{lobby.ping_ms} ms"
                 ping_lbl = Gtk.Label(label=ping_text)
                 ping_lbl.add_css_class("dim-label")
@@ -860,11 +874,18 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self.session.set_hosting_room_code(lobby.code)
             if pw:
                 self.session.set_hosting_password(pw)
+            relay_ep = None if lobby.is_lan else getattr(self, "_browser_relay_endpoint", None)
+            if relay_ep is not None:
+                inv_host, inv_port = relay_ep.host, relay_ep.port
+                inv_server = f"{relay_ep.host}:{relay_ep.port}"
+            else:
+                inv_host, inv_port = lobby.host_ip, lobby.port
+                inv_server = f"{lobby.host_ip}:{lobby.port}"
             invite = {
                 "code": lobby.code,
-                "host": lobby.host_ip,
-                "port": lobby.port,
-                "server": f"{lobby.host_ip}:{lobby.port}",
+                "host": inv_host,
+                "port": inv_port,
+                "server": inv_server,
                 "source": "room_browser",
             }
             self._start_game(launch_mode="multiplayer_join", invite=invite)
@@ -1220,6 +1241,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             except Exception as exc:
                 self._set_status(str(exc))
             self._refresh_all()
+            if any(t.id == cur and t.kind == "hosting" for t in self.manifest.tabs):
+                self._rebuild_hosting_page(force=True)
 
     def _on_home_row_activated(self, spec) -> None:
         if spec.action_kind == "open_tab" and spec.action_target:
@@ -1681,12 +1704,76 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         )
         dlg.present(self)
 
+    def _write_launch_session_if_needed(self, launch_mode: str, invite: dict[str, Any] | None) -> None:
+        if launch_mode not in ("multiplayer_host", "multiplayer_join") or self._is_demo:
+            return
+        mp = self.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True:
+            return
+        game_id = str(mp.get("psynetGameId") or "").strip()
+        if not game_id:
+            return
+        pv = max(1, int(mp.get("protocolVersion") or 1))
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        role = "host" if launch_mode == "multiplayer_host" else "join"
+        ep = discover_psynet_server(self.manifest.capabilities, data_dir=self.session.data_dir)
+        host = ""
+        port = 0
+        if role == "join" and isinstance(invite, dict):
+            h = str(invite.get("host") or "").strip()
+            p = invite.get("port")
+            if h and isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535:
+                host, port = h, p
+        if not host or port <= 0:
+            if ep is not None:
+                host, port = ep.host, ep.port
+            elif role == "host":
+                hp = int(self.session.get_hosting_port() or 0)
+                host = "127.0.0.1"
+                port = hp if 1 <= hp <= 65535 else PSYNET_DEFAULT_PORT
+        if not host or not (1 <= port <= 65535):
+            return
+        room: dict[str, Any] = {}
+        code = (
+            str(invite.get("code") or "").strip()
+            if (role == "join" and isinstance(invite, dict))
+            else self.session.get_hosting_room_code().strip()
+        )
+        if code and len(code) <= 32:
+            room["code"] = code
+        if role == "host":
+            rname = self.session.get_hosting_room_name().strip()
+            if rname:
+                room["name"] = rname[:64]
+            room["public"] = self.session.get_hosting_visibility() == "public"
+            room["hasPassword"] = bool(self.session.get_hosting_password())
+        else:
+            if self.session.get_hosting_password():
+                room["hasPassword"] = True
+            if isinstance(invite, dict):
+                fp = str(invite.get("fingerprint") or "").strip()
+                if fp:
+                    room["fingerprint"] = fp
+        payload: dict[str, Any] = {
+            "schemaVersion": 1,
+            "gameId": game_id,
+            "protocolVersion": pv,
+            "role": role,
+            "server": {"host": host, "port": port},
+            "room": room,
+            "createdAtUtc": now_str,
+        }
+        try:
+            PsyNetFiles.write_session(self.session.data_dir, payload)
+        except Exception:
+            pass
+
     def _start_game(self, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
         if self._launch_state != "idle":
             return
         ready, _, status_sub = detect_game_edition_status(self.session)
         if not ready:
-            self._set_status(status_sub)
+            self._set_status(status_sub or self.ui["ui.home.status.missing_game"])
             return
         try:
             plan = self.session.assemble_launch_plan(self.runner, launch_mode=launch_mode, invite=invite)
@@ -1696,11 +1783,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if not plan.executable:
             return
         if plan.preflight_warnings:
-            self._confirm_preflight_warnings(plan)
+            self._confirm_preflight_warnings(plan, launch_mode=launch_mode, invite=invite)
             return
-        self._spawn_launch_plan(plan)
+        self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite)
 
-    def _confirm_preflight_warnings(self, plan: Any) -> None:
+    def _confirm_preflight_warnings(self, plan: Any, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
         dlg = Gtk.Window(
             title=self.ui["ui.launch.warnings.title"],
             transient_for=self,
@@ -1723,23 +1810,26 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         cancel_btn.connect("clicked", lambda _b: dlg.close())
         cont_btn = Gtk.Button(label=self.ui["ui.launch.warnings.continue"])
         cont_btn.add_css_class("suggested-action")
-        cont_btn.connect("clicked", lambda _b: (dlg.close(), self._spawn_launch_plan(plan)))
+        cont_btn.connect("clicked", lambda _b: (dlg.close(), self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite)))
         btns.append(cancel_btn)
         btns.append(cont_btn)
         box.append(btns)
         dlg.set_child(box)
         dlg.present()
 
-    def _spawn_launch_plan(self, plan: Any) -> None:
+    def _spawn_launch_plan(self, plan: Any, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
         exe = resolve_launch_executable(plan.executable, plan.cwd)
         env = os.environ.copy()
         env.update(plan.env)
+        self._active_launch_mode = launch_mode
+        self._write_launch_session_if_needed(launch_mode, invite)
         self._launch_state = "starting"
         self._refresh_all()
         try:
             self._game_proc = subprocess.Popen([exe, *plan.args], cwd=plan.cwd, env=env)
         except OSError as exc:
             self._launch_state = "idle"
+            self._active_launch_mode = "default"
             self._set_status(str(exc))
             self._refresh_all()
             return
@@ -1752,7 +1842,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return True
         self._game_proc = None
         self._launch_state = "idle"
+        self._active_launch_mode = "default"
         self._watch_source = None
+        try:
+            PsyNetFiles.delete_session(self.session.data_dir)
+        except Exception:
+            pass
         self._refresh_all()
         return False
 
@@ -1828,7 +1923,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         mp = self.session.manifest.capabilities.get("multiplayer") or {}
         if mp.get("enabled") is not True or self._is_demo:
             return
-        active = self._active_page in ("home", "hosting", "public_games")
+        cur_page = self.stack.get_visible_child_name() or "home"
+        active = (cur_page == "home") or any(
+            t.id == cur_page and t.kind in ("hosting", "room_browser")
+            for t in self.manifest.tabs
+        )
         interval_ms = 10000 if active else 30000
         self._psynet_poll_source = GLib.timeout_add(interval_ms, self._on_psynet_timer)
 
@@ -1841,6 +1940,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         mp = self.session.manifest.capabilities.get("multiplayer") or {}
         if mp.get("enabled") is not True or self._is_demo:
             return
+        if self._psynet_poll_in_flight:
+            return
         if (self._game_proc is not None and self._game_proc.poll() is None) or not self.get_visible():
             self._schedule_next_psynet_poll()
             return
@@ -1849,6 +1950,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._players_online_lbl.set_visible(False)
             self._schedule_next_psynet_poll()
             return
+        self._psynet_poll_in_flight = True
         pv = int(mp.get("protocolVersion") or 1)
         local_from_adapter = mp.get("localRoomsFromAdapter") is True
         caps = self.session.manifest.capabilities
@@ -1875,6 +1977,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             ep = discover_psynet_server(caps, data_dir=data_dir)
             if ep is None:
                 def _clear() -> bool:
+                    self._psynet_poll_in_flight = False
+                    self._browser_relay_endpoint = None
                     self._players_online_lbl.set_visible(False)
                     if self._browser_list is not None:
                         self._render_browser_lobbies(
@@ -1889,7 +1993,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             res = PsyNetClient.list_lobbies(ep.host, ep.port, game_id, timeout_seconds=1.5, protocol_version=pv)
 
             def _apply() -> bool:
+                self._psynet_poll_in_flight = False
                 if res.ok:
+                    self._browser_relay_endpoint = ep
                     merged = merge_lobbies(res.lobbies, local_rooms)
                     count = compute_players_online(res.lobbies)
                     self._players_online_lbl.set_label(format_players_online(self.manifest, count))
@@ -1897,6 +2003,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     if self._browser_list is not None:
                         self._render_browser_lobbies(merged, status_text="")
                 else:
+                    self._browser_relay_endpoint = None
                     self._players_online_lbl.set_visible(False)
                     if self._browser_list is not None:
                         err_key = res.error_string_key or error_key_for_code(res.error_code or "offline")
@@ -1984,6 +2091,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     raw = fh.read(HOSTING_SETUP_MAX_BYTES + 1)
                 imp = import_hosting_setup(self.manifest, raw)
                 if not imp.ok:
+                    self._set_status(self.ui["ui.hosting.import_failed"].replace("{reason}", imp.error or "invalid"))
                     return
                 if imp.mode is not None:
                     self.session.set_hosting_mode(imp.mode, save=False)
@@ -2004,11 +2112,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 for rk, rv in imp.rules.items():
                     self.session.set_hosting_rule(rk, rv, save=False)
                 self.session.json_store.save()
-                self._rebuild_hosting_page()
+                self._rebuild_hosting_page(force=True)
                 if imp.skipped_fields:
                     self._set_status(self.ui["ui.hosting.import_skipped"].replace("{fields}", ", ".join(imp.skipped_fields)))
-            except Exception:
-                pass
+            except Exception as exc:
+                if "dismissed" not in str(exc).lower():
+                    self._set_status(self.ui["ui.hosting.import_failed"].replace("{reason}", str(exc) or "error"))
 
         dlg.open(self, None, _on_opened)
 
@@ -2460,7 +2569,7 @@ class PsylaunchApp(Adw.Application):
                 def _discover_worker() -> None:
                     from psylaunch_core import discover_game_installs
 
-                    verified = discover_game_installs(self.session.manifest, runner=self.runner)
+                    verified = discover_game_installs(self.session.manifest, adapter_runner=self.runner, data_dir=self.session.data_dir)
 
                     def _apply_found() -> bool:
                         if len(verified) == 1:

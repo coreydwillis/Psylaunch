@@ -139,6 +139,7 @@
     "ui.hosting.import_setup": "設定をインポート",
     "ui.hosting.include_secrets_prompt": "エクスポートファイルにルームコードとパスワードを含めますか？",
     "ui.hosting.import_skipped": "設定をインポートしました (無効な項目をスキップ: {fields})",
+    "ui.hosting.import_failed": "ホスト設定を読み込めませんでした ({reason})",
     "ui.browser.title": "公開ゲーム",
     "ui.browser.refresh": "更新",
     "ui.browser.join": "参加",

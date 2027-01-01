@@ -37,6 +37,7 @@ namespace Psylaunch
         public long Version { get; set; }
         public int? PingMs { get; set; }
         public bool IsCompatible { get; set; }
+        public bool IsLan { get; set; }
 
         public PsyNetLobby()
         {
@@ -326,6 +327,7 @@ namespace Psylaunch
                     }
                 }
 #else
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.AllowAutoRedirect = false;
@@ -591,6 +593,17 @@ namespace Psylaunch
             {
                 string code = text.Substring(0, atIdx);
                 string authority = text.Substring(atIdx + 1);
+                string fingerprint = null;
+                int hashIdx = authority.IndexOf('#');
+                if (hashIdx >= 0)
+                {
+                    fingerprint = authority.Substring(hashIdx + 1);
+                    if (string.IsNullOrEmpty(fingerprint) || !FingerprintRegex.IsMatch(fingerprint))
+                    {
+                        return null;
+                    }
+                    authority = authority.Substring(0, hashIdx);
+                }
                 if (!RoomCodeRegex.IsMatch(code))
                 {
                     return null;
@@ -606,7 +619,7 @@ namespace Psylaunch
                     Code = code,
                     Host = host,
                     Port = port,
-                    Fingerprint = null,
+                    Fingerprint = fingerprint,
                     Scheme = null
                 };
             }
@@ -665,7 +678,7 @@ namespace Psylaunch
             }
 
             string mode = SanitizeUtf8Exact(parts[7], 24);
-            string level = SanitizeUtf8Exact(parts[8], 16);
+            string level = SanitizeUtf8Exact(parts[8], 32);
             string hostName = SanitizeUtf8Exact(parts[9], 32);
             string serverName = SanitizeUtf8Exact(parts[11], 48);
             if (mode == null || level == null || hostName == null || serverName == null)
@@ -995,13 +1008,25 @@ namespace Psylaunch
 
                 var lobbies = new List<PsyNetLobby>();
                 var seenCodes = new HashSet<string>(StringComparer.Ordinal);
+                int? listEndCount = null;
+                int activeTimeoutMs = timeoutMs;
                 sw.Restart();
 
                 while (true)
                 {
-                    int remaining = timeoutMs - (int)sw.ElapsedMilliseconds;
+                    int remaining = activeTimeoutMs - (int)sw.ElapsedMilliseconds;
                     if (remaining <= 0)
                     {
+                        if (listEndCount.HasValue)
+                        {
+                            return new PsyNetListResult
+                            {
+                                Ok = true,
+                                Lobbies = lobbies,
+                                ExpectedCount = listEndCount.Value,
+                                Retried = retried
+                            };
+                        }
                         return new PsyNetListResult
                         {
                             Ok = false,
@@ -1021,6 +1046,16 @@ namespace Psylaunch
                     }
                     catch (SocketException)
                     {
+                        if (listEndCount.HasValue)
+                        {
+                            return new PsyNetListResult
+                            {
+                                Ok = true,
+                                Lobbies = lobbies,
+                                ExpectedCount = listEndCount.Value,
+                                Retried = retried
+                            };
+                        }
                         return new PsyNetListResult
                         {
                             Ok = false,
@@ -1048,16 +1083,32 @@ namespace Psylaunch
                             seenCodes.Add(parsed.Lobby.Code);
                             lobbies.Add(parsed.Lobby);
                         }
+                        if (listEndCount.HasValue && lobbies.Count >= listEndCount.Value)
+                        {
+                            return new PsyNetListResult
+                            {
+                                Ok = true,
+                                Lobbies = lobbies,
+                                ExpectedCount = listEndCount.Value,
+                                Retried = retried
+                            };
+                        }
                     }
                     else if (parsed.Kind == "LIST_END")
                     {
-                        return new PsyNetListResult
+                        listEndCount = parsed.Count;
+                        if (lobbies.Count >= parsed.Count)
                         {
-                            Ok = true,
-                            Lobbies = lobbies,
-                            ExpectedCount = parsed.Count,
-                            Retried = retried
-                        };
+                            return new PsyNetListResult
+                            {
+                                Ok = true,
+                                Lobbies = lobbies,
+                                ExpectedCount = parsed.Count,
+                                Retried = retried
+                            };
+                        }
+                        int tailTimeout = (int)sw.ElapsedMilliseconds + 250;
+                        if (tailTimeout < activeTimeoutMs) activeTimeoutMs = tailTimeout;
                     }
                     else if (parsed.Kind == "UNSUPPORTED_GAME")
                     {

@@ -177,8 +177,20 @@ final class AppleUrlHandler: NSObject {
 func runCLI() -> Int32 {
     do {
         var reqLocale = opts.locale
-        if reqLocale == nil, let dd = opts.dataDir {
-            reqLocale = LauncherState(dataDir: URL(fileURLWithPath: dd)).language
+        if reqLocale == nil {
+            if let dd = opts.dataDir {
+                reqLocale = LauncherState(dataDir: URL(fileURLWithPath: dd)).language
+            } else if !opts.isDemo,
+                      let rawData = try? Data(contentsOf: manifestDir.appendingPathComponent("launcher.json")),
+                      let rawObj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+                      let prod = rawObj["product"] as? [String: Any],
+                      let pid = prod["id"] as? String, !pid.isEmpty,
+                      let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+                let defaultDd = appSup.appendingPathComponent("Psylaunch/\(pid)", isDirectory: true)
+                if FileManager.default.fileExists(atPath: defaultDd.path) {
+                    reqLocale = LauncherState(dataDir: defaultDd).language
+                }
+            }
         }
         let manifest = try ManifestLoader.load(
             manifestDir: manifestDir,
@@ -242,7 +254,7 @@ func runCLI() -> Int32 {
             if !state.gameDir.isEmpty {
                 gameDir = URL(fileURLWithPath: state.gameDir, isDirectory: true)
             } else if nonInteractive {
-                let verified = GameInstaller.discoverGameInstalls(manifest: manifest)
+                let verified = GameInstaller.discoverGameInstalls(manifest: manifest, adapterRunner: runner, dataDir: dataDir)
                 if verified.count == 1 {
                     gameDir = verified[0].url
                     state.setGameDir(gameDir.path)

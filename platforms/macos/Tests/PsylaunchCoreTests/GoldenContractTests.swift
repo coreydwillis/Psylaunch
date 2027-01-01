@@ -1218,4 +1218,135 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertTrue((cs.resolveDiagramCallouts(diag)["L2"] ?? "").contains("Aim"))
         }
     }
+
+    func testWave1AuditRegressions() throws {
+        // 1. InputNames leftshift/rightcontrol/leftalt aliases
+        XCTAssertEqual(InputNames.toCanonical("LeftShift"), "ShiftLeft")
+        XCTAssertEqual(InputNames.toCanonical("RightControl"), "ControlRight")
+        XCTAssertEqual(InputNames.toCanonical("LeftAlt"), "AltLeft")
+
+        // 2. parseLocalRooms sets isLan=true and falls back to protocolVersion
+        let rooms = HostingIO.parseLocalRooms(
+            [["code": "LN9", "hostIp": "192.168.1.9", "port": 27777, "players": 1, "maxPlayers": 4, "protocolVersion": 2]],
+            protocolVersion: 2
+        )
+        XCTAssertEqual(rooms.count, 1)
+        XCTAssertTrue(rooms[0].isLan)
+        XCTAssertEqual(rooms[0].version, 2)
+        XCTAssertTrue(rooms[0].isCompatible)
+
+        // 3. Out-of-order LIST_END followed by late LOBBY packet
+        let srvFd = socket(AF_INET, SOCK_DGRAM, 0)
+        XCTAssertGreaterThanOrEqual(srvFd, 0)
+        defer { close(srvFd) }
+        var bindAddr = sockaddr_in()
+        bindAddr.sin_family = sa_family_t(AF_INET)
+        bindAddr.sin_port = 0
+        bindAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bindRc = withUnsafePointer(to: &bindAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(bindRc, 0)
+        var actualAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actualAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(srvFd, sa, &addrLen)
+            }
+        }
+        let srvPort = Int(UInt16(bigEndian: actualAddr.sin_port))
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { done.signal() }
+            var buf = [UInt8](repeating: 0, count: 1024)
+            for _ in 0..<2 {
+                var remote = sockaddr_in()
+                var rlen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let n = withUnsafeMutablePointer(to: &remote) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(srvFd, &buf, buf.count, 0, sa, &rlen)
+                    }
+                }
+                if n <= 0 { break }
+                let msg = String(decoding: buf[0..<n], as: UTF8.self)
+                let sendStr: (String) -> Void = { s in
+                    let bytes = Array(s.utf8)
+                    _ = withUnsafePointer(to: &remote) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                            sendto(srvFd, bytes, bytes.count, 0, sa, rlen)
+                        }
+                    }
+                }
+                if msg == "PSYRELAY1|LIST3|demo" {
+                    sendStr("PSYRELAY1|LIST_CHALLENGE|99999-11111")
+                } else if msg == "PSYRELAY1|LIST3|demo|99999-11111" {
+                    sendStr("PSYRELAY1|LIST_END|1")
+                    Thread.sleep(forTimeInterval: 0.02)
+                    sendStr("PSYRELAY1|LOBBY|ORD1|198.51.100.5|27777|1|4|coop|10_AIR_FILLED_TUNNELS|Host|0|US|2|15")
+                }
+            }
+        }
+        let listRes = PsyNetClient.listLobbies(host: "127.0.0.1", port: srvPort, gameId: "demo", timeoutSeconds: 1.5, protocolVersion: 2)
+        _ = done.wait(timeout: .now() + 2.0)
+        XCTAssertTrue(listRes.ok)
+        XCTAssertEqual(listRes.lobbies.map(\.code), ["ORD1"])
+        XCTAssertEqual(listRes.lobbies.first?.level, "10_AIR_FILLED_TUNNELS")
+
+        try withTempDir { td in
+            // 4. IniDriver strips UTF-8 BOM
+            let iniURL = td.appendingPathComponent("bom.ini")
+            var bomBytes = Data([0xEF, 0xBB, 0xBF])
+            bomBytes.append(Data("[Display]\nWidth=1280\n".utf8))
+            try bomBytes.write(to: iniURL)
+            let ini = try IniDriver(url: iniURL)
+            XCTAssertEqual(ini.getRaw(section: "Display", key: "Width"), "1280")
+
+            // 5. GOG installer picks descending (newest) setup exe
+            let gogDir = td.appendingPathComponent("gog")
+            try FileManager.default.createDirectory(at: gogDir, withIntermediateDirectories: true)
+            try Data().write(to: gogDir.appendingPathComponent("setup_skyline_sample_1.0.exe"))
+            try Data().write(to: gogDir.appendingPathComponent("setup_skyline_sample_2.0.exe"))
+            try Data().write(to: gogDir.appendingPathComponent("setup_skyline_sample_2.0-1.bin"))
+            let baseManifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let gogInfo = GameInstaller.inspectGogInstaller(at: gogDir, manifest: baseManifest)
+            XCTAssertTrue(gogInfo.found)
+            XCTAssertEqual(gogInfo.installerExe?.lastPathComponent, "setup_skyline_sample_2.0.exe")
+
+            // 6. argTemplate shell splitting, short-secret leak check, and adapter rollback
+            let copyDir = td.appendingPathComponent("demo_copy")
+            try FileManager.default.copyItem(at: demoDir, to: copyDir)
+            let lp = copyDir.appendingPathComponent("launcher.json")
+            var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: lp)) as! [String: Any]
+            var tabs = doc["tabs"] as! [[String: Any]]
+            var sections = tabs[0]["sections"] as! [[String: Any]]
+            var controls = sections[0]["controls"] as! [[String: Any]]
+            controls.append(["id": "w1_multi_arg", "type": "text", "titleKey": "tab.display", "default": "1280x720", "bind": ["driver": "launch_plan", "argTemplate": "--res {value} --about"]])
+            controls.append(["id": "w1_short_secret", "type": "secret", "titleKey": "tab.display", "default": "", "bind": ["driver": "launch_plan", "env": "W1_PIN"]])
+            controls.append(["id": "w1_adapter_json", "type": "text", "titleKey": "tab.display", "default": "orig", "bind": ["driver": "adapter", "storage": "launcher_json", "settingKey": "w1_adp"]])
+            sections[0]["controls"] = controls
+            tabs[0]["sections"] = sections
+            doc["tabs"] = tabs
+            try JSONSerialization.data(withJSONObject: doc).write(to: lp)
+
+            let m2 = try ManifestLoader.load(manifestDir: copyDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let sess = try RuntimeSession(manifest: m2, dataDir: dataDir, gameDir: gameDir)
+            try sess.setValue("w1_multi_arg", value: "1920x1080")
+            try sess.setValue("w1_short_secret", value: "ab")
+            let plan = try sess.assembleLaunchPlan(adapterRunner: nil)
+            XCTAssertTrue(plan.args.contains("--res"))
+            XCTAssertTrue(plan.args.contains("1920x1080"))
+            XCTAssertTrue(plan.args.contains("--about"))
+
+            try sess.setValue("w1_adapter_json", value: "before")
+            let failing = try GameAdapterRunner(command: ["nonexistent_psylaunch_adapter_bin_xyz"], manifestDir: copyDir, platform: "macos", environment: "native")
+            XCTAssertThrowsError(try sess.setValue("w1_adapter_json", value: "after", adapterRunner: failing))
+            XCTAssertEqual(sess.getValue("w1_adapter_json") as? String, "before")
+        }
+    }
 }

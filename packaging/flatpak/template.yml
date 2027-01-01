@@ -8,6 +8,8 @@ finish-args:
   - --socket=fallback-x11
   - --socket=wayland
   - --device=dri
+  - --device=input
+  - --socket=pulseaudio
   - --share=network
   - --filesystem=xdg-data/Steam:ro
   - --filesystem=xdg-data/applications:create
@@ -18,7 +20,11 @@ modules:
     build-commands:
       # Offline Flathub build: verify vendored tarball from psylaunch.lock.json
       - python3 tools/psylaunch_fetch.py fetch --lock psylaunch.lock.json --dest /app/share/psylaunch --offline --release
-      - cp -r launcher.json uiStrings /app/share/psylaunch/
+      - cp launcher.json /app/share/psylaunch/
+      - '[ ! -d uiStrings ] || cp -r uiStrings /app/share/psylaunch/'
+      - 'for f in strings*.json hosting-options.json; do [ ! -f "$f" ] || cp "$f" /app/share/psylaunch/; done'
+      - '[ ! -d assets ] || cp -r assets /app/share/psylaunch/'
+      - '[ ! -f /app/share/psylaunch/core/std_controls.json ] || cp /app/share/psylaunch/core/std_controls.json /app/share/psylaunch/std_controls.json'
       - install -Dm644 /app/share/psylaunch/LICENSE /app/share/licenses/psylaunch/LICENSE
       - install -Dm644 /app/share/psylaunch/THIRD_PARTY_NOTICES.md /app/share/licenses/psylaunch/THIRD_PARTY_NOTICES.md
       - |

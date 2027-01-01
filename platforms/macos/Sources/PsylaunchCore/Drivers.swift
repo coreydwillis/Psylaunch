@@ -199,8 +199,9 @@ public final class IniDriver {
         }
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
         let data = try Data(contentsOf: url)
-        guard let raw = String(data: data, encoding: .utf8) else {
-            throw ManifestError("\(url.path): INI file is not valid UTF-8")
+        var raw = String(decoding: data, as: UTF8.self)
+        if raw.hasPrefix("\u{FEFF}") {
+            raw.removeFirst()
         }
         modDate = attrs[.modificationDate] as? Date
         newline = raw.contains("\r\n") ? "\r\n" : "\n"
@@ -985,23 +986,41 @@ public final class RuntimeSession {
         if driver == "adapter" {
             let storage = (bind["storage"] as? String) ?? "memory"
             let settingKey = (bind["settingKey"] as? String) ?? controlId
-            if ctrl.type != "secret" && storage == "launcher_json" {
+            let useJson = ctrl.type != "secret" && storage == "launcher_json"
+            let prevJsonVal = useJson ? jsonStore.get(settingKey) : nil
+            let prevMemVal = useJson ? nil : memory[controlId]
+            if useJson {
                 jsonStore.set(settingKey, value: value, ephemeral: false)
                 if save { try jsonStore.save() }
             } else {
                 if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
             }
             if let runner = overrideRunner ?? adapterRunner {
+                func rollback() {
+                    if useJson {
+                        jsonStore.set(settingKey, value: prevJsonVal, ephemeral: false)
+                        if save { try? jsonStore.save() }
+                    } else {
+                        if let prevMemVal { memory[controlId] = prevMemVal } else { memory.removeValue(forKey: controlId) }
+                    }
+                }
                 let payload: [String: Any] = ["settingKey": settingKey, "value": value ?? NSNull()]
-                let res = try runner.invoke(
-                    hook: "on_setting_changed",
-                    gameDir: gameDir.path,
-                    dataDir: dataDir.path,
-                    settings: allSettingsSnapshot(includeSecrets: false),
-                    payload: payload,
-                    secrets: collectSecretValues()
-                )
+                let res: AdapterResult
+                do {
+                    res = try runner.invoke(
+                        hook: "on_setting_changed",
+                        gameDir: gameDir.path,
+                        dataDir: dataDir.path,
+                        settings: allSettingsSnapshot(includeSecrets: false),
+                        payload: payload,
+                        secrets: collectSecretValues()
+                    )
+                } catch {
+                    rollback()
+                    throw error
+                }
                 guard res.ok else {
+                    rollback()
                     throw AdapterError(res.errorMessage ?? "on_setting_changed failed")
                 }
                 if JsonValues.asBool(res.result?["refreshSettings"]) == true {
@@ -1372,14 +1391,66 @@ public final class RuntimeSession {
             if let bodyEnv = body["env"] as? [String: Any] {
                 for (k, v) in bodyEnv { rawEnv[k] = String(describing: v) }
             }
+            func secretLeaked(_ secVal: String, in cand: String) -> Bool {
+                if secVal.count >= 4 {
+                    return cand.contains(secVal)
+                }
+                return cand == secVal || cand.hasSuffix("=" + secVal)
+            }
             for secVal in secretMap.values where !secVal.isEmpty {
-                if rawArgs.contains(where: { $0.contains(secVal) }) || rawEnv.values.contains(where: { $0.contains(secVal) }) {
+                if rawArgs.contains(where: { secretLeaked(secVal, in: $0) }) || rawEnv.values.contains(where: { secretLeaked(secVal, in: $0) }) {
                     throw AdapterError("Adapter launch plan leaked a secret value into args or env")
                 }
             }
             args = rawArgs
             for (k, v) in rawEnv { env[k] = v }
             warnings = (body["preflightWarnings"] as? [String]) ?? []
+        }
+
+        func splitArgTemplate(_ text: String) -> [String] {
+            var tokens: [String] = []
+            var cur = ""
+            var quote: Character? = nil
+            var hasTok = false
+            let chars = Array(text)
+            var i = 0
+            while i < chars.count {
+                let ch = chars[i]
+                if let q = quote {
+                    if ch == q {
+                        quote = nil
+                    } else if ch == "\\" && q == "\"" && i + 1 < chars.count {
+                        i += 1
+                        cur.append(chars[i])
+                    } else {
+                        cur.append(ch)
+                    }
+                } else if ch == "\"" || ch == "'" {
+                    quote = ch
+                    hasTok = true
+                } else if ch.isWhitespace {
+                    if hasTok || !cur.isEmpty {
+                        tokens.append(cur)
+                        cur = ""
+                        hasTok = false
+                    }
+                } else if ch == "\\" && i + 1 < chars.count {
+                    i += 1
+                    cur.append(chars[i])
+                    hasTok = true
+                } else {
+                    cur.append(ch)
+                    hasTok = true
+                }
+                i += 1
+            }
+            if quote != nil {
+                return text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            }
+            if hasTok || !cur.isEmpty {
+                tokens.append(cur)
+            }
+            return tokens.filter { !$0.isEmpty }
         }
 
         for tab in manifest.tabs {
@@ -1405,7 +1476,9 @@ public final class RuntimeSession {
                         let vs = String(describing: v)
                         if !vs.isEmpty {
                             let rendered = tpl.replacingOccurrences(of: "{value}", with: vs)
-                            if !args.contains(rendered) { args.append(rendered) }
+                            for tok in splitArgTemplate(rendered) {
+                                args.append(tok)
+                            }
                         }
                     }
                 }

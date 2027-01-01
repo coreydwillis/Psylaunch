@@ -633,14 +633,45 @@ namespace Psylaunch.Shell
                     Font = Theme.Body,
                     Size = new Size(Theme.S(110), Theme.S(28)),
                 };
+                Action commitNumber = () =>
+                {
+                    if (updating) return;
+                    double parsed;
+                    if (!double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                    {
+                        object cur = binding.Getter();
+                        if (cur == null || !double.TryParse(Convert.ToString(cur, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                            parsed = lo;
+                    }
+                    double clamped = Math.Max(lo, Math.Min(hi, parsed));
+                    object outVal = Math.Abs(clamped - Math.Round(clamped)) < 1e-9 ? (object)(long)Math.Round(clamped) : clamped;
+                    updating = true;
+                    try
+                    {
+                        string text = Convert.ToString(outVal, CultureInfo.InvariantCulture);
+                        if (box.Text != text) box.Text = text;
+                    }
+                    finally { updating = false; }
+                    apply(outVal);
+                };
                 box.TextChanged += (s, e) =>
                 {
+                    if (updating) return;
                     double parsed;
-                    if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                    if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= lo && parsed <= hi)
                     {
-                        double clamped = Math.Max(lo, Math.Min(hi, parsed));
-                        object outVal = Math.Abs(clamped - Math.Round(clamped)) < 1e-9 ? (object)(long)Math.Round(clamped) : clamped;
+                        object outVal = Math.Abs(parsed - Math.Round(parsed)) < 1e-9 ? (object)(long)Math.Round(parsed) : parsed;
                         apply(outVal);
+                    }
+                };
+                box.Leave += (s, e) => commitNumber();
+                box.KeyDown += (s, ke) =>
+                {
+                    if (ke.KeyCode == Keys.Enter)
+                    {
+                        commitNumber();
+                        ke.Handled = true;
+                        ke.SuppressKeyPress = true;
                     }
                 };
                 return new RowCard(binding, box, new List<Control> { box }, null, v =>
@@ -649,7 +680,7 @@ namespace Psylaunch.Shell
                     try
                     {
                         string text = v == null ? "" : Convert.ToString(v, CultureInfo.InvariantCulture);
-                        if (box.Text != text) box.Text = text;
+                        if (!box.ContainsFocus && box.Text != text) box.Text = text;
                     }
                     finally { updating = false; }
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
@@ -1552,7 +1583,7 @@ namespace Psylaunch.Shell
                         statusLabel.Visible = false;
                         stopCapture();
                     }
-                    else
+                    else if (capturingSlot != "gamepad")
                     {
                         string canon = InputNames.FromWindowsScanCode(scanFilter.LastScanCode, scanFilter.LastExtended)
                             ?? InputNames.FromWinFormsKey((int)ke.KeyCode);
@@ -1564,14 +1595,15 @@ namespace Psylaunch.Shell
 
                 scanFilter.OnMouseOrWheel = canon =>
                 {
-                    if (capturingAct == null || !dlg.ContainsFocus) return false;
+                    if (capturingAct == null || capturingSlot == "gamepad" || !dlg.ContainsFocus) return false;
+                    if (footerBar.RectangleToScreen(footerBar.ClientRectangle).Contains(Control.MousePosition)) return false;
                     commitBinding(capturingAct, canon);
                     return true;
                 };
 
                 padTimer.Tick += (s, e) =>
                 {
-                    if (capturingAct == null) { padTimer.Stop(); return; }
+                    if (capturingAct == null || capturingSlot != "gamepad") { padTimer.Stop(); return; }
                     foreach (var p in GamepadPoller.GetPressedButtons())
                     {
                         if (!initialPadPressed.Contains(p))
@@ -1593,6 +1625,7 @@ namespace Psylaunch.Shell
                     Application.RemoveMessageFilter(scanFilter);
                     padTimer.Dispose();
                 };
+                dlg.Load += (s, e) => Theme.StyleFrame(dlg);
                 dlg.FormClosed += (s, e) => cleanup();
                 dlg.Disposed += (s, e) => cleanup();
                 rebuildRows();

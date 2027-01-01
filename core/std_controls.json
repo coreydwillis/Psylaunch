@@ -163,6 +163,7 @@
     "ui.hosting.import_setup": "Import Setup",
     "ui.hosting.include_secrets_prompt": "Include room code and password in exported setup file?",
     "ui.hosting.import_skipped": "Imported setup (skipped invalid fields: {fields})",
+    "ui.hosting.import_failed": "Could not import hosting setup ({reason})",
     "ui.browser.title": "Public Games",
     "ui.browser.refresh": "Refresh",
     "ui.browser.join": "Join",

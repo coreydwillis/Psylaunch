@@ -274,7 +274,8 @@ public enum HostingIO {
             }
             let pInt = max(0, min(999, JsonValues.asInt(item["players"]) ?? 0))
             let mpInt = max(1, min(999, JsonValues.asInt(item["maxPlayers"]) ?? 4))
-            let ver = max(1, JsonValues.asInt(item["version"]) ?? protocolVersion)
+            let rawVer = JsonValues.asInt(item["version"]) ?? JsonValues.asInt(item["protocolVersion"])
+            let ver = max(1, rawVer ?? protocolVersion)
             let ping = max(0, JsonValues.asInt(item["pingMs"]) ?? 0)
             let hasPw = JsonValues.asBool(item["hasPassword"]) ?? false
             let serverName = cleanText(item["serverName"], maxLen: 64)
@@ -291,7 +292,8 @@ public enum HostingIO {
                 serverName: serverName.isEmpty ? "LAN" : serverName,
                 version: ver,
                 pingMs: ping,
-                isCompatible: ver == protocolVersion
+                isCompatible: ver == protocolVersion,
+                isLan: true
             ))
         }
         return out

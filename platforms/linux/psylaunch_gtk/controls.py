@@ -417,7 +417,11 @@ def build_control_widget(
                     return
                 if gf is not None and gf.get_path():
                     if binding.builtin_action == "choose_game_folder":
-                        session.set_game_dir(Path(gf.get_path()))
+                        from psylaunch_core.installer import resolve_chosen_game_dir
+                        picked = Path(gf.get_path())
+                        probe = picked.parent if picked.is_file() else picked
+                        resolved = resolve_chosen_game_dir(probe, session.manifest)
+                        session.set_game_dir(resolved if resolved is not None else probe)
                     _wrap_change(binding.setter, gf.get_path())
 
             if binding.picker_mode == "directory":
@@ -1085,7 +1089,15 @@ def _open_rebind_dialog(
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
     rows_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
     rows_box.add_css_class("boxed-list")
-    outer.append(rows_box)
+    rows_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        propagate_natural_height=True,
+        max_content_height=360,
+        vexpand=True,
+    )
+    rows_scroll.set_child(rows_box)
+    outer.append(rows_scroll)
 
     from psylaunch_core.input_names import (
         apply_binding,
@@ -1177,7 +1189,7 @@ def _open_rebind_dialog(
     def _on_pad_input(raw_name: str) -> None:
         target = active_slot[0]
         canon = from_gamepad_button(raw_name)
-        if not target or not canon:
+        if not target or target[1] != "gamepad" or not canon:
             return
         _stop_capture()
         _commit_binding(target[0], canon)
@@ -1231,6 +1243,8 @@ def _open_rebind_dialog(
                             _stop_capture()
                             status_lbl.set_visible(False)
                             return True
+                        if s == "gamepad":
+                            return True
                         canon = from_gdk_key(keyval=keyval, keycode=keycode, name=name)
                         _stop_capture()
                         if canon:
@@ -1241,32 +1255,33 @@ def _open_rebind_dialog(
                     dlg.add_controller(key_ctrl)
                     active_ctrls.append((dlg, key_ctrl))
 
-                    click_ctrl = Gtk.GestureClick(button=0)
+                    if s != "gamepad":
+                        click_ctrl = Gtk.GestureClick(button=0)
 
-                    def _on_click(_g, _n_press: int, _x: float, _y: float) -> None:
-                        canon = from_gdk_mouse_button(_g.get_current_button())
-                        _stop_capture()
-                        if canon:
-                            _commit_binding(act_id, canon)
+                        def _on_click(_g, _n_press: int, _x: float, _y: float) -> None:
+                            canon = from_gdk_mouse_button(_g.get_current_button())
+                            _stop_capture()
+                            if canon:
+                                _commit_binding(act_id, canon)
 
-                    click_ctrl.connect("pressed", _on_click)
-                    dlg.add_controller(click_ctrl)
-                    active_ctrls.append((dlg, click_ctrl))
+                        click_ctrl.connect("pressed", _on_click)
+                        dlg.add_controller(click_ctrl)
+                        active_ctrls.append((dlg, click_ctrl))
 
-                    scroll_ctrl = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+                        scroll_ctrl = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
 
-                    def _on_scroll(_sc, dx: float, dy: float) -> bool:
-                        canon = from_gdk_scroll(dx, dy)
-                        _stop_capture()
-                        if canon:
-                            _commit_binding(act_id, canon)
-                        return True
+                        def _on_scroll(_sc, dx: float, dy: float) -> bool:
+                            canon = from_gdk_scroll(dx, dy)
+                            _stop_capture()
+                            if canon:
+                                _commit_binding(act_id, canon)
+                            return True
 
-                    scroll_ctrl.connect("scroll", _on_scroll)
-                    dlg.add_controller(scroll_ctrl)
-                    active_ctrls.append((dlg, scroll_ctrl))
-
-                    pad_cap.start()
+                        scroll_ctrl.connect("scroll", _on_scroll)
+                        dlg.add_controller(scroll_ctrl)
+                        active_ctrls.append((dlg, scroll_ctrl))
+                    else:
+                        pad_cap.start()
                     button.grab_focus()
 
                 btn.connect("clicked", _start_capture)

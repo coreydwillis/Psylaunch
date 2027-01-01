@@ -73,6 +73,9 @@ namespace Psylaunch.Shell
         [STAThread]
         static int Main(string[] args)
         {
+#if !NET8_0_OR_GREATER
+            System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072;
+#endif
             string manifestArg = null;
             bool isDemo = false;
             string dataDirArg = null;
@@ -165,6 +168,30 @@ namespace Psylaunch.Shell
                 if (string.IsNullOrEmpty(reqLocale) && !string.IsNullOrEmpty(dataDirArg))
                     reqLocale = new LauncherState(Path.GetFullPath(dataDirArg)).Language;
                 var manifest = ManifestLoader.Load(manifestArg, "windows", envArg, stdPath, reqLocale);
+                string dataDir;
+                if (!string.IsNullOrEmpty(dataDirArg)) dataDir = Path.GetFullPath(dataDirArg);
+                else if (isDemo)
+                {
+                    tempToClean = Path.Combine(Path.GetTempPath(), "psylaunch-demo-" + Guid.NewGuid().ToString("N"));
+                    dataDir = tempToClean;
+                }
+                else
+                {
+                    object pidObj;
+                    string pid = manifest.Product != null && manifest.Product.TryGetValue("id", out pidObj) && pidObj is string ? (string)pidObj : "psylaunch";
+                    dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Psylaunch", pid);
+                    if (string.IsNullOrEmpty(reqLocale))
+                    {
+                        string savedLang = new LauncherState(dataDir).Language;
+                        if (!string.IsNullOrEmpty(savedLang))
+                        {
+                            reqLocale = savedLang;
+                            manifest = ManifestLoader.Load(manifestArg, "windows", envArg, stdPath, reqLocale);
+                        }
+                    }
+                }
+                Directory.CreateDirectory(dataDir);
+
                 GameAdapterRunner runner = null;
                 if (manifest.Adapter != null)
                 {
@@ -180,21 +207,6 @@ namespace Psylaunch.Shell
                             runner = new GameAdapterRunner(cmd, manifest.ManifestDir, manifest.Platform, manifest.Environment, timeoutMs);
                     }
                 }
-
-                string dataDir;
-                if (!string.IsNullOrEmpty(dataDirArg)) dataDir = Path.GetFullPath(dataDirArg);
-                else if (isDemo)
-                {
-                    tempToClean = Path.Combine(Path.GetTempPath(), "psylaunch-demo-" + Guid.NewGuid().ToString("N"));
-                    dataDir = tempToClean;
-                }
-                else
-                {
-                    object pidObj;
-                    string pid = manifest.Product != null && manifest.Product.TryGetValue("id", out pidObj) && pidObj is string ? (string)pidObj : "psylaunch";
-                    dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Psylaunch", pid);
-                }
-                Directory.CreateDirectory(dataDir);
 
                 bool nonInteractive = play || !string.IsNullOrEmpty(dumpPath) || !string.IsNullOrEmpty(snapDir);
                 string gameDir;
@@ -227,7 +239,7 @@ namespace Psylaunch.Shell
                     }
                     else if (nonInteractive)
                     {
-                        var verified = GameInstaller.DiscoverGameInstalls(manifest);
+                        var verified = GameInstaller.DiscoverGameInstalls(manifest, runner, dataDir);
                         if (verified.Count == 1)
                         {
                             gameDir = verified[0].Path;
@@ -306,15 +318,15 @@ namespace Psylaunch.Shell
                         string forwarded = string.Empty;
                         if (cliInvite != null)
                         {
-                            if (!string.IsNullOrEmpty(cliInvite.Scheme) || !string.IsNullOrEmpty(cliInvite.Fingerprint))
+                            if (!string.IsNullOrEmpty(cliInvite.Scheme))
                             {
-                                string sch = !string.IsNullOrEmpty(cliInvite.Scheme) ? cliInvite.Scheme : "psynet";
-                                forwarded = sch + "://" + cliInvite.Server + "/" + cliInvite.Code
+                                forwarded = cliInvite.Scheme + "://" + cliInvite.Server + "/" + cliInvite.Code
                                     + (!string.IsNullOrEmpty(cliInvite.Fingerprint) ? "#" + cliInvite.Fingerprint : string.Empty);
                             }
                             else
                             {
-                                forwarded = cliInvite.Code + "@" + cliInvite.Server;
+                                forwarded = cliInvite.Code + "@" + cliInvite.Server
+                                    + (!string.IsNullOrEmpty(cliInvite.Fingerprint) ? "#" + cliInvite.Fingerprint : string.Empty);
                             }
                         }
                         for (int attempt = 0; attempt < 15; attempt++)

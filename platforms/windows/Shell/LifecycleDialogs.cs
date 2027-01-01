@@ -25,6 +25,7 @@ namespace Psylaunch.Shell
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
+            Load += (s, e) => Theme.StyleFrame(this);
 
             int maxW = Math.Max(360, Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea.Width - 80 : 520);
             int maxH = Math.Max(280, Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea.Height - 80 : 380);
@@ -111,6 +112,8 @@ namespace Psylaunch.Shell
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
+            Load += (s, e) => Theme.StyleFrame(this);
+            FormClosing += (s, e) => { if (!_finished) _coord.Cancel(); };
 
             int maxW = Math.Max(340, Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea.Width - 80 : 460);
             ClientSize = new Size(Math.Min(Theme.S(460), maxW), Theme.S(196));
@@ -212,6 +215,7 @@ namespace Psylaunch.Shell
                                 _msgLbl.Text = res.ErrorMessage;
                                 _btnExport.Visible = true;
                                 _btnCancel.Text = Ui("ui.prep.close");
+                                if (!Visible) Show();
                             }
                         }));
                     }

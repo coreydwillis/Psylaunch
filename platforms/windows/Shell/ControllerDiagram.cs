@@ -691,11 +691,11 @@ namespace Psylaunch.Shell
             path.AddBezier(P(-46f, -52f), P(-18f, -55f), P(18f, -55f), P(46f, -52f));
             path.AddBezier(P(46f, -52f), P(76f, -49f), P(96f, -38f), P(102f, -14f));
             path.AddBezier(P(102f, -14f), P(112f, 18f), P(118f, 52f), P(103f, 69f));
-            path.AddBezier(P(103f, 69f), P(92f, 79f), P(76f, 73f), P(65f, 51f));
-            path.AddBezier(P(65f, 51f), P(56f, 36f), P(42f, 31f), P(26f, 31f));
-            path.AddBezier(P(26f, 31f), P(10f, 31f), P(-10f, 31f), P(-26f, 31f));
-            path.AddBezier(P(-26f, 31f), P(-42f, 31f), P(-56f, 36f), P(-65f, 51f));
-            path.AddBezier(P(-65f, 51f), P(-76f, 73f), P(-92f, 79f), P(-103f, 69f));
+            path.AddBezier(P(103f, 69f), P(92f, 81f), P(76f, 77f), P(65f, 62f));
+            path.AddBezier(P(65f, 62f), P(56f, 50f), P(46f, 44f), P(34f, 42f));
+            path.AddBezier(P(34f, 42f), P(14f, 41f), P(-14f, 41f), P(-34f, 42f));
+            path.AddBezier(P(-34f, 42f), P(-46f, 44f), P(-56f, 50f), P(-65f, 62f));
+            path.AddBezier(P(-65f, 62f), P(-76f, 77f), P(-92f, 81f), P(-103f, 69f));
             path.AddBezier(P(-103f, 69f), P(-118f, 52f), P(-112f, 18f), P(-102f, -14f));
             path.AddBezier(P(-102f, -14f), P(-96f, -38f), P(-76f, -49f), P(-46f, -52f));
             path.CloseFigure();

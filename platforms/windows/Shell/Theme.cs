@@ -415,6 +415,98 @@ namespace Psylaunch.Shell
             }
             catch (Exception) { }
         }
+
+        public static void StyleMenu(ContextMenuStrip menu)
+        {
+            if (menu == null) return;
+            menu.BackColor = Card;
+            menu.ForeColor = Text;
+            menu.RenderMode = ToolStripRenderMode.Professional;
+            menu.Renderer = new ThemeMenuRenderer();
+            foreach (ToolStripItem item in menu.Items)
+            {
+                item.BackColor = Card;
+                item.ForeColor = Text;
+            }
+        }
+
+        public static void RefreshControls(Control root)
+        {
+            if (root == null) return;
+            var card = root as RowCard;
+            if (card != null)
+            {
+                card.BackColor = Card;
+                if (card.SubPanel != null) card.SubPanel.BackColor = Card;
+            }
+            var ftb = root as FluentTextBox;
+            if (ftb != null)
+            {
+                ftb.RefreshTheme();
+            }
+            else if (root is ListBox)
+            {
+                root.BackColor = Card;
+                root.ForeColor = Text;
+            }
+            else if (root is TextBox || root is ComboBox || root is NumericUpDown)
+            {
+                root.BackColor = InputActive;
+                root.ForeColor = Text;
+            }
+            else if (root is InfoBar)
+            {
+                root.BackColor = InfoBack;
+            }
+            else if (root is Panel && !(root is RowCard))
+            {
+                // Panels whose colors were set explicitly at creation (Window/Card/Divider)
+                // are handled by the caller's role map; sub-panels inside RowCard stay Card,
+                // and ordered-list rows nested inside a RowCard sub-panel stay CardLit.
+                if (root.Parent is RowCard) root.BackColor = Card;
+                else if (root.Parent != null && root.Parent.Parent is RowCard) root.BackColor = CardLit;
+            }
+            foreach (Control child in root.Controls)
+                RefreshControls(child);
+        }
+
+        sealed class ThemeMenuColorTable : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Card; } }
+            public override Color MenuBorder { get { return Divider; } }
+            public override Color MenuItemBorder { get { return Divider; } }
+            public override Color MenuItemSelected { get { return CardLit; } }
+            public override Color MenuItemSelectedGradientBegin { get { return CardLit; } }
+            public override Color MenuItemSelectedGradientEnd { get { return CardLit; } }
+            public override Color MenuItemPressedGradientBegin { get { return CardLit; } }
+            public override Color MenuItemPressedGradientEnd { get { return CardLit; } }
+            public override Color ImageMarginGradientBegin { get { return Card; } }
+            public override Color ImageMarginGradientMiddle { get { return Card; } }
+            public override Color ImageMarginGradientEnd { get { return Card; } }
+            public override Color SeparatorDark { get { return Divider; } }
+            public override Color SeparatorLight { get { return Divider; } }
+        }
+
+        sealed class ThemeMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public ThemeMenuRenderer() : base(new ThemeMenuColorTable())
+            {
+                RoundedEdges = false;
+            }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = e.Item.Enabled ? Text : TextDisabled;
+                base.OnRenderItemText(e);
+            }
+
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                int y = e.Item.Height / 2;
+                using (var pen = new Pen(Divider))
+                    e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
+            }
+        }
     }
 
     class InkLabel : Label
@@ -944,6 +1036,17 @@ namespace Psylaunch.Shell
         {
             base.OnResize(e);
             LayoutInner();
+        }
+
+        public void RefreshTheme()
+        {
+            BackColor = Theme.InputActive;
+            if (_inner != null)
+            {
+                _inner.BackColor = Theme.InputActive;
+                _inner.ForeColor = Theme.Text;
+            }
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)

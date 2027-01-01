@@ -399,9 +399,7 @@ namespace Psylaunch.Shell
                             if (capturedCtrl.Id == "appearance" && v is string)
                             {
                                 Theme.SetThemeOverride((string)v);
-                                BackColor = Theme.Window;
-                                Theme.StyleFrame(this);
-                                Invalidate(true);
+                                ApplyThemeToAll();
                             }
                         },
                         IsVisible = () => _session.IsVisible(capturedTab.VisibleWhen) && _session.IsVisible(capturedSec.VisibleWhen) && _session.IsVisible(capturedCtrl.VisibleWhen),
@@ -1590,6 +1588,37 @@ namespace Psylaunch.Shell
             dlg.Show(this);
         }
 
+        void ApplyThemeToAll()
+        {
+            BackColor = Theme.Window;
+            if (_sidebar != null) _sidebar.BackColor = Theme.Window;
+            if (_sideDivider != null) _sideDivider.BackColor = Theme.Divider;
+            if (_navContainer != null) _navContainer.BackColor = Theme.Window;
+            if (_searchResults != null) _searchResults.BackColor = Theme.Card;
+            if (_header != null)
+            {
+                _header.BackColor = Theme.Window;
+                if (_header.Parent != null) _header.Parent.BackColor = Theme.Window;
+                foreach (Control hc in _header.Controls)
+                {
+                    if (hc is Panel && hc.Height == 1) hc.BackColor = Theme.Divider;
+                }
+            }
+            if (_statusBar != null) _statusBar.BackColor = Theme.Card;
+            if (_hintsBar != null) _hintsBar.BackColor = Theme.Card;
+            if (_contentHost != null) _contentHost.BackColor = Theme.Window;
+            if (_hostingPage != null) _hostingPage.BackColor = Theme.Window;
+            if (_homePanel != null) _homePanel.BackColor = Theme.Window;
+            foreach (var p in _tabPages.Values)
+            {
+                if (p != null) p.BackColor = Theme.Window;
+            }
+            Theme.RefreshControls(this);
+            Theme.StyleFrame(this);
+            Invalidate(true);
+            Update();
+        }
+
         void ShowOverflowMenu(Control anchor)
         {
             var menu = new ContextMenuStrip();
@@ -1605,6 +1634,7 @@ namespace Psylaunch.Shell
             menu.Items.Add(Ui("ui.home.menu.open_game_folder"), null, (s, e) => OpenFolder(EffectiveGameDir()));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Ui("ui.home.menu.about"), null, (s, e) => MessageBox.Show(this, _manifest.ProductName + " v" + _manifest.ProductVersion + "\n" + _manifest.ProductSubtitle, _manifest.ProductName));
+            Theme.StyleMenu(menu);
             menu.Show(anchor, new Point(0, anchor.Height));
         }
 

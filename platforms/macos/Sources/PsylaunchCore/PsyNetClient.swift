@@ -237,7 +237,20 @@ public enum PsyNetClient {
         return (host, port)
     }
 
-    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private final class BoundedHttpsDelegate: NSObject, URLSessionDataDelegate {
+        private let maxBytes = 4096
+        private let sem = DispatchSemaphore(value: 0)
+        private var buffer = Data()
+        private var ok = false
+
+        func waitResult(task: URLSessionDataTask, timeout: DispatchTime) -> String? {
+            if sem.wait(timeout: timeout) == .timedOut {
+                task.cancel()
+                return nil
+            }
+            return ok ? String(data: buffer, encoding: .utf8) : nil
+        }
+
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
@@ -247,27 +260,55 @@ public enum PsyNetClient {
         ) {
             completionHandler(nil)
         }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let finalUrl = http.url?.absoluteString,
+                  finalUrl.hasPrefix("https://") else {
+                completionHandler(.cancel)
+                return
+            }
+            ok = true
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard ok else { return }
+            let remaining = maxBytes - buffer.count
+            if remaining > 0 {
+                buffer.append(data.prefix(remaining))
+            }
+            if buffer.count >= maxBytes {
+                dataTask.cancel()
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let nsErr = error as NSError?, nsErr.domain == NSURLErrorDomain, nsErr.code == NSURLErrorCancelled, ok, buffer.count >= maxBytes {
+                // Deliberately cancelled after reaching the 4096-byte cap.
+            } else if error != nil {
+                ok = false
+            }
+            sem.signal()
+        }
     }
 
     private static func defaultHttpsFetch(_ urlStr: String) -> String? {
         guard urlStr.hasPrefix("https://"), let url = URL(string: urlStr) else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.0)
         req.setValue("Psylaunch", forHTTPHeaderField: "User-Agent")
-        let sem = DispatchSemaphore(value: 0)
-        var result: String? = nil
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        let delegate = BoundedHttpsDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let task = session.dataTask(with: req) { data, resp, _ in
-            defer { sem.signal() }
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
-            guard let finalUrl = http.url?.absoluteString, finalUrl.hasPrefix("https://") else { return }
-            guard let d = data else { return }
-            let bounded = d.prefix(4096)
-            result = String(data: bounded, encoding: .utf8)
-        }
+        let task = session.dataTask(with: req)
         task.resume()
-        _ = sem.wait(timeout: .now() + 2.5)
-        return result
+        return delegate.waitResult(task: task, timeout: .now() + 2.5)
     }
 
     private static func parseServerListText(_ text: String) -> (String, Int)? {

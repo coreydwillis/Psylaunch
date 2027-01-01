@@ -941,7 +941,7 @@ public final class RuntimeSession {
         var touchedIni = Set<URL>()
         for sec in tab.sections {
             for ctrl in sec.controls {
-                if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" && ctrl.type != "rebind_table" { continue }
+                if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" && ctrl.type != "rebind_table" && ctrl.type != "controller_diagram" { continue }
                 if ctrl.type == "action_row" { continue }
                 let defVal: Any? = (ctrl.type == "rebind_table" && !ctrl.actions.isEmpty) ? InputNames.defaultBindingsMap(ctrl.actions) : ctrl.defaultValue
                 guard let bind = ctrl.bind else {

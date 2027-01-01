@@ -240,10 +240,11 @@ class LinuxShellTests(unittest.TestCase):
                     self.assertFalse(win._controller_hints_label.get_visible())
 
                     # Connecting controller shows hints
-                    acts = win.inject_controller_state(ControllerState(connected=True, buttons=frozenset()), now_ms=100, is_focused=True)
+                    acts = win.inject_controller_state(ControllerState(connected=True, buttons=frozenset(), style="playstation"), now_ms=100, is_focused=True)
                     self.assertEqual(acts, [])
                     self.assertTrue(win._controller_hints_label.get_visible())
-                    self.assertEqual(win._controller_hints_label.get_label(), manifest.ui_strings["ui.controller.hints_home"])
+                    self.assertIn(manifest.ui_strings["ui.controller.hints_home"], win._controller_hints_label.get_label())
+                    self.assertIn(manifest.ui_strings["ui.controller.detected_playstation"], win._controller_hints_label.get_label())
 
                     # Ignored when unfocused, game running, or capturing rebind
                     self.assertEqual(
@@ -268,7 +269,7 @@ class LinuxShellTests(unittest.TestCase):
                     acts2 = win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"down"})), now_ms=500, is_focused=True)
                     self.assertEqual(acts2, ["move_down"])
                     win.show_page(manifest.tabs[0].id)
-                    self.assertEqual(win._controller_hints_label.get_label(), manifest.ui_strings["ui.controller.hints_pages"])
+                    self.assertIn(manifest.ui_strings["ui.controller.hints_pages"], win._controller_hints_label.get_label())
                     win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"rb"})), now_ms=600, is_focused=True)
                     self.assertEqual(win.stack.get_visible_child_name(), manifest.tabs[1].id)
                     win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"lb"})), now_ms=700, is_focused=True)

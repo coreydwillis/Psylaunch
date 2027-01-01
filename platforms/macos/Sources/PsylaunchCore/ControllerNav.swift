@@ -5,12 +5,23 @@ public struct ControllerState: Equatable {
     public var buttons: Set<String>
     public var lx: Double
     public var ly: Double
+    public var style: String
+    public var deviceName: String
 
-    public init(connected: Bool = false, buttons: Set<String> = [], lx: Double = 0.0, ly: Double = 0.0) {
+    public init(
+        connected: Bool = false,
+        buttons: Set<String> = [],
+        lx: Double = 0.0,
+        ly: Double = 0.0,
+        style: String = "none",
+        deviceName: String = ""
+    ) {
         self.connected = connected
         self.buttons = buttons
         self.lx = lx
         self.ly = ly
+        self.style = style
+        self.deviceName = deviceName
     }
 }
 
@@ -40,6 +51,16 @@ public final class ControllerNavProcessor {
         self.repeatDelayMs = repeatDelayMs
         self.repeatIntervalMs = repeatIntervalMs
         self.stickThreshold = stickThreshold
+    }
+
+    public static func detectControllerStyle(name: String = "", vendorId: Int = 0) -> String {
+        if vendorId == 0x054C { return "playstation" }
+        let low = name.lowercased()
+        if low.contains("dualsense") || low.contains("dualshock") || low.contains("playstation")
+            || low.contains("sony") || low.contains("ps4") || low.contains("ps5") {
+            return "playstation"
+        }
+        return "xbox"
     }
 
     public static func isSteamGamepadUI(env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

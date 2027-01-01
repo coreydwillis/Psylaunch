@@ -910,7 +910,7 @@ class RuntimeSession:
         touched_ini: set[Path] = set()
         for sec in tab.sections:
             for ctrl in sec.controls:
-                if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list", "rebind_table"):
+                if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list", "rebind_table", "controller_diagram"):
                     continue
                 if ctrl.type == "action_row":
                     continue

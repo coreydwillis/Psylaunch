@@ -63,6 +63,15 @@
     "hosting.rule.round_180": "3:00",
     "hosting.rule.weather": "天候モード",
     "hosting.rule.weather.clear": "快晴",
-    "hosting.rule.weather.volumetric": "ボリュメトリックフォグ"
+    "hosting.rule.weather.volumetric": "ボリュメトリックフォグ",
+    "control.controller_diagram.title": "コントローラー配置",
+    "control.controller_diagram.l2": "エイム",
+    "control.controller_diagram.l1": "ガジェット",
+    "control.controller_diagram.ls": "移動",
+    "control.controller_diagram.dpad": "クイックスロット",
+    "control.controller_diagram.r2": "使用 / 攻撃",
+    "control.controller_diagram.r1": "ダッシュ",
+    "control.controller_diagram.face": "ジャンプ / 調べる",
+    "control.controller_diagram.rs": "カメラ"
   }
 }

@@ -700,5 +700,9 @@ final class GoldenContractTests: XCTestCase {
 
         XCTAssertTrue(ControllerNavProcessor.isSteamGamepadUI(env: ["SteamDeck": "1"]))
         XCTAssertFalse(ControllerNavProcessor.isSteamGamepadUI(env: [:]))
+
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Sony DualSense Wireless Controller"), "playstation")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Generic Pad", vendorId: 0x054C), "playstation")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Xbox Wireless Controller"), "xbox")
     }
 }

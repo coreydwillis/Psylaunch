@@ -22,6 +22,7 @@ namespace Psylaunch.Shell
         readonly Timer _padTimer = new Timer { Interval = 30 };
         readonly ControllerNavProcessor _padNav = new ControllerNavProcessor();
         bool _controllerConnected;
+        string _controllerStyle = "none";
 
         readonly Panel _sidebar;
         readonly Panel _sideDivider;
@@ -356,6 +357,7 @@ namespace Psylaunch.Shell
                         ActionId = ctrl.ActionId,
                         Actions = ctrl.Actions,
                         Presets = ctrl.Presets,
+                        Callouts = ctrl.Callouts,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
@@ -623,17 +625,21 @@ namespace Psylaunch.Shell
                 return;
             }
             string key = _activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages";
+            string detKey = _controllerStyle == "playstation" ? "ui.controller.detected_playstation" : "ui.controller.detected_xbox";
             string text = Ui(key);
-            _hintsLabel.Text = text;
+            string det = Ui(detKey);
+            _hintsLabel.Text = (!string.IsNullOrEmpty(det) && !string.IsNullOrEmpty(text)) ? (det + "   " + text) : text;
             _hintsBar.Visible = !string.IsNullOrEmpty(text);
         }
 
         public List<string> InjectControllerState(ControllerState state, long? nowMs = null, bool? isFocused = null)
         {
             bool conn = state != null && state.Connected;
-            if (conn != _controllerConnected)
+            string style = state != null ? (state.Style ?? "none") : "none";
+            if (conn != _controllerConnected || style != _controllerStyle)
             {
                 _controllerConnected = conn;
+                _controllerStyle = style;
                 UpdateControllerHints();
             }
             long ts = nowMs.HasValue ? nowMs.Value : unchecked((uint)Environment.TickCount);

@@ -1035,7 +1035,8 @@
             "path_picker",
             "action_row",
             "rebind_table",
-            "ordered_list"
+            "ordered_list",
+            "controller_diagram"
           ]
         },
         "titleKey": {
@@ -1177,6 +1178,13 @@
               }
             }
           }
+        },
+        "bindingControlId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "callouts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/stringKey" }
         },
         "visibleWhen": {
           "$ref": "#/$defs/predicate"

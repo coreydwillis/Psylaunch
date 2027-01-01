@@ -34,6 +34,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var prepFinished: Bool = false
     @Published var activeRebindTitle: String? = nil
     @Published var controllerConnected: Bool = false
+    @Published var controllerStyle: String = "none"
     @Published var isCapturingRebind: Bool = false
     var rebindDismissHandler: (() -> Void)? = nil
 
@@ -597,8 +598,12 @@ final class LauncherViewModel: ObservableObject {
         var lx = 0.0
         var ly = 0.0
         var connected = false
+        var devName = ""
         for controller in controllers {
             connected = true
+            if devName.isEmpty {
+                devName = controller.vendorName ?? controller.productCategory
+            }
             guard let gp = controller.extendedGamepad else { continue }
             if gp.dpad.up.isPressed { buttons.insert("up") }
             if gp.dpad.down.isPressed { buttons.insert("down") }
@@ -614,7 +619,8 @@ final class LauncherViewModel: ObservableObject {
             if abs(sx) > abs(lx) { lx = sx }
             if abs(sy) > abs(ly) { ly = sy }
         }
-        let state = ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly)
+        let style = connected ? ControllerNavProcessor.detectControllerStyle(name: devName) : "none"
+        let state = ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: style, deviceName: devName)
         _ = injectControllerState(state)
     }
 
@@ -626,6 +632,9 @@ final class LauncherViewModel: ObservableObject {
     ) -> [ControllerNavAction] {
         if state.connected != controllerConnected {
             controllerConnected = state.connected
+        }
+        if state.style != controllerStyle {
+            controllerStyle = state.style
         }
         let ts = nowMs ?? Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
         let focused = isFocused ?? NSApp.isActive

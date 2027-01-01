@@ -20,6 +20,17 @@ class ControllerState:
     buttons: frozenset[str] = field(default_factory=frozenset)
     lx: float = 0.0
     ly: float = 0.0
+    style: str = "none"
+    device_name: str = ""
+
+
+def detect_controller_style(name: str = "", vendor_id: int = 0) -> str:
+    if vendor_id == 0x054C:
+        return "playstation"
+    low = (name or "").lower()
+    if any(tok in low for tok in ("dualsense", "dualshock", "playstation", "sony", "ps4", "ps5")):
+        return "playstation"
+    return "xbox" if low or vendor_id else "xbox"
 
 
 def is_steam_gamepad_ui(env: dict[str, str] | None = None) -> bool:

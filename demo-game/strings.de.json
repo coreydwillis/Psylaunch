@@ -63,6 +63,15 @@
     "hosting.rule.round_180": "3:00",
     "hosting.rule.weather": "Wettermodus",
     "hosting.rule.weather.clear": "Klar",
-    "hosting.rule.weather.volumetric": "Volumetrischer Nebel"
+    "hosting.rule.weather.volumetric": "Volumetrischer Nebel",
+    "control.controller_diagram.title": "Controller-Layout",
+    "control.controller_diagram.l2": "Zielen",
+    "control.controller_diagram.l1": "Gadget",
+    "control.controller_diagram.ls": "Bewegen",
+    "control.controller_diagram.dpad": "Schnellwahl",
+    "control.controller_diagram.r2": "Benutzen",
+    "control.controller_diagram.r1": "Sprinten",
+    "control.controller_diagram.face": "Springen / Interagieren",
+    "control.controller_diagram.rs": "Kamera"
   }
 }

@@ -1227,7 +1227,7 @@ namespace Psylaunch
             {
                 foreach (var ctrl in sec.Controls)
                 {
-                    if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list" && ctrl.Type != "rebind_table")
+                    if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list" && ctrl.Type != "rebind_table" && ctrl.Type != "controller_diagram")
                         continue;
                     if (ctrl.Type == "action_row") continue;
                     object defVal = (ctrl.Type == "rebind_table" && ctrl.Actions != null && ctrl.Actions.Count > 0)

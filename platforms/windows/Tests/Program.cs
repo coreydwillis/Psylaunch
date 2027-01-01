@@ -1163,6 +1163,9 @@ namespace PsylaunchTests
             Assert(a3.Count == 1 && a3[0] == "move_down", "after repeat delay");
             var a4 = nav.Poll(new ControllerState(true, new[] { "lb", "start" }), 700);
             Assert(a4.Count == 2 && a4[0] == "page_prev" && a4[1] == "launch", "lb + start");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Sony DualSense Wireless Controller") == "playstation", "DualSense detection");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Generic Pad", 0x054C) == "playstation", "Sony VID detection");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Xbox Wireless Controller") == "xbox", "Xbox detection");
             Console.WriteLine("PASS controller_nav_processor");
         }
 

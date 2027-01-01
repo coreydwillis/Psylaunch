@@ -94,6 +94,8 @@ public struct ControlSpec {
     public let pickerMode: String
     public let actions: [RebindActionSpec]
     public let presets: [RebindPresetSpec]
+    public let bindingControlId: String?
+    public let callouts: [String: String]
 }
 
 public struct RebindActionSpec {
@@ -664,6 +666,15 @@ public enum ManifestLoader {
                         rebindPresets.append(RebindPresetSpec(id: pid, label: preLabel, bindings: preBindings))
                     }
 
+                    var callouts: [String: String] = [:]
+                    if let rawCallouts = merged["callouts"] as? [String: String] {
+                        for (ck, cv) in rawCallouts {
+                            let (cval, ckws) = stringEntry(cv, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd)
+                            kws.append(contentsOf: ckws)
+                            callouts[ck] = cval
+                        }
+                    }
+
                     let hasDefault = merged.keys.contains("default")
                     let spec = ControlSpec(
                         id: (merged["id"] as? String) ?? "",
@@ -688,7 +699,9 @@ public enum ManifestLoader {
                         buttonLabel: buttonLabel,
                         pickerMode: pickerMode,
                         actions: rebindActions,
-                        presets: rebindPresets
+                        presets: rebindPresets,
+                        bindingControlId: merged["bindingControlId"] as? String,
+                        callouts: callouts
                     )
                     controls.append(spec)
                     controlsById[spec.id] = spec

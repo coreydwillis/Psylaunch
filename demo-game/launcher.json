@@ -255,6 +255,21 @@
               "bind": { "driver": "adapter", "settingKey": "controls.bindings", "storage": "adapter_managed" }
             },
             {
+              "id": "controller_diagram",
+              "type": "controller_diagram",
+              "titleKey": "control.controller_diagram.title",
+              "callouts": {
+                "L2": "control.controller_diagram.l2",
+                "L1": "control.controller_diagram.l1",
+                "LeftStick": "control.controller_diagram.ls",
+                "Dpad": "control.controller_diagram.dpad",
+                "R2": "control.controller_diagram.r2",
+                "R1": "control.controller_diagram.r1",
+                "Face": "control.controller_diagram.face",
+                "RightStick": "control.controller_diagram.rs"
+              }
+            },
+            {
               "id": "mod_order",
               "type": "ordered_list",
               "titleKey": "control.mod_order.title",

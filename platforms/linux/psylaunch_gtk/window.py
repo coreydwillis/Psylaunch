@@ -188,6 +188,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._pad_nav = ControllerNavProcessor()
         self._capturing_rebind = False
         self._controller_connected = False
+        self._controller_style = "none"
         self._pad_source: int | None = None
 
         self._build_ui()
@@ -478,6 +479,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     action_id=ctrl.action_id,
                     actions=ctrl.actions,
                     presets=ctrl.presets,
+                    callouts=ctrl.callouts,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
@@ -670,8 +672,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         is_home = self.stack.get_visible_child_name() == "home"
         key = "ui.controller.hints_home" if is_home else "ui.controller.hints_pages"
-        self._controller_hints_label.set_label(self.ui.get(key, ""))
-        self._controller_hints_label.set_visible(bool(self.ui.get(key, "")))
+        det_key = "ui.controller.detected_playstation" if self._controller_style == "playstation" else "ui.controller.detected_xbox"
+        hint = self.ui.get(key, "")
+        det = self.ui.get(det_key, "")
+        self._controller_hints_label.set_label(f"{det}   {hint}" if det and hint else hint)
+        self._controller_hints_label.set_visible(bool(hint))
 
     def _on_close_request(self, _win) -> bool:
         if self._pad_source is not None:
@@ -691,8 +696,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         now_ms: int | None = None,
         is_focused: bool | None = None,
     ) -> list[str]:
-        if state.connected != self._controller_connected:
+        if state.connected != self._controller_connected or state.style != self._controller_style:
             self._controller_connected = state.connected
+            self._controller_style = state.style
             self._update_controller_hints()
         ts = int(time.monotonic() * 1000) if now_ms is None else now_ms
         if is_focused is None:

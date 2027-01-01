@@ -24,6 +24,7 @@ CONTROL_TYPES = (
     "action_row",
     "rebind_table",
     "ordered_list",
+    "controller_diagram",
 )
 VALID_CAPABILITIES = ("multiplayer", "mods", "updater", "installer", "recomp", "problemReport")
 INLINE_COPY_KEYS = frozenset(

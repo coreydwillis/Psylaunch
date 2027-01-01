@@ -118,7 +118,12 @@
     "ui.controller.slot_menu_ps": "Options",
     "ui.controller.slot_face_xbox": "Y X A B",
     "ui.controller.slot_face_ps": "△ □ × ○",
-    "ui.controller.slot_right_stick": "Right Stick / R3"
+    "ui.controller.slot_right_stick": "Right Stick / R3",
+    "ui.psynet.unsupported_game": "This game is not supported by the relay server.",
+    "ui.psynet.update_required": "Game or launcher update required (minimum version {min_version}).",
+    "ui.psynet.rate_limit": "Relay server rate limit reached. Try again shortly.",
+    "ui.psynet.offline": "Relay server is unreachable.",
+    "ui.psynet.server_changed": "Custom relay server {server} will be used."
   },
   "dynamicChoices": {
     "display_modes": [

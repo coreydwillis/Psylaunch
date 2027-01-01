@@ -705,4 +705,186 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Generic Pad", vendorId: 0x054C), "playstation")
         XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Xbox Wireless Controller"), "xbox")
     }
+
+    func testPsyNetProtocolAndClient() throws {
+        let golden = try loadGolden("psynet_protocol.json")
+
+        let validLobbies = try XCTUnwrap(golden["valid_lobbies"] as? [[String: Any]])
+        for item in validLobbies {
+            let packet = try XCTUnwrap(item["packet"] as? String)
+            let exp = try XCTUnwrap(item["expected"] as? [String: Any])
+            let lobby = try XCTUnwrap(PsyNetClient.parseLobbyPacket(packet), "Failed lobby: \(packet)")
+            XCTAssertEqual(lobby.code, exp["code"] as? String)
+            XCTAssertEqual(lobby.hostIp, exp["host_ip"] as? String)
+            XCTAssertEqual(lobby.port, exp["port"] as? Int)
+            XCTAssertEqual(lobby.players, exp["players"] as? Int)
+            XCTAssertEqual(lobby.maxPlayers, exp["max_players"] as? Int)
+            XCTAssertEqual(lobby.mode, exp["mode"] as? String)
+            XCTAssertEqual(lobby.level, exp["level"] as? String)
+            XCTAssertEqual(lobby.hostName, exp["host_name"] as? String)
+            XCTAssertEqual(lobby.hasPassword, exp["has_password"] as? Bool)
+            XCTAssertEqual(lobby.serverName, exp["server_name"] as? String)
+            XCTAssertEqual(lobby.version, exp["version"] as? Int)
+            XCTAssertEqual(lobby.pingMs, exp["ping_ms"] as? Int)
+        }
+
+        let invalidPackets = try XCTUnwrap(golden["invalid_packets"] as? [String])
+        for raw in invalidPackets {
+            XCTAssertEqual(PsyNetClient.parseServerPacket(raw), .invalid, raw)
+        }
+
+        let errorPackets = try XCTUnwrap(golden["error_packets"] as? [[String: Any]])
+        for item in errorPackets {
+            let packet = try XCTUnwrap(item["packet"] as? String)
+            let kind = try XCTUnwrap(item["kind"] as? String)
+            let parsed = PsyNetClient.parseServerPacket(packet)
+            switch kind {
+            case "UNSUPPORTED_GAME":
+                if case .unsupportedGame = parsed { } else { XCTFail("Expected unsupportedGame") }
+            case "UPDATE_REQUIRED":
+                if case .updateRequired(_, let minVer) = parsed {
+                    XCTAssertEqual(minVer, item["min_version"] as? String)
+                } else {
+                    XCTFail("Expected updateRequired")
+                }
+            case "RATE_LIMIT":
+                XCTAssertEqual(parsed, .rateLimit)
+            default:
+                XCTFail("Unexpected kind \(kind)")
+            }
+        }
+
+        let validInvites = try XCTUnwrap(golden["valid_invites"] as? [[String: Any]])
+        for item in validInvites {
+            let raw = try XCTUnwrap(item["raw"] as? String)
+            let inv = try XCTUnwrap(PsyNetClient.parseInvite(raw, allowedSchemes: ["braintumbler"]), raw)
+            XCTAssertEqual(inv.code, item["code"] as? String)
+            XCTAssertEqual(inv.host, item["host"] as? String)
+            XCTAssertEqual(inv.port, item["port"] as? Int)
+            XCTAssertEqual(inv.fingerprint, item["fingerprint"] as? String)
+            XCTAssertEqual(inv.scheme, item["scheme"] as? String)
+            XCTAssertEqual(inv.server, item["server"] as? String)
+        }
+
+        let invalidInvites = try XCTUnwrap(golden["invalid_invites"] as? [String])
+        for raw in invalidInvites {
+            XCTAssertNil(PsyNetClient.parseInvite(raw, allowedSchemes: ["braintumbler"]), raw)
+        }
+        XCTAssertNil(PsyNetClient.parseInvite(String(repeating: "A", count: 513)))
+        XCTAssertEqual(PsyNetClient.errorKeyForCode("rate_limit"), "ui.psynet.rate_limit")
+
+        let td = FileManager.default.temporaryDirectory.appendingPathComponent("psynet-cli-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: td, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: td) }
+
+        let caps: [String: Any] = [
+            "multiplayer": [
+                "enabled": true,
+                "uiMode": "launcher_room_browser",
+                "psynetGameId": "demo",
+                "defaultServer": "relay.example.com:27779",
+                "serverEnvVar": "DEMO_RELAY"
+            ]
+        ]
+        let epDefault = try XCTUnwrap(PsyNetClient.discoverServer(capabilities: caps, dataDir: td, env: [:]))
+        XCTAssertEqual(epDefault.source, "default")
+        XCTAssertFalse(epDefault.isCustom)
+
+        try "# comment\n127.0.0.1:27780\n".write(to: td.appendingPathComponent("psynet.txt"), atomically: true, encoding: .utf8)
+        let epFile = try XCTUnwrap(PsyNetClient.discoverServer(capabilities: caps, dataDir: td, env: [:]))
+        XCTAssertEqual(epFile.source, "file")
+        XCTAssertEqual(epFile.formatted, "127.0.0.1:27780")
+        XCTAssertTrue(epFile.isCustom)
+
+        let epEnv = try XCTUnwrap(PsyNetClient.discoverServer(capabilities: caps, dataDir: td, env: ["DEMO_RELAY": "[::1]:27781"]))
+        XCTAssertEqual(epEnv.source, "env")
+        XCTAssertEqual(epEnv.formatted, "[::1]:27781")
+        XCTAssertTrue(epEnv.isCustom)
+
+        try? FileManager.default.removeItem(at: td.appendingPathComponent("psynet.txt"))
+        var capsWithUrl = caps
+        var mpWithUrl = (caps["multiplayer"] as? [String: Any]) ?? [:]
+        mpWithUrl["serverListUrl"] = "https://example.com/psynet.txt"
+        capsWithUrl["multiplayer"] = mpWithUrl
+        let epUrl = try XCTUnwrap(PsyNetClient.discoverServer(capabilities: capsWithUrl, dataDir: td, env: [:], fetchUrl: { _ in "192.0.2.5:27782\n" }))
+        XCTAssertEqual(epUrl.source, "url")
+        XCTAssertEqual(epUrl.formatted, "192.0.2.5:27782")
+        XCTAssertTrue(epUrl.isCustom)
+
+        let disabledCaps: [String: Any] = ["multiplayer": ["enabled": false, "serverListUrl": "https://example.com/psynet.txt"]]
+        XCTAssertNil(PsyNetClient.discoverServer(capabilities: disabledCaps, dataDir: td, env: [:], fetchUrl: { _ in XCTFail("should not fetch"); return nil }))
+
+        // Mock UDP server verifying challenge-response, missing-room retry, and protocolVersion mismatch
+        let srvFd = socket(AF_INET, SOCK_DGRAM, 0)
+        XCTAssertGreaterThanOrEqual(srvFd, 0)
+        defer { close(srvFd) }
+
+        var bindAddr = sockaddr_in()
+        bindAddr.sin_family = sa_family_t(AF_INET)
+        bindAddr.sin_port = 0
+        bindAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &bindAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+
+        var actualAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actualAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(srvFd, sa, &addrLen)
+            }
+        }
+        let srvPort = Int(UInt16(bigEndian: actualAddr.sin_port))
+
+        let serverDone = expectation(description: "UDP mock server finished")
+        DispatchQueue.global().async {
+            var buf = [UInt8](repeating: 0, count: 1024)
+            var attempt = 0
+            while attempt < 2 {
+                var remote = sockaddr_storage()
+                var remoteLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let n = withUnsafeMutablePointer(to: &remote) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(srvFd, &buf, buf.count, 0, sa, &remoteLen)
+                    }
+                }
+                if n <= 0 { break }
+                let msg = String(decoding: buf[0..<n], as: UTF8.self)
+                let sendPkt: (String) -> Void = { pkt in
+                    let bytes = Array(pkt.utf8)
+                    _ = bytes.withUnsafeBytes { bptr in
+                        withUnsafePointer(to: &remote) { rptr in
+                            rptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                                sendto(srvFd, bptr.baseAddress, bytes.count, 0, sa, remoteLen)
+                            }
+                        }
+                    }
+                }
+                if msg == "PSYRELAY1|LIST3|demo" {
+                    sendPkt("PSYRELAY1|LIST_CHALLENGE|12345-67890")
+                } else if msg == "PSYRELAY1|LIST3|demo|12345-67890" {
+                    attempt += 1
+                    sendPkt("PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1|10")
+                    if attempt == 1 {
+                        sendPkt("PSYRELAY1|LIST_END|2")
+                    } else {
+                        sendPkt("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|2|20")
+                        sendPkt("PSYRELAY1|LIST_END|2")
+                    }
+                }
+            }
+            serverDone.fulfill()
+        }
+
+        let listRes = PsyNetClient.listLobbies(host: "127.0.0.1", port: srvPort, gameId: "demo", timeoutSeconds: 1.5, protocolVersion: 1)
+        wait(for: [serverDone], timeout: 3.0)
+        XCTAssertTrue(listRes.ok)
+        XCTAssertTrue(listRes.retried)
+        XCTAssertEqual(listRes.lobbies.map { $0.code }, ["ROOM1", "ROOM2"])
+        XCTAssertEqual(listRes.lobbies.map { $0.isCompatible }, [true, false])
+        XCTAssertEqual(listRes.expectedCount, 2)
+    }
 }

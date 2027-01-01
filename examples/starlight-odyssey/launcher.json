@@ -24,7 +24,8 @@
       "uiMode": "in_game_lobby",
       "psynetGameId": "starlight_demo",
       "defaultServer": "127.0.0.1:27779",
-      "serverEnvVar": "STARLIGHT_PSYNET_SERVER"
+      "serverEnvVar": "STARLIGHT_PSYNET_SERVER",
+      "protocolVersion": 1
     },
     "mods": {
       "enabled": true,

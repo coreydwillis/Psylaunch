@@ -30,7 +30,8 @@
       "uiMode": "in_game_lobby",
       "psynetGameId": "skyline_demo",
       "defaultServer": "127.0.0.1:27779",
-      "serverEnvVar": "SKYLINE_PSYNET_SERVER"
+      "serverEnvVar": "SKYLINE_PSYNET_SERVER",
+      "protocolVersion": 1
     },
     "mods": {
       "enabled": true,

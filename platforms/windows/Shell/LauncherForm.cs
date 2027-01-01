@@ -1182,7 +1182,7 @@ namespace Psylaunch.Shell
                 LayoutChrome();
                 return;
             }
-            var rawHits = SettingsSearch.Search(_manifest, q, 24);
+            var rawHits = SettingsSearch.Search(_manifest, q, Math.Max(24, _manifest.ControlsById.Count));
             var hits = new List<SearchHit>();
             foreach (var hit in rawHits)
             {

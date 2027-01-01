@@ -1157,7 +1157,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if not query:
             self.search_results_list.set_visible(False)
             return
-        raw_hits = search_settings(self.manifest, query, limit=24)
+        raw_hits = search_settings(self.manifest, query, limit=max(24, len(self.manifest.controls_by_id)))
         hits = []
         for hit in raw_hits:
             tab = self.manifest.tab_by_id(hit.tab_id)

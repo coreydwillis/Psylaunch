@@ -234,6 +234,50 @@ class LintManifestTests(unittest.TestCase):
             errors, _, _ = lint_manifest.lint_game_dir(game)
             self.assertTrue(any("not in choices" in e for e in errors), errors)
 
+    def test_hosting_rule_invalid_mode_defaults_values_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            h = json.loads((game / "hosting-options.json").read_text(encoding="utf-8"))
+            mode_id = h["modes"][0]["id"]
+            h["rules"].append(
+                {
+                    "key": "bad_choice_rule",
+                    "labelKey": h["rules"][0]["labelKey"],
+                    "type": "choice",
+                    "default": "a",
+                    "choices": [
+                        {"value": "a", "labelKey": h["rules"][0]["labelKey"]},
+                        {"value": "b", "labelKey": h["rules"][0]["labelKey"]},
+                    ],
+                    "modeDefaults": {mode_id: "not-a-choice"},
+                }
+            )
+            h["rules"].append(
+                {
+                    "key": "bad_num_rule",
+                    "labelKey": h["rules"][0]["labelKey"],
+                    "type": "number",
+                    "min": 1,
+                    "max": 10,
+                    "default": 5,
+                    "modeDefaults": {mode_id: 99},
+                }
+            )
+            h["rules"].append(
+                {
+                    "key": "bad_toggle_rule",
+                    "labelKey": h["rules"][0]["labelKey"],
+                    "type": "toggle",
+                    "default": True,
+                    "modeDefaults": {mode_id: "yes"},
+                }
+            )
+            (game / "hosting-options.json").write_text(json.dumps(h), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("bad_choice_rule" in e or ("modeDefaults" in e and "not in choices" in e) for e in errors), errors)
+            self.assertTrue(any("modeDefaults" in e and "outside [1, 10]" in e for e in errors), errors)
+            self.assertTrue(any("modeDefaults" in e and "toggle default must be a boolean" in e for e in errors), errors)
+
     def test_valid_locators_and_problem_report_log_files_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             game = _copy_demo(Path(td))

@@ -154,7 +154,7 @@ final class LauncherViewModel: ObservableObject {
         let _ = revision
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let rawHits = SettingsSearch.search(manifest: manifest, query: trimmed, limit: 24)
+        let rawHits = SettingsSearch.search(manifest: manifest, query: trimmed, limit: max(24, manifest.controlsById.count))
         var out: [SearchHit] = []
         for hit in rawHits {
             guard let tab = manifest.tab(id: hit.tabId), session.isVisible(tab.visibleWhen) else { continue }

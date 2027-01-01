@@ -415,20 +415,17 @@ def _check_hosting(
         for m in rule.get("modes") or []:
             if m not in mode_ids:
                 errors.append(f"{rloc}: references unknown mode {m!r}")
-        if isinstance(rule.get("modeDefaults"), dict):
-            for mk in rule["modeDefaults"]:
-                if mk != "*" and mk not in mode_ids:
-                    errors.append(f"{rloc}.modeDefaults: references unknown mode {mk!r}")
         _check_platform_filter(rule, rloc, f"Hosting: {label}", "Hosting Rule", errors, diffs)
         _check_envs(rule, rloc, errors)
-        if rule.get("type") == "number":
-            lo = rule.get("min")
-            hi = rule.get("max")
+        rtype = rule.get("type")
+        lo = rule.get("min")
+        hi = rule.get("max")
+        if rtype == "number":
             default = rule.get("default")
-            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+            if isinstance(lo, (int, float)) and not isinstance(lo, bool) and isinstance(hi, (int, float)) and not isinstance(hi, bool):
                 if lo > hi:
                     errors.append(f"{rloc}: min ({lo}) exceeds max ({hi})")
-                if isinstance(default, (int, float)) and not (lo <= default <= hi):
+                if isinstance(default, (int, float)) and not isinstance(default, bool) and not (lo <= default <= hi):
                     errors.append(f"{rloc}: default ({default!r}) outside [{lo}, {hi}]")
         choice_values = []
         for cidx, opt in enumerate(rule.get("choices") or []):
@@ -440,6 +437,30 @@ def _check_hosting(
                 _check_envs(opt, oloc, errors)
         if choice_values and "default" in rule and rule["default"] not in choice_values:
             errors.append(f"{rloc}: default ({rule['default']!r}) is not in choices {choice_values!r}")
+        if isinstance(rule.get("modeDefaults"), dict):
+            has_lo = isinstance(lo, (int, float)) and not isinstance(lo, bool)
+            has_hi = isinstance(hi, (int, float)) and not isinstance(hi, bool)
+            for mk, mv in rule["modeDefaults"].items():
+                if mk != "*" and mk not in mode_ids:
+                    errors.append(f"{rloc}.modeDefaults: references unknown mode {mk!r}")
+                mloc = f"{rloc}.modeDefaults[{mk!r}]"
+                if rtype == "toggle" and not isinstance(mv, bool):
+                    errors.append(f"{mloc}: toggle default must be a boolean, got {mv!r}")
+                elif rtype == "number":
+                    if not isinstance(mv, (int, float)) or isinstance(mv, bool):
+                        errors.append(f"{mloc}: number default must be numeric, got {mv!r}")
+                    elif has_lo and has_hi and not (lo <= mv <= hi):
+                        errors.append(f"{mloc}: default ({mv!r}) outside [{lo}, {hi}]")
+                    elif has_lo and mv < lo:
+                        errors.append(f"{mloc}: default ({mv!r}) below min {lo}")
+                    elif has_hi and mv > hi:
+                        errors.append(f"{mloc}: default ({mv!r}) above max {hi}")
+                elif rtype == "text" and not isinstance(mv, str):
+                    errors.append(f"{mloc}: text default must be a string, got {mv!r}")
+                if choice_values:
+                    matched = any(type(mv) is type(cv) and mv == cv if isinstance(mv, bool) or isinstance(cv, bool) else mv == cv for cv in choice_values)
+                    if not matched:
+                        errors.append(f"{mloc}: default ({mv!r}) is not in choices {choice_values!r}")
 
     for idx, mode in enumerate(hosting.get("modes") or []):
         if isinstance(mode, dict) and isinstance(mode.get("worldVisibleWhen"), dict):

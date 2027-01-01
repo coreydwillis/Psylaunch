@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,9 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango  # noqa: E402
 
 from psylaunch_core import (  # noqa: E402
+    STEAM_KEYBOARD_URI,
+    ControllerNavProcessor,
+    ControllerState,
     GameAdapterRunner,
     PreparationCoordinator,
     ReleaseUpdate,
@@ -29,6 +33,7 @@ from psylaunch_core import (  # noqa: E402
     extract_gog_installer,
     generate_problem_report,
     inspect_gog_installer,
+    is_steam_gamepad_ui,
     resolve_chosen_game_dir,
     resolve_launch_executable,
     search_settings,
@@ -37,7 +42,7 @@ from psylaunch_core import (  # noqa: E402
     write_problem_report,
 )
 from psylaunch_core.updater import ReleaseAsset, is_trusted_github_url, select_platform_asset, verify_and_download_asset  # noqa: E402
-from .controls import ControlBinding, RenderedControl, build_control_widget  # noqa: E402
+from .controls import ControlBinding, LinuxPadPoller, RenderedControl, build_control_widget  # noqa: E402
 
 SHELL_CSS = b"""
 .psylaunch-hero {
@@ -178,10 +183,18 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._hosting_controls: dict[str, RenderedControl] = {}
         self._home_rows: dict[str, tuple[Adw.ActionRow, Any]] = {}
         self._status_bar_label: Gtk.Label | None = None
+        self._controller_hints_label: Gtk.Label | None = None
+        self._pad_poller = LinuxPadPoller()
+        self._pad_nav = ControllerNavProcessor()
+        self._capturing_rebind = False
+        self._controller_connected = False
+        self._pad_source: int | None = None
 
         self._build_ui()
         self.connect("notify::is-active", self._on_active_changed)
+        self.connect("close-request", self._on_close_request)
         self._refresh_all()
+        self._pad_source = GLib.timeout_add(30, self._poll_controller)
 
     def _game_ready(self) -> bool:
         ready, _, _ = detect_game_edition_status(self.session)
@@ -257,6 +270,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._status_bar_label.add_css_class("dim-label")
         self._status_bar_label.set_visible(False)
         right_box.append(self._status_bar_label)
+
+        self._controller_hints_label = Gtk.Label(xalign=0.0, wrap=True, margin_start=16, margin_end=16, margin_bottom=8)
+        self._controller_hints_label.add_css_class("caption")
+        self._controller_hints_label.add_css_class("dim-label")
+        self._controller_hints_label.set_visible(False)
+        right_box.append(self._controller_hints_label)
 
         root_box.append(right_box)
 
@@ -641,6 +660,167 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         nav_row = self._nav_rows.get(page_id)
         if nav_row is not None and self.nav_list.get_selected_row() is not nav_row:
             self.nav_list.select_row(nav_row)
+        self._update_controller_hints()
+
+    def _update_controller_hints(self) -> None:
+        if self._controller_hints_label is None:
+            return
+        if not self._controller_connected:
+            self._controller_hints_label.set_visible(False)
+            return
+        is_home = self.stack.get_visible_child_name() == "home"
+        key = "ui.controller.hints_home" if is_home else "ui.controller.hints_pages"
+        self._controller_hints_label.set_label(self.ui.get(key, ""))
+        self._controller_hints_label.set_visible(bool(self.ui.get(key, "")))
+
+    def _on_close_request(self, _win) -> bool:
+        if self._pad_source is not None:
+            GLib.source_remove(self._pad_source)
+            self._pad_source = None
+        self._pad_poller.close()
+        return False
+
+    def _poll_controller(self) -> bool:
+        st = self._pad_poller.poll()
+        self.inject_controller_state(st)
+        return True
+
+    def inject_controller_state(
+        self,
+        state: ControllerState,
+        now_ms: int | None = None,
+        is_focused: bool | None = None,
+    ) -> list[str]:
+        if state.connected != self._controller_connected:
+            self._controller_connected = state.connected
+            self._update_controller_hints()
+        ts = int(time.monotonic() * 1000) if now_ms is None else now_ms
+        if is_focused is None:
+            active_win = self._active_toplevel()
+            focused = bool(active_win is not None and active_win.is_active())
+        else:
+            focused = is_focused
+        actions = self._pad_nav.poll(
+            state,
+            ts,
+            is_focused=focused,
+            is_game_running=(self._launch_state != "idle"),
+            is_capturing_binding=self._capturing_rebind,
+        )
+        for act in actions:
+            self.handle_controller_action(act)
+        return actions
+
+    def _active_toplevel(self) -> Gtk.Window:
+        for w in Gtk.Window.list_toplevels():
+            if w is not self and w.get_visible() and w.is_active():
+                return w
+        for w in Gtk.Window.list_toplevels():
+            if w is not self and w.get_visible() and w.get_transient_for() is self:
+                return w
+        return self
+
+    @staticmethod
+    def _find_ancestor_of_type(widget: Gtk.Widget | None, cls: type) -> Any:
+        cur = widget
+        for _ in range(6):
+            if cur is None:
+                return None
+            if isinstance(cur, cls):
+                return cur
+            cur = cur.get_parent()
+        return None
+
+    def handle_controller_action(self, action: str) -> None:
+        win = self._active_toplevel()
+        focused = win.get_focus()
+        if action in ("move_up", "move_down"):
+            direction = Gtk.DirectionType.TAB_BACKWARD if action == "move_up" else Gtk.DirectionType.TAB_FORWARD
+            if not win.child_focus(direction):
+                win.set_focus(None)
+                win.child_focus(direction)
+            return
+
+        if action in ("move_left", "move_right"):
+            delta = 1 if action == "move_right" else -1
+            scale = self._find_ancestor_of_type(focused, Gtk.Scale)
+            if scale is not None:
+                adj = scale.get_adjustment()
+                step = adj.get_step_increment() or max(1.0, (adj.get_upper() - adj.get_lower()) / 20.0)
+                val = max(adj.get_lower(), min(adj.get_upper(), adj.get_value() + delta * step))
+                scale.set_value(val)
+                return
+            sw = self._find_ancestor_of_type(focused, Gtk.Switch)
+            if sw is not None:
+                sw.set_active(delta > 0)
+                return
+            dd = self._find_ancestor_of_type(focused, Gtk.DropDown)
+            if dd is not None:
+                model = dd.get_model()
+                if model is not None:
+                    n = model.get_n_items()
+                    if n > 0:
+                        dd.set_selected(max(0, min(n - 1, dd.get_selected() + delta)))
+                return
+            sb = self._find_ancestor_of_type(focused, Gtk.SpinButton)
+            if sb is not None:
+                adj = sb.get_adjustment()
+                step = adj.get_step_increment() or 1.0
+                sb.set_value(max(adj.get_lower(), min(adj.get_upper(), sb.get_value() + delta * step)))
+                return
+            direction = Gtk.DirectionType.TAB_BACKWARD if delta < 0 else Gtk.DirectionType.TAB_FORWARD
+            win.child_focus(direction)
+            return
+
+        if action == "select":
+            if isinstance(focused, Gtk.Entry) or isinstance(focused, Gtk.SearchEntry):
+                if is_steam_gamepad_ui():
+                    try:
+                        Gio.AppInfo.launch_default_for_uri(STEAM_KEYBOARD_URI, None)
+                    except GLib.Error:
+                        pass
+                return
+            if isinstance(focused, Gtk.Switch):
+                focused.set_active(not focused.get_active())
+                return
+            if isinstance(focused, Gtk.CheckButton):
+                focused.set_active(not focused.get_active())
+                return
+            if isinstance(focused, (Gtk.Button, Gtk.ToggleButton, Gtk.DropDown, Gtk.ListBoxRow)):
+                focused.activate()
+                return
+            arow = self._find_ancestor_of_type(focused, Adw.ActionRow)
+            if arow is not None:
+                arow.activate()
+            return
+
+        if action == "back":
+            if win is not self:
+                win.close()
+            elif self.stack.get_visible_child_name() != "home":
+                self.show_page("home")
+                self.launch_btn.grab_focus()
+            return
+
+        if action in ("page_prev", "page_next"):
+            if win is not self or self.stack.get_visible_child_name() == "home" or not self.manifest.tabs:
+                return
+            tab_ids = [t.id for t in self.manifest.tabs if self.session.is_visible(t.visible_when)]
+            if not tab_ids:
+                return
+            cur = self.stack.get_visible_child_name()
+            idx = tab_ids.index(cur) if cur in tab_ids else 0
+            nxt = tab_ids[(idx + (-1 if action == "page_prev" else 1)) % len(tab_ids)]
+            self.show_page(nxt)
+            page_widget = self.stack.get_child_by_name(nxt)
+            if page_widget is not None:
+                page_widget.child_focus(Gtk.DirectionType.TAB_FORWARD)
+            return
+
+        if action == "launch":
+            if win is self and self._launch_state == "idle":
+                self._start_game()
+            return
 
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
         while (child := self.search_results_list.get_first_child()) is not None:

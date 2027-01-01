@@ -293,6 +293,22 @@ struct MainLauncherView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
             }
+
+            if vm.controllerConnected {
+                let hintKey = vm.activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages"
+                let hintText = vm.ui(hintKey)
+                if !hintText.isEmpty {
+                    Divider()
+                    HStack {
+                        Text(hintText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 6)
+                }
+            }
         }
     }
 

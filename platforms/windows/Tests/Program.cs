@@ -1144,6 +1144,28 @@ namespace PsylaunchTests
             Console.WriteLine("PASS canonical_input_names_and_rebind_conflicts");
         }
 
+        static void TestControllerNavProcessor()
+        {
+            var nav = new ControllerNavProcessor();
+            Assert(nav.Poll(new ControllerState(false, new[] { "a" }), 0).Count == 0, "disconnected ignored");
+            Assert(nav.Poll(new ControllerState(true, new[] { "a" }), 10, isFocused: false).Count == 0, "unfocused ignored");
+            Assert(nav.Poll(new ControllerState(true, new[] { "a" }), 20, isGameRunning: true).Count == 0, "running ignored");
+            Assert(nav.Poll(new ControllerState(true, new[] { "a" }), 30, isCapturingBinding: true).Count == 0, "capturing ignored");
+            Assert(nav.Poll(new ControllerState(true, null), 50).Count == 0, "release");
+
+            var a1 = nav.Poll(new ControllerState(true, new[] { "a" }), 100);
+            Assert(a1.Count == 1 && a1[0] == "select", "A should emit select");
+            Assert(nav.Poll(new ControllerState(true, new[] { "a" }), 130).Count == 0, "held A should not repeat");
+            var a2 = nav.Poll(new ControllerState(true, null, 0.3, 0.8), 200);
+            Assert(a2.Count == 1 && a2[0] == "move_down", "stick down should emit move_down");
+            Assert(nav.Poll(new ControllerState(true, null, 0.3, 0.8), 400).Count == 0, "before repeat delay");
+            var a3 = nav.Poll(new ControllerState(true, null, 0.3, 0.8), 600);
+            Assert(a3.Count == 1 && a3[0] == "move_down", "after repeat delay");
+            var a4 = nav.Poll(new ControllerState(true, new[] { "lb", "start" }), 700);
+            Assert(a4.Count == 2 && a4[0] == "page_prev" && a4[1] == "launch", "lb + start");
+            Console.WriteLine("PASS controller_nav_processor");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1182,6 +1204,7 @@ namespace PsylaunchTests
                 TestPsyNetFilesAndProductTheme(root, demoDir, stdPath);
                 TestI18nLocaleFallbackAndSearch(demoDir, stdPath);
                 TestCanonicalInputNamesAndRebindConflicts();
+                TestControllerNavProcessor();
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

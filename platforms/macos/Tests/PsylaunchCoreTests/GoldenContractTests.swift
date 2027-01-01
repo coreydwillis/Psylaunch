@@ -682,4 +682,23 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(applied["jump"]?["keyboard"], "KeyW")
         XCTAssertEqual(InputNames.defaultBindingsMap(actions)["jump"]?["keyboard"], "Space")
     }
+
+    func testControllerNavProcessor() {
+        let nav = ControllerNavProcessor()
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: false, buttons: ["a"]), nowMs: 0), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: ["a"]), nowMs: 10, isFocused: false), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: ["a"]), nowMs: 20, isGameRunning: true), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: ["a"]), nowMs: 30, isCapturingBinding: true), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: []), nowMs: 50), [])
+
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: ["a"]), nowMs: 100), [.select])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: ["a"]), nowMs: 130), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, lx: 0.3, ly: 0.8), nowMs: 200), [.moveDown])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, lx: 0.3, ly: 0.8), nowMs: 400), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, lx: 0.3, ly: 0.8), nowMs: 600), [.moveDown])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: ["lb", "start"]), nowMs: 700), [.pagePrev, .launch])
+
+        XCTAssertTrue(ControllerNavProcessor.isSteamGamepadUI(env: ["SteamDeck": "1"]))
+        XCTAssertFalse(ControllerNavProcessor.isSteamGamepadUI(env: [:]))
+    }
 }

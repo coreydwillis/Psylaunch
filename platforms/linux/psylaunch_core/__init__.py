@@ -64,6 +64,12 @@ from .installer import (
     validate_archive_entry_path,
     verify_game_edition,
 )
+from .controller_nav import (
+    STEAM_KEYBOARD_URI,
+    ControllerNavProcessor,
+    ControllerState,
+    is_steam_gamepad_ui,
+)
 from .preparation import PreparationCoordinator, PreparationResult, cleanup_partial_outputs
 from .problem_report import generate_problem_report, redact_report_text, write_problem_report
 from .search import SearchHit, search_settings, words

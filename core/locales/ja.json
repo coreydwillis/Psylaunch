@@ -77,6 +77,8 @@
     "ui.update.rolled_back": "起動失敗が続いたため、以前のバージョンへロールバックしました。",
     "ui.update.rollback_failed": "自動ロールバックに失敗しました。https://github.com/{repo}/releases から再インストールするか、インストール確認後に {state_path} を削除してください。",
     "ui.display.unavailable_suffix": "{label} (このディスプレイでは利用不可)",
+    "ui.controller.hints_home": "十字キー/スティック: 移動   A/✕: 決定   Start/Options: 起動",
+    "ui.controller.hints_pages": "十字キー/スティック: 移動/調整   A/✕: 決定   B/○: 戻る   LB/RB: ページ   Start/Options: 起動",
     "std.display.resolution.title": {
       "text": "解像度",
       "keywords": ["画面", "サイズ", "解像度"]

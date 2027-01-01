@@ -454,6 +454,7 @@ struct RebindSheetView: View {
     }
 
     private func startCapture(action: String, slot: String) {
+        vm.isCapturingRebind = true
         capturingKey = "\(action):\(slot)"
         statusText = vm.ui("ui.rebind.press_prompt")
         captureController.start(
@@ -468,6 +469,7 @@ struct RebindSheetView: View {
     }
 
     private func stopCapture() {
+        vm.isCapturingRebind = false
         captureController.stop()
         capturingKey = nil
     }
@@ -566,7 +568,13 @@ struct RebindSheetView: View {
         }
         .padding(20)
         .frame(minWidth: 460)
-        .onAppear { loadBindings() }
-        .onDisappear { stopCapture() }
+        .onAppear {
+            loadBindings()
+            vm.rebindDismissHandler = { dismiss() }
+        }
+        .onDisappear {
+            stopCapture()
+            vm.rebindDismissHandler = nil
+        }
     }
 }

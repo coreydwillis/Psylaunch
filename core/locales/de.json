@@ -77,6 +77,8 @@
     "ui.update.rolled_back": "Psylaunch hat ein früheres Update nach wiederholten Startfehlern zurückgesetzt.",
     "ui.update.rollback_failed": "Psylaunch konnte ein fehlgeschlagenes Update nicht automatisch zurücksetzen. Installiere von https://github.com/{repo}/releases neu oder entferne {state_path} nach Überprüfung deiner Installation.",
     "ui.display.unavailable_suffix": "{label} (auf diesem Display nicht verfügbar)",
+    "ui.controller.hints_home": "Steuerkreuz/Stick: Bewegen   A/Kreuz: Auswählen   Start/Options: Starten",
+    "ui.controller.hints_pages": "Steuerkreuz/Stick: Bewegen/Ändern   A/Kreuz: Auswählen   B/Kreis: Zurück   LB/RB: Seiten   Start/Options: Starten",
     "std.display.resolution.title": {
       "text": "Auflösung",
       "keywords": ["bildschirm", "größe", "breite", "höhe"]

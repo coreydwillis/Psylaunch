@@ -580,6 +580,99 @@ class _LinuxPadCapture:
         self._fds.clear()
 
 
+class LinuxPadPoller:
+    """Non-blocking Linux /dev/input/js* state poller for UI controller navigation."""
+
+    def __init__(self) -> None:
+        self._fds: dict[int, tuple[set[str], float, float, float, float]] = {}
+        self._scan_ticks = 0
+
+    def _scan_devices(self) -> None:
+        if self._fds:
+            return
+        for idx in range(4):
+            dev = f"/dev/input/js{idx}"
+            try:
+                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0)
+            except OSError:
+                continue
+
+    def poll(self):
+        from psylaunch_core.controller_nav import ControllerState
+
+        self._scan_ticks += 1
+        if not self._fds and (self._scan_ticks == 1 or self._scan_ticks % 33 == 0):
+            self._scan_devices()
+        if not self._fds:
+            return ControllerState(connected=False)
+
+        btn_map = {0: "a", 1: "b", 4: "lb", 5: "rb", 7: "start"}
+        all_buttons: set[str] = set()
+        lx = 0.0
+        ly = 0.0
+        for fd in list(self._fds.keys()):
+            btns, flx, fly, dx, dy = self._fds[fd]
+            while True:
+                try:
+                    raw = os.read(fd, 8)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    self._fds.pop(fd, None)
+                    btns = set()
+                    break
+                if len(raw) < 8:
+                    break
+                _ts, value, etype, number = struct.unpack("<IhBB", raw)
+                base_type = etype & ~0x80
+                if base_type == 0x01:
+                    bname = btn_map.get(number)
+                    if bname:
+                        if value:
+                            btns.add(bname)
+                        else:
+                            btns.discard(bname)
+                elif base_type == 0x02:
+                    norm = max(-1.0, min(1.0, value / 32767.0))
+                    if number == 0:
+                        flx = norm
+                    elif number == 1:
+                        fly = norm
+                    elif number == 6:
+                        dx = norm
+                    elif number == 7:
+                        dy = norm
+            if fd in self._fds:
+                self._fds[fd] = (btns, flx, fly, dx, dy)
+                all_buttons.update(btns)
+                if dx < -0.5:
+                    all_buttons.add("left")
+                elif dx > 0.5:
+                    all_buttons.add("right")
+                if dy < -0.5:
+                    all_buttons.add("up")
+                elif dy > 0.5:
+                    all_buttons.add("down")
+                if abs(flx) > abs(lx):
+                    lx = flx
+                if abs(fly) > abs(ly):
+                    ly = fly
+        return ControllerState(connected=bool(self._fds), buttons=frozenset(all_buttons), lx=lx, ly=ly)
+
+    def close(self) -> None:
+        for fd in list(self._fds.keys()):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._fds.clear()
+
+
 def _open_rebind_dialog(
     parent_window: Gtk.Window,
     binding: ControlBinding,
@@ -642,6 +735,7 @@ def _open_rebind_dialog(
         return display_label(val) if val else ui["ui.rebind.unbound"]
 
     def _stop_capture() -> None:
+        setattr(parent_window, "_capturing_rebind", False)
         pad_cap.stop()
         for w, ctrl in active_ctrls:
             w.remove_controller(ctrl)
@@ -719,6 +813,7 @@ def _open_rebind_dialog(
 
                 def _start_capture(_b, act_id=aid, s=slot, button=btn) -> None:
                     _stop_capture()
+                    setattr(parent_window, "_capturing_rebind", True)
                     active_slot[0] = (act_id, s)
                     button.set_label("...")
                     status_lbl.set_text(ui["ui.rebind.press_prompt"])

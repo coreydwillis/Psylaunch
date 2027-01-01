@@ -31,11 +31,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(ROOT / "canaries" / "canaries.json"))
     parser.add_argument("--platform", choices=("linux", "macos", "windows"), default="linux")
     parser.add_argument("--bin", default=None, help="Path to platform shell binary (for macos/windows)")
+    parser.add_argument("--checkouts-dir", default=str(ROOT / ".canary-checkouts"), help="Base directory containing checked-out github canaries")
     parser.add_argument("--out-dir", default="canary-out")
     args = parser.parse_args(argv)
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    checkouts_dir = Path(args.checkouts_dir).resolve()
     canaries = load_canaries(Path(args.config))
     if not canaries:
         print("No enabled Gate 5 canaries configured.")
@@ -43,12 +45,14 @@ def main(argv: list[str] | None = None) -> int:
 
     for entry in canaries:
         cid = entry["id"]
-        mdir = Path(entry["manifestDir"])
-        if not mdir.is_absolute():
-            mdir = (ROOT / mdir).resolve()
+        if entry.get("type") == "github":
+            mdir = (checkouts_dir / cid / entry["manifestDir"]).resolve()
+        else:
+            mdir = Path(entry["manifestDir"])
+            if not mdir.is_absolute():
+                mdir = (ROOT / mdir).resolve()
         if not (mdir / "launcher.json").is_file():
-            print(f"Skipping {cid}: {mdir / 'launcher.json'} not present")
-            continue
+            raise FileNotFoundError(f"Enabled Gate 5 canary {cid} missing manifest: {mdir / 'launcher.json'}")
 
         print(f"=== Gate 5 Canary: {cid} ({args.platform}) ===")
         run_canary_lint(mdir)

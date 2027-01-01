@@ -22,7 +22,7 @@
       "commit": "0000000000000000000000000000000000000000",
       "manifestDir": "launcher/psylaunch",
       "enabled": false,
-      "notes": "Enable with pinned commit SHA once brain-tumbler Psylaunch manifest lands on branch"
+      "notes": "Staged placeholder: replace zero commit with pinned SHA and set enabled=true once brain-tumbler Psylaunch manifest lands"
     },
     {
       "id": "dcote-launcher",
@@ -31,7 +31,7 @@
       "commit": "0000000000000000000000000000000000000000",
       "manifestDir": "launcher/psylaunch",
       "enabled": false,
-      "notes": "Enable with pinned commit SHA once DCotE-Launcher Psylaunch manifest lands on branch"
+      "notes": "Staged placeholder: replace zero commit with pinned SHA and set enabled=true once DCotE-Launcher Psylaunch manifest lands"
     }
   ]
 }

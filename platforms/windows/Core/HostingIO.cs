@@ -361,7 +361,12 @@ namespace Psylaunch
                 long pLong, mpLong, verLong, pingLong;
                 int players = (item.TryGetValue("players", out val) && TryGetExactInt(val, out pLong)) ? (int)Math.Max(0, Math.Min(999, pLong)) : 0;
                 int maxPlayers = (item.TryGetValue("maxPlayers", out val) && TryGetExactInt(val, out mpLong)) ? (int)Math.Max(1, Math.Min(999, mpLong)) : 4;
-                int ver = (item.TryGetValue("version", out val) && TryGetExactInt(val, out verLong) && verLong >= 1 && verLong <= int.MaxValue) ? (int)verLong : protocolVersion;
+                object verRaw = null;
+                int ver = protocolVersion;
+                if (item.TryGetValue("version", out verRaw) && TryGetExactInt(verRaw, out verLong) && verLong >= 1 && verLong <= int.MaxValue)
+                    ver = (int)verLong;
+                else if (item.TryGetValue("protocolVersion", out verRaw) && TryGetExactInt(verRaw, out verLong) && verLong >= 1 && verLong <= int.MaxValue)
+                    ver = (int)verLong;
                 int ping = (item.TryGetValue("pingMs", out val) && TryGetExactInt(val, out pingLong) && pingLong >= 0 && pingLong <= int.MaxValue) ? (int)pingLong : 0;
                 bool hasPw = item.TryGetValue("hasPassword", out val) && (val is bool) && (bool)val;
                 string serverName = item.TryGetValue("serverName", out val) ? CleanText(val, 64) : "";
@@ -380,6 +385,7 @@ namespace Psylaunch
                     Version = ver,
                     PingMs = ping,
                     IsCompatible = (ver == protocolVersion),
+                    IsLan = true,
                 });
             }
             return outList;

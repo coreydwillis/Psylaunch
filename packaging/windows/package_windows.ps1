@@ -18,7 +18,11 @@ if (-not (Test-Path $stringsPath)) { $stringsPath = Join-Path $ManifestDir "stri
 $appName = $productId
 if (Test-Path $stringsPath) {
     $strings = Get-Content $stringsPath -Raw | ConvertFrom-Json
-    if ($strings.$nameKey) { $appName = $strings.$nameKey }
+    if ($strings.strings -and $strings.strings.$nameKey) {
+        $appName = $strings.strings.$nameKey
+    } elseif ($strings.$nameKey) {
+        $appName = $strings.$nameKey
+    }
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -70,24 +74,34 @@ Copy-Item -Path (Join-Path $PsylaunchDir "THIRD_PARTY_NOTICES.md") -Destination 
 
 # URI scheme and Discord join registration helpers
 $uriScheme = $manifest.product.uriScheme
-if ($uriScheme) {
+$discordId = $manifest.product.discordAppId
+if (-not $discordId -and $manifest.capabilities -and $manifest.capabilities.multiplayer) {
+    $discordId = $manifest.capabilities.multiplayer.discordAppId
+}
+$schemes = @()
+if ($uriScheme) { $schemes += [string]$uriScheme }
+if ($discordId) { $schemes += "discord-$discordId" }
+if ($schemes.Count -gt 0) {
     $escapedExe = $exeOut.Replace("\", "\\")
-    @"
-Windows Registry Editor Version 5.00
-
-[HKEY_CURRENT_USER\Software\Classes\$uriScheme]
-@="URL:$appName Protocol"
-"URL Protocol"=""
-
-[HKEY_CURRENT_USER\Software\Classes\$uriScheme\shell\open\command]
-@="\"$escapedExe\" \"%1\""
-"@ | Set-Content -Path (Join-Path $stageDir "register_uri_scheme.reg") -Encoding UTF8
-
-    @"
-Windows Registry Editor Version 5.00
-
-[-HKEY_CURRENT_USER\Software\Classes\$uriScheme]
-"@ | Set-Content -Path (Join-Path $stageDir "unregister_uri_scheme.reg") -Encoding UTF8
+    $regLines = @("Windows Registry Editor Version 5.00", "")
+    $unregLines = @("Windows Registry Editor Version 5.00", "")
+    $cmdLines = @("@echo off", "set `"EXE=%~dp0$exeName`"")
+    foreach ($sch in $schemes) {
+        $regLines += "[HKEY_CURRENT_USER\Software\Classes\$sch]"
+        $regLines += "@=`"URL:$appName Protocol`""
+        $regLines += "`"URL Protocol`"=`"`""
+        $regLines += ""
+        $regLines += "[HKEY_CURRENT_USER\Software\Classes\$sch\shell\open\command]"
+        $regLines += "@=`"\`"$escapedExe\`" \`"%1\`"`""
+        $regLines += ""
+        $unregLines += "[-HKEY_CURRENT_USER\Software\Classes\$sch]"
+        $cmdLines += "reg add `"HKCU\Software\Classes\$sch`" /ve /d `"URL:$appName Protocol`" /f"
+        $cmdLines += "reg add `"HKCU\Software\Classes\$sch`" /v `"URL Protocol`" /d `"`" /f"
+        $cmdLines += "reg add `"HKCU\Software\Classes\$sch\shell\open\command`" /ve /d `"\`"%EXE%\`" \`"%1\`"`" /f"
+    }
+    ($regLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "register_uri_scheme.reg") -Encoding UTF8
+    ($unregLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "unregister_uri_scheme.reg") -Encoding UTF8
+    ($cmdLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "register_uri_scheme.cmd") -Encoding ASCII
 }
 
 # Optional Authenticode signing placeholder:

@@ -16,15 +16,27 @@ case "$ARCH" in
 esac
 
 eval "$(/usr/bin/python3 - "$MANIFEST_DIR" <<'PY'
-import json, pathlib, shlex, sys
+import html, json, pathlib, shlex, sys
 mdir = pathlib.Path(sys.argv[1])
 m = json.loads((mdir / "launcher.json").read_text(encoding="utf-8"))
 p = m["product"]
+name_key = p.get("nameKey", "")
+display_name = p["id"]
+for rel in ("uiStrings/strings.json", "strings.json"):
+    spath = mdir / rel
+    if spath.is_file():
+        sdoc = json.loads(spath.read_text(encoding="utf-8"))
+        table = sdoc.get("strings", sdoc) if isinstance(sdoc, dict) else {}
+        if isinstance(table, dict) and isinstance(table.get(name_key), str) and table[name_key].strip():
+            display_name = table[name_key].strip()
+        break
+discord_id = str(p.get("discordAppId") or m.get("capabilities", {}).get("multiplayer", {}).get("discordAppId", "") or "")
 print("PRODUCT_ID=" + shlex.quote(p["id"]))
+print("DISPLAY_NAME_XML=" + shlex.quote(html.escape(display_name, quote=False)))
 print("APP_ID=" + shlex.quote(p["appId"]))
 print("VERSION=" + shlex.quote(p["version"]))
 print("URI_SCHEME=" + shlex.quote(p.get("uriScheme", "")))
-print("DISCORD_ID=" + shlex.quote(str(m.get("capabilities", {}).get("multiplayer", {}).get("discordAppId", ""))))
+print("DISCORD_ID=" + shlex.quote(discord_id))
 PY
 )"
 
@@ -43,6 +55,12 @@ cp "$PSYLAUNCH_DIR/core/std_controls.json" "$APP_BUNDLE/Contents/Resources/std_c
 cp "$PSYLAUNCH_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 cp "$PSYLAUNCH_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
+ICON_XML=""
+if [ -f "$MANIFEST_DIR/icon.icns" ]; then
+  cp "$MANIFEST_DIR/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
+  ICON_XML="<key>CFBundleIconFile</key><string>icon.icns</string>"
+fi
+
 URL_SCHEMES_XML=""
 if [ -n "$URI_SCHEME" ] || [ -n "$DISCORD_ID" ]; then
   SCHEMES=""
@@ -59,9 +77,12 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>${PRODUCT_ID}</string>
   <key>CFBundleIdentifier</key><string>${APP_ID}</string>
   <key>CFBundleName</key><string>${PRODUCT_ID}</string>
+  <key>CFBundleDisplayName</key><string>${DISPLAY_NAME_XML}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSLocalNetworkUsageDescription</key><string>${DISPLAY_NAME_XML} discovers and connects to local multiplayer rooms on your network.</string>
+  ${ICON_XML}
   ${URL_SCHEMES_XML}
 </dict>
 </plist>

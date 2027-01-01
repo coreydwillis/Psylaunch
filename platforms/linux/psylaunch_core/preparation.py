@@ -99,7 +99,7 @@ class PreparationCoordinator:
                 settings=settings,
                 payload=payload,
                 secrets=secrets,
-                timeout_ms=timeout_ms,
+                timeout_ms=timeout_ms if timeout_ms is not None else 600_000,
                 cancel_event=self._cancel_event,
                 on_progress=_handle_progress,
             )

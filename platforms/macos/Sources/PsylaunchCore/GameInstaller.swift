@@ -464,7 +464,7 @@ public enum GameInstaller {
         if !isDir.boolValue {
             let low = url.lastPathComponent.lowercased()
             if low.hasPrefix(prefix) && low.hasSuffix(".exe") { exe = url }
-        } else if let entries = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        } else if let entries = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending }) {
             for e in entries {
                 let low = e.lastPathComponent.lowercased()
                 if low.hasPrefix(prefix) && low.hasSuffix(".exe") {

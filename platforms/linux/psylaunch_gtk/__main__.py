@@ -87,7 +87,7 @@ def prepare_runtime_dirs(
         if state.game_dir:
             game_dir = Path(state.game_dir)
         elif non_interactive:
-            verified = discover_game_installs(manifest, runner=runner)
+            verified = discover_game_installs(manifest, adapter_runner=runner, data_dir=data_dir)
             if len(verified) == 1:
                 game_dir = verified[0].path.resolve()
                 state.set_game_dir(str(game_dir))
@@ -202,8 +202,19 @@ def main(argv: list[str] | None = None) -> int:
     env_name = args.environment or detect_environment()
 
     req_locale = args.locale
-    if not req_locale and args.data_dir:
-        req_locale = LauncherState(Path(args.data_dir)).language
+    if not req_locale:
+        if args.data_dir:
+            req_locale = LauncherState(Path(args.data_dir)).language
+        elif not is_demo:
+            try:
+                raw_m = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+                pid = str((raw_m.get("product") or {}).get("id") or "psylaunch")
+                xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+                default_dd = (Path(xdg) / "psylaunch" / pid).resolve()
+                if default_dd.is_dir():
+                    req_locale = LauncherState(default_dd).language
+            except Exception:
+                pass
     manifest = load_manifest(manifest_dir, platform="linux", environment=env_name, std_catalog_path=std_path, locale=req_locale)
     runner = build_adapter_runner(manifest)
 

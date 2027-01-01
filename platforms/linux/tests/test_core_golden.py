@@ -1192,6 +1192,145 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         self.assertEqual(len(merged), 2)
         self.assertEqual(len(sample_browser_lobbies(2)), 2)
 
+    def test_wave1_audit_regressions(self) -> None:
+        import shutil
+        import socket
+        import threading
+        import time
+        from psylaunch_core import (
+            GameAdapterRunner,
+            IniDriver,
+            PsyNetClient,
+            inspect_gog_installer,
+            parse_local_rooms,
+        )
+        from psylaunch_core.input_names import to_canonical
+        from psylaunch_core.installer import _parse_lutris_yaml_paths, has_file_markers
+
+        # 1. InputNames leftshift/rightcontrol/leftalt aliases
+        self.assertEqual(to_canonical("LeftShift"), "ShiftLeft")
+        self.assertEqual(to_canonical("RightControl"), "ControlRight")
+        self.assertEqual(to_canonical("LeftAlt"), "AltLeft")
+
+        # 2. parse_local_rooms sets is_lan=True and falls back to protocolVersion
+        rooms = parse_local_rooms(
+            [{"code": "LN9", "hostIp": "192.168.1.9", "port": 27777, "players": 1, "maxPlayers": 4, "protocolVersion": 2}],
+            protocol_version=2,
+        )
+        self.assertEqual(len(rooms), 1)
+        self.assertTrue(rooms[0].is_lan)
+        self.assertEqual(rooms[0].version, 2)
+        self.assertTrue(rooms[0].is_compatible)
+
+        # 3. Out-of-order LIST_END followed by late LOBBY packet
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.bind(("127.0.0.1", 0))
+        srv_port = srv.getsockname()[1]
+
+        def serve_ooo() -> None:
+            for _ in range(2):
+                data, addr = srv.recvfrom(1024)
+                msg = data.decode("utf-8")
+                if msg == "PSYRELAY1|LIST3|demo":
+                    srv.sendto(b"PSYRELAY1|LIST_CHALLENGE|99999-11111", addr)
+                elif msg == "PSYRELAY1|LIST3|demo|99999-11111":
+                    srv.sendto(b"PSYRELAY1|LIST_END|1", addr)
+                    time.sleep(0.02)
+                    srv.sendto(b"PSYRELAY1|LOBBY|ORD1|198.51.100.5|27777|1|4|coop|10_AIR_FILLED_TUNNELS|Host|0|US|2|15", addr)
+
+        t = threading.Thread(target=serve_ooo, daemon=True)
+        t.start()
+        try:
+            res = PsyNetClient.list_lobbies("127.0.0.1", srv_port, "demo", timeout_seconds=1.5, protocol_version=2)
+        finally:
+            t.join(timeout=2.0)
+            srv.close()
+        self.assertTrue(res.ok)
+        self.assertEqual([l.code for l in res.lobbies], ["ORD1"])
+        self.assertEqual(res.lobbies[0].level, "10_AIR_FILLED_TUNNELS")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 4. IniDriver strips UTF-8 BOM
+            ini_path = root / "bom.ini"
+            ini_path.write_bytes(b"\xef\xbb\xbf[Display]\nWidth=1280\n")
+            ini = IniDriver(ini_path)
+            self.assertEqual(ini.get_raw("Display", "Width"), "1280")
+
+            # 5. GOG installer picks descending (newest) setup exe
+            gog_dir = root / "gog"
+            gog_dir.mkdir()
+            (gog_dir / "setup_skyline_sample_1.0.exe").write_bytes(b"")
+            (gog_dir / "setup_skyline_sample_2.0.exe").write_bytes(b"")
+            (gog_dir / "setup_skyline_sample_2.0-1.bin").write_bytes(b"")
+            base_manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            info = inspect_gog_installer(gog_dir, base_manifest)
+            self.assertTrue(info.found)
+            self.assertEqual(info.installer_exe.name, "setup_skyline_sample_2.0.exe")
+
+            # 6. Case-insensitive file markers on Linux
+            gdir = root / "casegame"
+            gdir.mkdir()
+            (gdir / "SKYLINE_DATA.PAK").write_bytes(b"x")
+            ok_markers, missing = has_file_markers(gdir, base_manifest)
+            self.assertTrue(ok_markers)
+            self.assertEqual(missing, ())
+
+            # 7. Lutris YAML exe: appends both parent and grandparent
+            yml_path = root / "lutris.yml"
+            exe_file = root / "pfx" / "drive_c" / "Game" / "bin" / "game.exe"
+            exe_file.parent.mkdir(parents=True)
+            exe_file.write_bytes(b"")
+            yml_path.write_text(f"game:\n  exe: {exe_file}\n", encoding="utf-8")
+            lpaths = _parse_lutris_yaml_paths(yml_path)
+            self.assertIn(exe_file.parent, lpaths)
+            self.assertIn(exe_file.parent.parent, lpaths)
+
+            # 8. argTemplate shell splitting, short-secret leak check, and adapter set_value rollback
+            copy_dir = root / "demo_copy"
+            shutil.copytree(DEMO_DIR, copy_dir)
+            lp = copy_dir / "launcher.json"
+            doc = json.loads(lp.read_text(encoding="utf-8"))
+            doc["tabs"][0]["sections"][0]["controls"].extend([
+                {
+                    "id": "w1_multi_arg",
+                    "type": "text",
+                    "titleKey": "tab.display",
+                    "default": "1280x720",
+                    "bind": {"driver": "launch_plan", "argTemplate": "--res {value} --about"},
+                },
+                {
+                    "id": "w1_short_secret",
+                    "type": "secret",
+                    "titleKey": "tab.display",
+                    "default": "",
+                    "bind": {"driver": "launch_plan", "env": "W1_PIN"},
+                },
+                {
+                    "id": "w1_adapter_json",
+                    "type": "text",
+                    "titleKey": "tab.display",
+                    "default": "orig",
+                    "bind": {"driver": "adapter", "storage": "launcher_json", "settingKey": "w1_adp"},
+                },
+            ])
+            lp.write_text(json.dumps(doc), encoding="utf-8")
+            m2 = load_manifest(copy_dir, platform="linux", environment="native")
+            sess = RuntimeSession(m2, root / "data", root / "game")
+            sess.set_value("w1_multi_arg", "1920x1080")
+            sess.set_value("w1_short_secret", "ab")
+            plan = sess.assemble_launch_plan()
+            self.assertIn("--res", plan.args)
+            self.assertIn("1920x1080", plan.args)
+            self.assertIn("--about", plan.args)
+
+            sess.set_value("w1_adapter_json", "before")
+            failing = GameAdapterRunner(["nonexistent_psylaunch_adapter_bin_xyz"], copy_dir, "linux", "native")
+            with self.assertRaises(Exception):
+                sess.set_value("w1_adapter_json", "after", adapter_runner=failing)
+            self.assertEqual(sess.get_value("w1_adapter_json"), "before")
+
 
 if __name__ == "__main__":
     unittest.main()

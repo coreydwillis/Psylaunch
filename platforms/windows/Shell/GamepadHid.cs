@@ -523,8 +523,10 @@ namespace Psylaunch.Shell
 
                             if (isNintendo && pid == 0x2009 && !isBt)
                             {
-                                SendUsbPacketBestEffort(handle, ev, new byte[] { 0x80, 0x02 });
-                                SendUsbPacketBestEffort(handle, ev, new byte[] { 0x80, 0x04 });
+                                var hs1 = new byte[64]; hs1[0] = 0x80; hs1[1] = 0x02;
+                                var hs2 = new byte[64]; hs2[0] = 0x80; hs2[1] = 0x04;
+                                SendUsbPacketBestEffort(handle, ev, hs1);
+                                SendUsbPacketBestEffort(handle, ev, hs2);
                             }
 
                             uint readLen = (inputLen > 0 && inputLen <= buf.Length) ? (uint)inputLen : (uint)buf.Length;

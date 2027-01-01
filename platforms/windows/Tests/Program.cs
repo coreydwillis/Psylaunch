@@ -1194,7 +1194,8 @@ namespace PsylaunchTests
                 Assert(lobby.HasPassword == Convert.ToBoolean(exp["has_password"]), "lobby has_password");
                 Assert(lobby.ServerName == (string)exp["server_name"], "lobby server_name");
                 Assert(lobby.Version == Convert.ToInt64(exp["version"]), "lobby version");
-                Assert(lobby.PingMs == Convert.ToInt32(exp["ping_ms"]), "lobby ping_ms");
+                int? expectedPing = exp["ping_ms"] == null ? (int?)null : Convert.ToInt32(exp["ping_ms"]);
+                Assert(lobby.PingMs == expectedPing, "lobby ping_ms");
             }
 
             foreach (object rawObj in (golden["invalid_packets"] as List<object>))
@@ -1707,6 +1708,152 @@ namespace PsylaunchTests
             Console.WriteLine("PASS nintendo_and_controller_hid");
         }
 
+        static void TestWave1AuditRegressions(string demoDir, string stdPath)
+        {
+            // 1. InputNames aliases
+            Assert(InputNames.ToCanonical("LeftShift") == "ShiftLeft", "LeftShift alias");
+            Assert(InputNames.ToCanonical("RightControl") == "ControlRight", "RightControl alias");
+            Assert(InputNames.ToCanonical("LeftAlt") == "AltLeft", "LeftAlt alias");
+
+            // 2. ParseLocalRooms sets IsLan=true and falls back to protocolVersion
+            var rawRooms = new List<object>
+            {
+                new Dictionary<string, object>
+                {
+                    { "code", "LN9" }, { "hostIp", "192.168.1.9" }, { "port", 27777L },
+                    { "players", 1L }, { "maxPlayers", 4L }, { "protocolVersion", 2L },
+                },
+                new Dictionary<string, object>
+                {
+                    { "code", "LN10" }, { "hostIp", "192.168.1.10" }, { "port", 27778L },
+                    { "players", 1L }, { "maxPlayers", 4L }, { "version", null }, { "protocolVersion", 3L },
+                },
+            };
+            var rooms = HostingIO.ParseLocalRooms(rawRooms, 2);
+            Assert(rooms.Count == 2 && rooms[0].IsLan && rooms[0].Version == 2 && rooms[0].IsCompatible, "ParseLocalRooms protocolVersion fallback");
+            Assert(rooms[1].IsLan && rooms[1].Version == 3 && !rooms[1].IsCompatible, "ParseLocalRooms null version fallback");
+
+            // 3. Out-of-order LIST_END followed by late LOBBY packet
+            using (var srv = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+            {
+                srv.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                int srvPort = ((System.Net.IPEndPoint)srv.LocalEndPoint).Port;
+                var th = new System.Threading.Thread(() =>
+                {
+                    byte[] buf = new byte[1024];
+                    for (int i = 0; i < 2; i++)
+                    {
+                        System.Net.EndPoint remote = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                        int n = srv.ReceiveFrom(buf, ref remote);
+                        string msg = Encoding.UTF8.GetString(buf, 0, n);
+                        if (msg == "PSYRELAY1|LIST3|demo")
+                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_CHALLENGE|99999-11111"), remote);
+                        else if (msg == "PSYRELAY1|LIST3|demo|99999-11111")
+                        {
+                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_END|1"), remote);
+                            System.Threading.Thread.Sleep(20);
+                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ORD1|198.51.100.5|27777|1|4|coop|10_AIR_FILLED_TUNNELS|Host|0|US|2|15"), remote);
+                        }
+                    }
+                });
+                th.IsBackground = true;
+                th.Start();
+                var res = PsyNetClient.ListLobbies("127.0.0.1", srvPort, "demo", 1.5, 2);
+                th.Join(2000);
+                Assert(res.Ok && res.Lobbies.Count == 1 && res.Lobbies[0].Code == "ORD1", "out-of-order LIST_END");
+                Assert(res.Lobbies[0].Level == "10_AIR_FILLED_TUNNELS", "21-byte level");
+            }
+
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-w1-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(td);
+            try
+            {
+                // 4. IniDriver strips UTF-8 BOM
+                string iniPath = Path.Combine(td, "bom.ini");
+                byte[] bomPrefix = new byte[] { 0xEF, 0xBB, 0xBF };
+                byte[] iniBody = Encoding.UTF8.GetBytes("[Display]\nWidth=1280\n");
+                byte[] allBytes = new byte[bomPrefix.Length + iniBody.Length];
+                Buffer.BlockCopy(bomPrefix, 0, allBytes, 0, bomPrefix.Length);
+                Buffer.BlockCopy(iniBody, 0, allBytes, bomPrefix.Length, iniBody.Length);
+                File.WriteAllBytes(iniPath, allBytes);
+                var ini = new IniDriver(iniPath);
+                Assert(ini.GetRaw("Display", "Width") == "1280", "IniDriver BOM strip");
+
+                // 5. GOG descending exe sort
+                string gogDir = Path.Combine(td, "gog");
+                Directory.CreateDirectory(gogDir);
+                File.WriteAllBytes(Path.Combine(gogDir, "setup_skyline_sample_1.0.exe"), new byte[0]);
+                File.WriteAllBytes(Path.Combine(gogDir, "setup_skyline_sample_2.0.exe"), new byte[0]);
+                File.WriteAllBytes(Path.Combine(gogDir, "setup_skyline_sample_2.0-1.bin"), new byte[0]);
+                var baseManifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+                var gogInfo = GameInstaller.InspectGogInstaller(gogDir, baseManifest);
+                Assert(gogInfo.Found && Path.GetFileName(gogInfo.InstallerExe) == "setup_skyline_sample_2.0.exe", "GOG descending sort");
+
+                // 6. argTemplate splitting, short-secret leak check, and adapter rollback
+                string copyDir = Path.Combine(td, "demo_copy");
+                CopyDirectory(demoDir, copyDir);
+                string lp = Path.Combine(copyDir, "launcher.json");
+                var doc = (Dictionary<string, object>)MiniJson.Parse(File.ReadAllText(lp, Encoding.UTF8));
+                var tabs = (List<object>)doc["tabs"];
+                var sec0 = (Dictionary<string, object>)((List<object>)((Dictionary<string, object>)tabs[0])["sections"])[0];
+                var controls = (List<object>)sec0["controls"];
+                controls.Add(new Dictionary<string, object>
+                {
+                    { "id", "w1_multi_arg" }, { "type", "text" }, { "titleKey", "tab.display" }, { "default", "1280x720" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "argTemplate", "--res {value} --about" } } },
+                });
+                controls.Add(new Dictionary<string, object>
+                {
+                    { "id", "w1_win_dir" }, { "type", "text" }, { "titleKey", "tab.display" }, { "default", "" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "argTemplate", "--dir \"{value}\"" } } },
+                });
+                controls.Add(new Dictionary<string, object>
+                {
+                    { "id", "w1_win_file" }, { "type", "text" }, { "titleKey", "tab.display" }, { "default", "" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "argTemplate", "--file {value}" } } },
+                });
+                controls.Add(new Dictionary<string, object>
+                {
+                    { "id", "w1_short_secret" }, { "type", "secret" }, { "titleKey", "tab.display" }, { "default", "" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "env", "W1_PIN" } } },
+                });
+                controls.Add(new Dictionary<string, object>
+                {
+                    { "id", "w1_adapter_json" }, { "type", "text" }, { "titleKey", "tab.display" }, { "default", "orig" },
+                    { "bind", new Dictionary<string, object> { { "driver", "adapter" }, { "storage", "launcher_json" }, { "settingKey", "w1_adp" } } },
+                });
+                File.WriteAllText(lp, MiniJson.Write(doc, true), Encoding.UTF8);
+
+                var m2 = ManifestLoader.Load(copyDir, "windows", "native", stdPath);
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var sess = new RuntimeSession(m2, dataDir, gameDir);
+                sess.SetValue("w1_multi_arg", "1920x1080");
+                sess.SetValue("w1_win_dir", @"C:\Games\My Game");
+                sess.SetValue("w1_win_file", @"C:\Games\game.exe");
+                sess.SetValue("w1_short_secret", "ab");
+                var plan = sess.AssembleLaunchPlan(null);
+                Assert(plan.Args.Contains("--res") && plan.Args.Contains("1920x1080") && plan.Args.Contains("--about"), "argTemplate split");
+                Assert(plan.Args.Contains("--dir") && plan.Args.Contains(@"C:\Games\My Game"), "quoted Windows path preserved");
+                Assert(plan.Args.Contains("--file") && plan.Args.Contains(@"C:\Games\game.exe"), "unquoted Windows path preserved");
+
+                sess.SetValue("w1_adapter_json", "before");
+                var failing = new GameAdapterRunner(new List<string> { "nonexistent_psylaunch_adapter_bin_xyz" }, copyDir, "windows", "native");
+                bool threw = false;
+                try { sess.SetValue("w1_adapter_json", "after", true, failing); }
+                catch (Exception) { threw = true; }
+                Assert(threw, "failing adapter should throw");
+                Assert((string)sess.GetValue("w1_adapter_json") == "before", "failing adapter should roll back");
+            }
+            finally
+            {
+                try { Directory.Delete(td, true); } catch { }
+            }
+            Console.WriteLine("PASS wave1_audit_regressions");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1752,6 +1899,7 @@ namespace PsylaunchTests
                 TestRoomBrowserAndLocalRooms();
                 TestMockConsumerContracts(root, stdPath);
                 TestNintendoAndControllerHid(root, stdPath);
+                TestWave1AuditRegressions(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

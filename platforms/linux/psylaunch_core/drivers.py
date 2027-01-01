@@ -210,7 +210,7 @@ class IniDriver:
             self._mtime_ns = None
             return
         self._mtime_ns = self.path.stat().st_mtime_ns
-        raw = self.path.read_bytes().decode("utf-8")
+        raw = self.path.read_bytes().decode("utf-8-sig", errors="replace")
         self.newline = "\r\n" if "\r\n" in raw else "\n"
         normalized = raw.replace("\r\n", "\n")
         self.trailing_newline = normalized.endswith("\n")
@@ -497,7 +497,14 @@ STANDARD_DISPLAY_MODES: tuple[tuple[int, int], ...] = (
 
 
 def detect_steam_deck() -> bool:
-    return os.environ.get("SteamDeck") == "1" or os.environ.get("STEAM_DECK") == "1"
+    if os.environ.get("SteamDeck") == "1" or os.environ.get("STEAM_DECK") == "1":
+        return True
+    try:
+        vendor = Path("/sys/class/dmi/id/board_vendor").read_text(encoding="utf-8", errors="ignore").strip().lower()
+        board = Path("/sys/class/dmi/id/board_name").read_text(encoding="utf-8", errors="ignore").strip().lower()
+        return vendor == "valve" and board in ("jupiter", "galileo")
+    except OSError:
+        return False
 
 
 def detect_gamescope_size() -> tuple[int, int] | None:
@@ -977,23 +984,47 @@ class RuntimeSession:
         if driver == "adapter":
             storage = str(bind.get("storage") or "memory")
             setting_key = str(bind.get("settingKey") or control_id)
-            if ctrl.type != "secret" and storage == "launcher_json":
+            use_json = ctrl.type != "secret" and storage == "launcher_json"
+            if use_json:
+                had_prev = setting_key in self.json_store.data
+                prev_val = copy.deepcopy(self.json_store.data.get(setting_key))
                 self.json_store.set(setting_key, value, ephemeral=False)
                 if save:
                     self.json_store.save()
             else:
+                had_prev = control_id in self._memory
+                prev_val = copy.deepcopy(self._memory.get(control_id))
                 self._memory[control_id] = copy.deepcopy(value)
             runner = adapter_runner if adapter_runner is not None else self.adapter_runner
             if runner is not None:
-                res = runner.invoke(
-                    "on_setting_changed",
-                    game_dir=str(self.game_dir),
-                    data_dir=str(self.data_dir),
-                    settings=self.all_settings_snapshot(include_secrets=False),
-                    payload={"settingKey": setting_key, "value": value},
-                    secrets=self.collect_secret_values(),
-                )
+                def _rollback() -> None:
+                    if use_json:
+                        if had_prev:
+                            self.json_store.set(setting_key, prev_val, ephemeral=False)
+                        else:
+                            self.json_store.data.pop(setting_key, None)
+                        if save:
+                            self.json_store.save()
+                    else:
+                        if had_prev:
+                            self._memory[control_id] = prev_val
+                        else:
+                            self._memory.pop(control_id, None)
+
+                try:
+                    res = runner.invoke(
+                        "on_setting_changed",
+                        game_dir=str(self.game_dir),
+                        data_dir=str(self.data_dir),
+                        settings=self.all_settings_snapshot(include_secrets=False),
+                        payload={"settingKey": setting_key, "value": value},
+                        secrets=self.collect_secret_values(),
+                    )
+                except Exception:
+                    _rollback()
+                    raise
                 if not res.ok:
+                    _rollback()
                     raise RuntimeError(res.error_message or "on_setting_changed failed")
                 if isinstance(res.result, dict) and res.result.get("refreshSettings"):
                     self.reload_all_stores()
@@ -1351,14 +1382,57 @@ class RuntimeSession:
             raw_args = [str(a) for a in result.result.get("args") or []]
             cwd = str(result.result.get("cwd") or cwd)
             raw_env = {str(k): str(v) for k, v in (result.result.get("env") or {}).items()}
+            def _secret_leaked(sec_val: str, cand: str) -> bool:
+                if len(sec_val) >= 4:
+                    return sec_val in cand
+                return cand == sec_val or cand.endswith("=" + sec_val)
+
             for sec_val in secret_map.values():
                 if not sec_val:
                     continue
-                if any(sec_val in a for a in raw_args) or any(sec_val in v for v in raw_env.values()):
+                if any(_secret_leaked(sec_val, a) for a in raw_args) or any(_secret_leaked(sec_val, v) for v in raw_env.values()):
                     raise RuntimeError("Adapter launch plan leaked a secret value into args or env")
             args.extend(raw_args)
             env.update(raw_env)
             warnings.extend(str(w) for w in result.result.get("preflightWarnings") or [])
+
+        def _split_arg_template(text: str) -> list[str]:
+            tokens: list[str] = []
+            cur: list[str] = []
+            quote: str | None = None
+            has_tok = False
+            i = 0
+            while i < len(text):
+                ch = text[i]
+                if quote is not None:
+                    if ch == quote:
+                        quote = None
+                    elif ch == "\\" and quote == '"' and i + 1 < len(text):
+                        i += 1
+                        cur.append(text[i])
+                    else:
+                        cur.append(ch)
+                elif ch in ('"', "'"):
+                    quote = ch
+                    has_tok = True
+                elif ch.isspace():
+                    if has_tok or cur:
+                        tokens.append("".join(cur))
+                        cur = []
+                        has_tok = False
+                elif ch == "\\" and i + 1 < len(text):
+                    i += 1
+                    cur.append(text[i])
+                    has_tok = True
+                else:
+                    cur.append(ch)
+                    has_tok = True
+                i += 1
+            if quote is not None:
+                return [t for t in text.split() if t]
+            if has_tok or cur:
+                tokens.append("".join(cur))
+            return [t for t in tokens if t]
 
         for tab in self.manifest.tabs:
             for sec in tab.sections:
@@ -1382,8 +1456,8 @@ class RuntimeSession:
                             args.append(flag)
                     if "argTemplate" in bind and value not in (None, ""):
                         rendered = str(bind["argTemplate"]).replace("{value}", str(value))
-                        if rendered not in args:
-                            args.append(rendered)
+                        for tok in _split_arg_template(rendered):
+                            args.append(tok)
 
         return LaunchPlan(executable=executable, args=args, cwd=cwd, env=env, preflight_warnings=warnings)
 

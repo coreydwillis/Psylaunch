@@ -284,6 +284,7 @@ namespace Psylaunch
             }
             _lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
             string raw = File.ReadAllText(FilePath, Encoding.UTF8);
+            if (raw.Length > 0 && raw[0] == '\uFEFF') raw = raw.Substring(1);
             _newline = raw.Contains("\r\n") ? "\r\n" : "\n";
             string normalized = raw.Replace("\r\n", "\n");
             _trailingNewline = normalized.EndsWith("\n", StringComparison.Ordinal);
@@ -1314,26 +1315,59 @@ namespace Psylaunch
             {
                 string storage = StrProp(ctrl.Bind, "storage", "memory");
                 string settingKey = StrProp(ctrl.Bind, "settingKey", controlId);
-                if (ctrl.Type != "secret" && storage == "launcher_json")
+                bool useJson = ctrl.Type != "secret" && storage == "launcher_json";
+                bool hadPrev;
+                object prevVal = null;
+                if (useJson)
                 {
+                    hadPrev = JsonStore.Data.TryGetValue(settingKey, out prevVal);
+                    if (hadPrev) prevVal = MiniJson.DeepClone(prevVal);
                     JsonStore.Set(settingKey, value, false);
                     if (save) JsonStore.Save();
                 }
                 else
                 {
+                    hadPrev = _memory.TryGetValue(controlId, out prevVal);
+                    if (hadPrev) prevVal = MiniJson.DeepClone(prevVal);
                     _memory[controlId] = MiniJson.DeepClone(value);
                 }
                 var runner = adapterRunner ?? AdapterRunner;
                 if (runner != null)
                 {
+                    Action rollback = () =>
+                    {
+                        if (useJson)
+                        {
+                            if (hadPrev) JsonStore.Set(settingKey, prevVal, false);
+                            else JsonStore.Data.Remove(settingKey);
+                            if (save) JsonStore.Save();
+                        }
+                        else
+                        {
+                            if (hadPrev) _memory[controlId] = prevVal;
+                            else _memory.Remove(controlId);
+                        }
+                    };
                     var payload = new Dictionary<string, object>(StringComparer.Ordinal)
                     {
                         { "settingKey", settingKey },
                         { "value", value },
                     };
-                    var res = runner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
+                    AdapterResult res;
+                    try
+                    {
+                        res = runner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
+                    }
+                    catch
+                    {
+                        rollback();
+                        throw;
+                    }
                     if (!res.Ok)
+                    {
+                        rollback();
                         throw new InvalidOperationException(res.ErrorMessage ?? "on_setting_changed failed");
+                    }
                     if (res.Result != null && BoolProp(res.Result, "refreshSettings"))
                         ReloadAllStores();
                 }
@@ -1785,20 +1819,74 @@ namespace Psylaunch
                 if (res.Result.TryGetValue("env", out envObj) && envObj is IDictionary<string, object>)
                     foreach (var kv in (IDictionary<string, object>)envObj)
                         plan.Env[kv.Key] = Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
+                Func<string, string, bool> secretLeaked = (secVal, cand) =>
+                {
+                    if (cand == null) return false;
+                    if (secVal.Length >= 4) return cand.IndexOf(secVal, StringComparison.Ordinal) >= 0;
+                    return string.Equals(cand, secVal, StringComparison.Ordinal) || cand.EndsWith("=" + secVal, StringComparison.Ordinal);
+                };
                 foreach (var secVal in secretMap.Values)
                 {
                     if (string.IsNullOrEmpty(secVal)) continue;
                     foreach (var a in plan.Args)
-                        if (a != null && a.Contains(secVal))
+                        if (secretLeaked(secVal, a))
                             throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
                     foreach (var kv in plan.Env)
-                        if (kv.Value != null && kv.Value.Contains(secVal))
+                        if (secretLeaked(secVal, kv.Value))
                             throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
                 }
                 object warnObj;
                 if (res.Result.TryGetValue("preflightWarnings", out warnObj) && warnObj is IList<object>)
                     foreach (var w in (IList<object>)warnObj) plan.PreflightWarnings.Add(Convert.ToString(w, CultureInfo.InvariantCulture));
             }
+
+            Func<string, List<string>> splitArgTemplate = text =>
+            {
+                var tokens = new List<string>();
+                var cur = new StringBuilder();
+                char quote = '\0';
+                bool hasTok = false;
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char ch = text[i];
+                    if (quote != '\0')
+                    {
+                        if (ch == quote) quote = '\0';
+                        else if (ch == '\\' && quote == '"' && i + 1 < text.Length && text[i + 1] == '"') { i++; cur.Append('"'); }
+                        else cur.Append(ch);
+                    }
+                    else if (ch == '"' || ch == '\'')
+                    {
+                        quote = ch;
+                        hasTok = true;
+                    }
+                    else if (char.IsWhiteSpace(ch))
+                    {
+                        if (hasTok || cur.Length > 0)
+                        {
+                            tokens.Add(cur.ToString());
+                            cur.Length = 0;
+                            hasTok = false;
+                        }
+                    }
+                    else
+                    {
+                        cur.Append(ch);
+                        hasTok = true;
+                    }
+                }
+                if (quote != '\0')
+                {
+                    var fallback = new List<string>();
+                    foreach (var part in text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries))
+                        fallback.Add(part);
+                    return fallback;
+                }
+                if (hasTok || cur.Length > 0) tokens.Add(cur.ToString());
+                var nonEmpty = new List<string>();
+                foreach (var t in tokens) if (t.Length > 0) nonEmpty.Add(t);
+                return nonEmpty;
+            };
 
             foreach (var tab in Manifest.Tabs)
             {
@@ -1829,7 +1917,8 @@ namespace Psylaunch
                             if (!string.IsNullOrEmpty(vs))
                             {
                                 string rendered = tpl.Replace("{value}", vs);
-                                if (!plan.Args.Contains(rendered)) plan.Args.Add(rendered);
+                                foreach (var tok in splitArgTemplate(rendered))
+                                    plan.Args.Add(tok);
                             }
                         }
                     }

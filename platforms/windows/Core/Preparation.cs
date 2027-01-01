@@ -148,7 +148,7 @@ namespace Psylaunch
                     settings,
                     payload,
                     secrets,
-                    timeoutMs,
+                    timeoutMs ?? 600000,
                     (frac, msg, step) =>
                     {
                         int pct = Math.Max(0, Math.Min(100, (int)Math.Round(frac * 100.0)));

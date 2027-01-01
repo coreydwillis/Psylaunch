@@ -113,7 +113,7 @@ def import_hosting_setup(manifest: ResolvedManifest, raw_bytes: bytes) -> Hostin
     if len(raw_bytes) > HOSTING_SETUP_MAX_BYTES:
         return HostingImportResult(ok=False, error="exceeds_64kb")
     try:
-        doc = json.loads(raw_bytes.decode("utf-8"))
+        doc = json.loads(raw_bytes.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return HostingImportResult(ok=False, error="invalid_json")
     if not isinstance(doc, Mapping):
@@ -288,6 +288,8 @@ def parse_local_rooms(raw_rooms: Any, *, protocol_version: int = 1) -> list[PsyN
         p_int = max(0, min(999, players)) if isinstance(players, int) and not isinstance(players, bool) else 0
         mp_int = max(1, min(999, max_players)) if isinstance(max_players, int) and not isinstance(max_players, bool) else 4
         ver_raw = item.get("version")
+        if ver_raw is None:
+            ver_raw = item.get("protocolVersion")
         ver = ver_raw if isinstance(ver_raw, int) and not isinstance(ver_raw, bool) and ver_raw >= 1 else protocol_version
         ping_raw = item.get("pingMs")
         ping = ping_raw if isinstance(ping_raw, int) and not isinstance(ping_raw, bool) and ping_raw >= 0 else 0
@@ -306,6 +308,7 @@ def parse_local_rooms(raw_rooms: Any, *, protocol_version: int = 1) -> list[PsyN
                 version=ver,
                 ping_ms=ping,
                 is_compatible=(ver == protocol_version),
+                is_lan=True,
             )
         )
     return out

@@ -646,6 +646,7 @@ namespace Psylaunch
             {
                 var files = Directory.GetFiles(path);
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                Array.Reverse(files);
                 foreach (string f in files)
                 {
                     string low = Path.GetFileName(f).ToLowerInvariant();

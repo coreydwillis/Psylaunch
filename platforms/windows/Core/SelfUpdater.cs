@@ -275,6 +275,7 @@ namespace Psylaunch
                     return new FetchResponse { Body = body, FinalUrl = current };
                 }
 #else
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
                 var req = (HttpWebRequest)WebRequest.Create(current);
                 req.AllowAutoRedirect = false;
                 req.Timeout = 20000;
@@ -573,7 +574,8 @@ namespace Psylaunch
             "      throw 'Timed out waiting for launcher process to exit.'\r\n" +
             "    }\r\n" +
             "  }\r\n" +
-            "  $instArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR=\"' + $plan.installDir + '\"'))\r\n" +
+            "  $safeDir = ([string]$plan.installDir).Replace('\"', '')\r\n" +
+            "  $instArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART \"/DIR=' + $safeDir + '\"'\r\n" +
             "  $proc = Start-Process -FilePath $plan.installerExe -ArgumentList $instArgs -Wait -PassThru\r\n" +
             "  if ($null -ne $proc) { $exitCode = $proc.ExitCode }\r\n" +
             "} catch {\r\n" +

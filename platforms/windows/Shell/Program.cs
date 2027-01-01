@@ -239,7 +239,7 @@ namespace Psylaunch.Shell
                     }
                     else if (nonInteractive)
                     {
-                        var verified = GameInstaller.DiscoverGameInstalls(manifest, runner, dataDir);
+                        var verified = GameInstaller.DiscoverGameInstalls(manifest, null, runner, dataDir);
                         if (verified.Count == 1)
                         {
                             gameDir = verified[0].Path;

@@ -223,7 +223,7 @@ namespace Psylaunch.Shell
             string dataDir = _session.DataDir;
             var t = new System.Threading.Thread(() =>
             {
-                var verified = GameInstaller.DiscoverGameInstalls(_manifest, runner, dataDir);
+                var verified = GameInstaller.DiscoverGameInstalls(_manifest, null, runner, dataDir);
                 if (verified.Count == 0 || IsDisposed || !IsHandleCreated) return;
                 BeginInvoke((Action)(() =>
                 {

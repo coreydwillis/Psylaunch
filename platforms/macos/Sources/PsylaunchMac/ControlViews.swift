@@ -559,15 +559,6 @@ private struct NumberControlField: View {
             .onChange(of: Self.format(value)) { _, next in
                 if !isFocused && text != next { text = next }
             }
-            .onChange(of: text) { _, next in
-                guard isFocused, let parsed = Double(next.trimmingCharacters(in: .whitespaces)),
-                      parsed >= minValue, parsed <= maxValue else { return }
-                if abs(parsed - parsed.rounded()) < 1e-9 {
-                    onCommit(Int(parsed.rounded()))
-                } else {
-                    onCommit(parsed)
-                }
-            }
             .onSubmit { commitClamped() }
             .onChange(of: isFocused) { _, focused in
                 if !focused { commitClamped() }

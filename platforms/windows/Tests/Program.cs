@@ -1723,9 +1723,15 @@ namespace PsylaunchTests
                     { "code", "LN9" }, { "hostIp", "192.168.1.9" }, { "port", 27777L },
                     { "players", 1L }, { "maxPlayers", 4L }, { "protocolVersion", 2L },
                 },
+                new Dictionary<string, object>
+                {
+                    { "code", "LN10" }, { "hostIp", "192.168.1.10" }, { "port", 27778L },
+                    { "players", 1L }, { "maxPlayers", 4L }, { "version", null }, { "protocolVersion", 3L },
+                },
             };
             var rooms = HostingIO.ParseLocalRooms(rawRooms, 2);
-            Assert(rooms.Count == 1 && rooms[0].IsLan && rooms[0].Version == 2 && rooms[0].IsCompatible, "ParseLocalRooms protocolVersion fallback");
+            Assert(rooms.Count == 2 && rooms[0].IsLan && rooms[0].Version == 2 && rooms[0].IsCompatible, "ParseLocalRooms protocolVersion fallback");
+            Assert(rooms[1].IsLan && rooms[1].Version == 3 && !rooms[1].IsCompatible, "ParseLocalRooms null version fallback");
 
             // 3. Out-of-order LIST_END followed by late LOBBY packet
             using (var srv = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))

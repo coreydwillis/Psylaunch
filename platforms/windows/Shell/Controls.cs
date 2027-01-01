@@ -654,16 +654,6 @@ namespace Psylaunch.Shell
                     finally { updating = false; }
                     apply(outVal);
                 };
-                box.TextChanged += (s, e) =>
-                {
-                    if (updating) return;
-                    double parsed;
-                    if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= lo && parsed <= hi)
-                    {
-                        object outVal = Math.Abs(parsed - Math.Round(parsed)) < 1e-9 ? (object)(long)Math.Round(parsed) : parsed;
-                        apply(outVal);
-                    }
-                };
                 box.Leave += (s, e) => commitNumber();
                 box.KeyDown += (s, ke) =>
                 {

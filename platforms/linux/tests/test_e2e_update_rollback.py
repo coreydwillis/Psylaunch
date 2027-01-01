@@ -153,15 +153,32 @@ class TestE2EUpdateRollback(unittest.TestCase):
                             shutil.move(str(item), str(install_dir / item.name))
                         v2_root.rmdir()
                     self.assertEqual(json.loads((install_dir / "launcher.json").read_text())["product"]["version"], "0.2.0")
+                    v2_play = subprocess.run(
+                        [str(launcher_bin), "--data-dir", str(data_dir), "--game-dir", str(game_dir), "--play", "--dry-run"],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(v2_play.returncode, 0, v2_play.stderr)
                     tx.mark_startup_healthy()
 
                     # 4. Failed startup on next update triggers automatic rollback with settings intact
                     tx.apply_tar_swap(tar_v1, install_dir, "0.3.0-bad")
+                    # Corrupt packaged manifest so the bad update fails to start
+                    (install_dir / "launcher.json").write_text("{invalid", encoding="utf-8")
+                    bad_run = subprocess.run(
+                        [str(launcher_bin), "--data-dir", str(data_dir), "--game-dir", str(game_dir), "--play", "--dry-run"],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(bad_run.returncode, 0)
                     self.assertEqual(tx.on_startup_check(), "verifying")
                     outcome = tx.on_startup_check()
                     self.assertEqual(outcome, "rolled_back")
                     self.assertEqual(json.loads((install_dir / "launcher.json").read_text())["product"]["version"], "0.2.0")
                     self.assertEqual(json.loads((data_dir / "settings.json").read_text())["sound"]["master_volume"], 77)
+                    rb_play = subprocess.run(
+                        [str(launcher_bin), "--data-dir", str(data_dir), "--game-dir", str(game_dir), "--play", "--dry-run"],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(rb_play.returncode, 0, rb_play.stderr)
 
                     # 5. Read-only install parent fails cleanly without losing v0.2.0
                     ro_parent = td_path / "ro_parent"
@@ -174,12 +191,13 @@ class TestE2EUpdateRollback(unittest.TestCase):
                             tx.apply_tar_swap(tar_v1, ro_dir, "0.3.0")
                     finally:
                         os.chmod(ro_parent, 0o755)
+                    self.assertEqual(json.loads((ro_dir / "launcher.json").read_text())["product"]["version"], "0.2.0")
                 finally:
                     httpd.shutdown()
 
     def test_readonly_and_system_install_modes(self) -> None:
         self.assertFalse(detect_install_mode(Path("/usr/bin/psylaunch")).can_self_install)
-        self.assertFalse(detect_install_mode(Path("/app/bin/psylaunch")).can_self_install)
+        self.assertFalse(detect_install_mode(Path("/app/bin/psylaunch"), flatpak_marker_exists=True).can_self_install)
 
 
 if __name__ == "__main__":

@@ -76,6 +76,8 @@ namespace Psylaunch.Shell
             Height = Theme.S(60);
         }
 
+        public void PerformClick() { if (Enabled) OnClick(EventArgs.Empty); }
+
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnKeyDown(KeyEventArgs e)

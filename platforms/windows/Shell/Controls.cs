@@ -671,8 +671,9 @@ namespace Psylaunch.Shell
             return Math.Max(Theme.S(22), y);
         }
 
-        static class GamepadPoller
+        internal static class GamepadPoller
         {
+            public static bool IsCapturingRebind;
             [StructLayout(LayoutKind.Sequential)]
             struct XInputGamepad
             {
@@ -715,6 +716,69 @@ namespace Psylaunch.Shell
 
             [DllImport("winmm.dll", EntryPoint = "joyGetPosEx")]
             static extern uint JoyGetPosEx(uint uJoyID, ref JoyInfoEx pji);
+
+            public static ControllerState PollControllerState()
+            {
+                var buttons = new HashSet<string>(StringComparer.Ordinal);
+                double lx = 0.0, ly = 0.0;
+                bool connected = false;
+                try
+                {
+                    for (uint i = 0; i < 4; i++)
+                    {
+                        XInputState state;
+                        if (XInputGetState(i, out state) != 0) continue;
+                        connected = true;
+                        ushort b = state.Gamepad.wButtons;
+                        if ((b & 0x0001) != 0) buttons.Add("up");
+                        if ((b & 0x0002) != 0) buttons.Add("down");
+                        if ((b & 0x0004) != 0) buttons.Add("left");
+                        if ((b & 0x0008) != 0) buttons.Add("right");
+                        if ((b & 0x1000) != 0) buttons.Add("a");
+                        if ((b & 0x2000) != 0) buttons.Add("b");
+                        if ((b & 0x0100) != 0) buttons.Add("lb");
+                        if ((b & 0x0200) != 0) buttons.Add("rb");
+                        if ((b & 0x0010) != 0) buttons.Add("start");
+                        double nx = state.Gamepad.sThumbLX / 32768.0;
+                        double ny = -state.Gamepad.sThumbLY / 32768.0;
+                        if (Math.Abs(nx) > Math.Abs(lx)) lx = nx;
+                        if (Math.Abs(ny) > Math.Abs(ly)) ly = ny;
+                    }
+                    if (connected) return new ControllerState(true, buttons, lx, ly);
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+
+                try
+                {
+                    for (uint id = 0; id < 4; id++)
+                    {
+                        var info = new JoyInfoEx { dwSize = (uint)Marshal.SizeOf(typeof(JoyInfoEx)), dwFlags = 0xFF };
+                        if (JoyGetPosEx(id, ref info) != 0) continue;
+                        connected = true;
+                        if ((info.dwButtons & 1u) != 0) buttons.Add("a");
+                        if ((info.dwButtons & 2u) != 0) buttons.Add("b");
+                        if ((info.dwButtons & 16u) != 0) buttons.Add("lb");
+                        if ((info.dwButtons & 32u) != 0) buttons.Add("rb");
+                        if ((info.dwButtons & 128u) != 0) buttons.Add("start");
+                        if (info.dwPOV != 0xFFFF && info.dwPOV < 36000)
+                        {
+                            uint pov = info.dwPOV;
+                            if (pov <= 4500 || pov >= 31500) buttons.Add("up");
+                            if (pov >= 4500 && pov <= 13500) buttons.Add("right");
+                            if (pov >= 13500 && pov <= 22500) buttons.Add("down");
+                            if (pov >= 22500 && pov <= 31500) buttons.Add("left");
+                        }
+                        double nx = (info.dwXpos - 32768.0) / 32768.0;
+                        double ny = (info.dwYpos - 32768.0) / 32768.0;
+                        if (Math.Abs(nx) > Math.Abs(lx)) lx = nx;
+                        if (Math.Abs(ny) > Math.Abs(ly)) ly = ny;
+                    }
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                return new ControllerState(connected, buttons, lx, ly);
+            }
 
             public static List<string> GetPressedButtons()
             {
@@ -899,6 +963,7 @@ namespace Psylaunch.Shell
 
                 Action stopCapture = () =>
                 {
+                    GamepadPoller.IsCapturingRebind = false;
                     padTimer.Stop();
                     if (capturingAct != null && capturingSlot != null)
                     {
@@ -1010,6 +1075,7 @@ namespace Psylaunch.Shell
                                 kbBtn.Click += (s, e) =>
                                 {
                                     stopCapture();
+                                    GamepadPoller.IsCapturingRebind = true;
                                     capturingAct = act.Id;
                                     capturingSlot = "keyboard";
                                     kbBtn.Text = "...";
@@ -1055,6 +1121,7 @@ namespace Psylaunch.Shell
                                 padBtn.Click += (s, e) =>
                                 {
                                     stopCapture();
+                                    GamepadPoller.IsCapturingRebind = true;
                                     capturingAct = act.Id;
                                     capturingSlot = "gamepad";
                                     padBtn.Text = "...";

@@ -203,6 +203,91 @@ class LinuxShellTests(unittest.TestCase):
         b.compute_bounds = lambda _r: (True, _FakeRect(110, 0, 100, 32))  # type: ignore[method-assign]
         self.assertEqual(LauncherWindow._walk_layout_problems(None, box, "test"), [])  # type: ignore[arg-type]
 
+    def test_controller_navigation_and_hints(self) -> None:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from psylaunch_core import ControllerState, RuntimeSession, load_manifest
+        from psylaunch_gtk.window import PsylaunchWindow
+
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native", std_catalog_path=STD_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            (game_dir / "skyline_data.pak").write_bytes(b"")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="dev.psylaunch.ControllerTest")
+            win_holder: list[PsylaunchWindow] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark")
+                win_holder.append(win)
+                try:
+                    # Window fits within 1280x800
+                    dw, dh = win.get_default_size()
+                    self.assertLessEqual(dw, 1280)
+                    self.assertLessEqual(dh, 800)
+                    self.assertFalse(win._controller_hints_label.get_visible())
+
+                    # Connecting controller shows hints
+                    acts = win.inject_controller_state(ControllerState(connected=True, buttons=frozenset()), now_ms=100, is_focused=True)
+                    self.assertEqual(acts, [])
+                    self.assertTrue(win._controller_hints_label.get_visible())
+                    self.assertEqual(win._controller_hints_label.get_label(), manifest.ui_strings["ui.controller.hints_home"])
+
+                    # Ignored when unfocused, game running, or capturing rebind
+                    self.assertEqual(
+                        win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"down"})), now_ms=200, is_focused=False),
+                        [],
+                    )
+                    win._launch_state = "running"
+                    self.assertEqual(
+                        win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"down"})), now_ms=300, is_focused=True),
+                        [],
+                    )
+                    win._launch_state = "idle"
+                    win._capturing_rebind = True
+                    self.assertEqual(
+                        win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"down"})), now_ms=400, is_focused=True),
+                        [],
+                    )
+                    win._capturing_rebind = False
+                    win.inject_controller_state(ControllerState(connected=True, buttons=frozenset()), now_ms=450, is_focused=True)
+
+                    # Move focus in keyboard order and switch pages with LB/RB, adjust slider, B returns home
+                    acts2 = win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"down"})), now_ms=500, is_focused=True)
+                    self.assertEqual(acts2, ["move_down"])
+                    win.show_page(manifest.tabs[0].id)
+                    self.assertEqual(win._controller_hints_label.get_label(), manifest.ui_strings["ui.controller.hints_pages"])
+                    win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"rb"})), now_ms=600, is_focused=True)
+                    self.assertEqual(win.stack.get_visible_child_name(), manifest.tabs[1].id)
+                    win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"lb"})), now_ms=700, is_focused=True)
+                    self.assertEqual(win.stack.get_visible_child_name(), manifest.tabs[0].id)
+
+                    # Adjust a slider via move_right
+                    fov_rc = win._rendered_controls.get("fov")
+                    if fov_rc is not None:
+                        before_val = fov_rc.binding.getter()
+                        win.set_focus(fov_rc.focus_widget)
+                        win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"right"})), now_ms=800, is_focused=True)
+                        self.assertNotEqual(fov_rc.binding.getter(), before_val)
+
+                    # B returns to Home
+                    win.inject_controller_state(ControllerState(connected=True, buttons=frozenset({"b"})), now_ms=900, is_focused=True)
+                    self.assertEqual(win.stack.get_visible_child_name(), "home")
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(len(win_holder), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

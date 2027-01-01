@@ -780,6 +780,28 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                     self.assertIn(f'"{name}"', swift_src)
                     self.assertIn(f'"{name}"', cs_src)
 
+    def test_controller_nav_processor(self) -> None:
+        from psylaunch_core import ControllerNavProcessor, ControllerState, is_steam_gamepad_ui
+
+        nav = ControllerNavProcessor()
+        # Ignored when disconnected, unfocused, game running, or capturing
+        self.assertEqual(nav.poll(ControllerState(connected=False, buttons=frozenset({"a"})), 0), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset({"a"})), 10, is_focused=False), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset({"a"})), 20, is_game_running=True), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset({"a"})), 30, is_capturing_binding=True), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset()), 50), [])
+
+        # Edge detection + dominant-axis stick filter + repeat
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset({"a"})), 100), ["select"])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset({"a"})), 130), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, lx=0.3, ly=0.8), 200), ["move_down"])
+        self.assertEqual(nav.poll(ControllerState(connected=True, lx=0.3, ly=0.8), 400), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, lx=0.3, ly=0.8), 600), ["move_down"])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset({"lb", "start"})), 700), ["page_prev", "launch"])
+
+        self.assertTrue(is_steam_gamepad_ui({"SteamDeck": "1"}))
+        self.assertFalse(is_steam_gamepad_ui({}))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,9 @@ namespace Psylaunch.Shell
         string _launchState = "idle";
         Process _gameProc;
         readonly Timer _procTimer = new Timer { Interval = 250 };
+        readonly Timer _padTimer = new Timer { Interval = 30 };
+        readonly ControllerNavProcessor _padNav = new ControllerNavProcessor();
+        bool _controllerConnected;
 
         readonly Panel _sidebar;
         readonly Panel _sideDivider;
@@ -33,6 +36,8 @@ namespace Psylaunch.Shell
         readonly Panel _contentHost;
         readonly Panel _statusBar;
         readonly InkLabel _statusLabel;
+        readonly Panel _hintsBar;
+        readonly InkLabel _hintsLabel;
 
         readonly HomePanel _homePanel;
         readonly Dictionary<string, NavItem> _navItems = new Dictionary<string, NavItem>(StringComparer.Ordinal);
@@ -144,9 +149,14 @@ namespace Psylaunch.Shell
             _statusLabel = new InkLabel { Font = Theme.Caption, Ink = Ink.Secondary, Dock = DockStyle.Fill, Padding = new Padding(Theme.S(14), Theme.S(6), Theme.S(14), 0) };
             _statusBar.Controls.Add(_statusLabel);
 
+            _hintsBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(26), BackColor = Theme.Card, Visible = false };
+            _hintsLabel = new InkLabel { Font = Theme.Caption, Ink = Ink.Secondary, Dock = DockStyle.Fill, Padding = new Padding(Theme.S(14), Theme.S(4), Theme.S(14), 0) };
+            _hintsBar.Controls.Add(_hintsLabel);
+
             _contentHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
             rightHost.Controls.Add(_contentHost);
             rightHost.Controls.Add(_statusBar);
+            rightHost.Controls.Add(_hintsBar);
             rightHost.Controls.Add(_header);
 
             Controls.Add(rightHost);
@@ -166,6 +176,9 @@ namespace Psylaunch.Shell
             BuildNavigationAndTabs();
 
             _procTimer.Tick += (s, e) => PollGameProcess();
+            _padTimer.Tick += (s, e) => InjectControllerState(ControlsFactory.GamepadPoller.PollControllerState());
+            _padTimer.Start();
+            FormClosed += (s, e) => _padTimer.Stop();
             Activated += (s, e) =>
             {
                 try { if (_session.ReloadExternalEdits()) RefreshAll(); }
@@ -598,6 +611,165 @@ namespace Psylaunch.Shell
             }
             LayoutChrome();
             LayoutActivePage();
+            UpdateControllerHints();
+        }
+
+        void UpdateControllerHints()
+        {
+            if (_hintsBar == null || _hintsLabel == null) return;
+            if (!_controllerConnected)
+            {
+                _hintsBar.Visible = false;
+                return;
+            }
+            string key = _activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages";
+            string text = Ui(key);
+            _hintsLabel.Text = text;
+            _hintsBar.Visible = !string.IsNullOrEmpty(text);
+        }
+
+        public List<string> InjectControllerState(ControllerState state, long? nowMs = null, bool? isFocused = null)
+        {
+            bool conn = state != null && state.Connected;
+            if (conn != _controllerConnected)
+            {
+                _controllerConnected = conn;
+                UpdateControllerHints();
+            }
+            long ts = nowMs.HasValue ? nowMs.Value : unchecked((uint)Environment.TickCount);
+            Form activeForm = Form.ActiveForm ?? this;
+            bool focused = isFocused.HasValue ? isFocused.Value : (activeForm != null && activeForm.ContainsFocus);
+            var actions = _padNav.Poll(
+                state ?? new ControllerState(),
+                ts,
+                focused,
+                _launchState != "idle",
+                ControlsFactory.GamepadPoller.IsCapturingRebind);
+            foreach (var act in actions)
+                HandleControllerAction(act);
+            return actions;
+        }
+
+        static Control GetFocusedLeafControl(ContainerControl root)
+        {
+            Control c = root != null ? root.ActiveControl : null;
+            while (c is ContainerControl)
+            {
+                var next = ((ContainerControl)c).ActiveControl;
+                if (next == null || next == c) break;
+                c = next;
+            }
+            return c;
+        }
+
+        public void HandleControllerAction(string action)
+        {
+            Form activeForm = Form.ActiveForm ?? this;
+            Control leaf = GetFocusedLeafControl(activeForm);
+            if (action == "move_up" || action == "move_down")
+            {
+                bool forward = action == "move_down";
+                activeForm.SelectNextControl(leaf ?? activeForm, forward, true, true, true);
+                return;
+            }
+            if (action == "move_left" || action == "move_right")
+            {
+                int delta = action == "move_right" ? 1 : -1;
+                if (leaf is TrackBar)
+                {
+                    var tb = (TrackBar)leaf;
+                    int step = Math.Max(1, tb.SmallChange);
+                    tb.Value = Math.Max(tb.Minimum, Math.Min(tb.Maximum, tb.Value + delta * step));
+                    return;
+                }
+                if (leaf is NumericUpDown)
+                {
+                    var nud = (NumericUpDown)leaf;
+                    decimal next = nud.Value + delta * nud.Increment;
+                    nud.Value = Math.Max(nud.Minimum, Math.Min(nud.Maximum, next));
+                    return;
+                }
+                if (leaf is ComboBox)
+                {
+                    var cb = (ComboBox)leaf;
+                    if (cb.Items.Count > 0)
+                        cb.SelectedIndex = Math.Max(0, Math.Min(cb.Items.Count - 1, cb.SelectedIndex + delta));
+                    return;
+                }
+                if (leaf is ToggleSwitch)
+                {
+                    ((ToggleSwitch)leaf).Checked = delta > 0;
+                    return;
+                }
+                if (leaf is SegmentedControl)
+                {
+                    var seg = (SegmentedControl)leaf;
+                    int count = seg.Controls.Count;
+                    if (count > 0) seg.SelectedIndex = Math.Max(0, Math.Min(count - 1, seg.SelectedIndex + delta));
+                    return;
+                }
+                activeForm.SelectNextControl(leaf ?? activeForm, delta > 0, true, true, true);
+                return;
+            }
+            if (action == "select")
+            {
+                if (leaf is TextBox || leaf is FluentTextBox)
+                {
+                    if (ControllerNavProcessor.IsSteamGamepadUI())
+                    {
+                        try { Process.Start(new ProcessStartInfo(ControllerNavProcessor.SteamKeyboardUri) { UseShellExecute = true }); }
+                        catch { }
+                    }
+                    return;
+                }
+                if (leaf is FluentButton) { ((FluentButton)leaf).PerformClick(); return; }
+                if (leaf is NavItem) { ((NavItem)leaf).PerformClick(); return; }
+                if (leaf is HomeRowCard) { ((HomeRowCard)leaf).PerformClick(); return; }
+                if (leaf is ToggleSwitch) { var sw = (ToggleSwitch)leaf; sw.Checked = !sw.Checked; return; }
+                if (leaf is CheckBox) { var cb = (CheckBox)leaf; cb.Checked = !cb.Checked; return; }
+                if (leaf is ButtonBase) { ((ButtonBase)leaf).PerformClick(); return; }
+                if (leaf is ComboBox) { var cmb = (ComboBox)leaf; cmb.DroppedDown = !cmb.DroppedDown; return; }
+                return;
+            }
+            if (action == "back")
+            {
+                if (leaf is ComboBox && ((ComboBox)leaf).DroppedDown)
+                {
+                    ((ComboBox)leaf).DroppedDown = false;
+                    return;
+                }
+                if (activeForm != this)
+                {
+                    activeForm.Close();
+                    return;
+                }
+                if (_activePage != "home")
+                {
+                    ShowPage("home");
+                    _homePanel.Focus();
+                }
+                return;
+            }
+            if (action == "page_prev" || action == "page_next")
+            {
+                if (activeForm != this || _activePage == "home" || _manifest.Tabs.Count == 0) return;
+                var visibleTabs = new List<string>();
+                foreach (var t in _manifest.Tabs)
+                    if (_session.IsVisible(t.VisibleWhen)) visibleTabs.Add(t.Id);
+                if (visibleTabs.Count == 0) return;
+                int idx = visibleTabs.IndexOf(_activePage);
+                if (idx < 0) idx = 0;
+                int step = action == "page_prev" ? -1 : 1;
+                string nxt = visibleTabs[(idx + step + visibleTabs.Count) % visibleTabs.Count];
+                ShowPage(nxt);
+                Panel pg;
+                if (_tabPages.TryGetValue(nxt, out pg)) pg.SelectNextControl(null, true, true, true, true);
+                return;
+            }
+            if (action == "launch")
+            {
+                if (activeForm == this && _launchState == "idle") StartGame();
+            }
         }
 
         void RefreshSearchResults()

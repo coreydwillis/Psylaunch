@@ -426,6 +426,8 @@ namespace Psylaunch.Shell
             Height = Theme.S(32);
         }
 
+        public void PerformClick() { if (Enabled) OnClick(EventArgs.Empty); }
+
         public int IdealWidth(int minLogical = 72)
         {
             var sz = TextRenderer.MeasureText(Text ?? "", Font, new Size(int.MaxValue, Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
@@ -488,6 +490,8 @@ namespace Psylaunch.Shell
             Cursor = Cursors.Hand;
             TabStop = true;
         }
+
+        public void PerformClick() { if (Enabled) OnClick(EventArgs.Empty); }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GameController
 import PsylaunchCore
 import SwiftUI
 
@@ -32,10 +33,14 @@ final class LauncherViewModel: ObservableObject {
     @Published var prepFailed: Bool = false
     @Published var prepFinished: Bool = false
     @Published var activeRebindTitle: String? = nil
+    @Published var controllerConnected: Bool = false
+    @Published var isCapturingRebind: Bool = false
 
     private var activePrep: PreparationCoordinator? = nil
     private var gameProcess: Process? = nil
     private var activeObserver: NSObjectProtocol? = nil
+    private let padNav = ControllerNavProcessor()
+    private var padTimer: Timer? = nil
 
     init(manifest: ResolvedManifest, session: RuntimeSession, adapterRunner: GameAdapterRunner?, theme: String) {
         self.manifest = manifest
@@ -55,9 +60,15 @@ final class LauncherViewModel: ObservableObject {
                 }
             }
         }
+        padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollController()
+            }
+        }
     }
 
     deinit {
+        padTimer?.invalidate()
         if let obs = activeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -576,6 +587,142 @@ final class LauncherViewModel: ObservableObject {
            let url = URL(string: guide),
            url.scheme == "https" {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    func pollController() {
+        let controllers = GCController.controllers()
+        var buttons = Set<String>()
+        var lx = 0.0
+        var ly = 0.0
+        var connected = false
+        for controller in controllers {
+            connected = true
+            guard let gp = controller.extendedGamepad else { continue }
+            if gp.dpad.up.isPressed { buttons.insert("up") }
+            if gp.dpad.down.isPressed { buttons.insert("down") }
+            if gp.dpad.left.isPressed { buttons.insert("left") }
+            if gp.dpad.right.isPressed { buttons.insert("right") }
+            if gp.buttonA.isPressed { buttons.insert("a") }
+            if gp.buttonB.isPressed { buttons.insert("b") }
+            if gp.leftShoulder.isPressed { buttons.insert("lb") }
+            if gp.rightShoulder.isPressed { buttons.insert("rb") }
+            if gp.buttonMenu.isPressed { buttons.insert("start") }
+            let sx = Double(gp.leftThumbstick.xAxis.value)
+            let sy = Double(-gp.leftThumbstick.yAxis.value)
+            if abs(sx) > abs(lx) { lx = sx }
+            if abs(sy) > abs(ly) { ly = sy }
+        }
+        let state = ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly)
+        _ = injectControllerState(state)
+    }
+
+    @discardableResult
+    func injectControllerState(
+        _ state: ControllerState,
+        nowMs: Int64? = nil,
+        isFocused: Bool? = nil
+    ) -> [ControllerNavAction] {
+        if state.connected != controllerConnected {
+            controllerConnected = state.connected
+        }
+        let ts = nowMs ?? Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
+        let focused = isFocused ?? NSApp.isActive
+        let actions = padNav.poll(
+            state: state,
+            nowMs: ts,
+            isFocused: focused,
+            isGameRunning: launchState != .idle,
+            isCapturingBinding: isCapturingRebind
+        )
+        for act in actions {
+            handleControllerAction(act)
+        }
+        return actions
+    }
+
+    func handleControllerAction(_ action: ControllerNavAction) {
+        let win = NSApp.keyWindow ?? NSApp.mainWindow
+        let resp = win?.firstResponder
+        switch action {
+        case .moveUp:
+            win?.selectPreviousKeyView(nil)
+        case .moveDown:
+            win?.selectNextKeyView(nil)
+        case .moveLeft, .moveRight:
+            let delta = action == .moveRight ? 1.0 : -1.0
+            if let slider = resp as? NSSlider {
+                let step = max(1.0, (slider.maxValue - slider.minValue) / 20.0)
+                slider.doubleValue = min(slider.maxValue, max(slider.minValue, slider.doubleValue + delta * step))
+                slider.sendAction(slider.action, to: slider.target)
+                return
+            }
+            if let stepper = resp as? NSStepper {
+                stepper.doubleValue = min(stepper.maxValue, max(stepper.minValue, stepper.doubleValue + delta * stepper.increment))
+                stepper.sendAction(stepper.action, to: stepper.target)
+                return
+            }
+            if let popup = resp as? NSPopUpButton, popup.numberOfItems > 0 {
+                let nxt = min(popup.numberOfItems - 1, max(0, popup.indexOfSelectedItem + Int(delta)))
+                popup.selectItem(at: nxt)
+                popup.sendAction(popup.action, to: popup.target)
+                return
+            }
+            if let seg = resp as? NSSegmentedControl, seg.segmentCount > 0 {
+                let nxt = min(seg.segmentCount - 1, max(0, seg.selectedSegment + Int(delta)))
+                seg.selectedSegment = nxt
+                seg.sendAction(seg.action, to: seg.target)
+                return
+            }
+            if delta > 0 { win?.selectNextKeyView(nil) } else { win?.selectPreviousKeyView(nil) }
+        case .select:
+            if resp is NSTextView || resp is NSTextField {
+                if ControllerNavProcessor.isSteamGamepadUI(),
+                   let url = URL(string: ControllerNavProcessor.steamKeyboardURI) {
+                    NSWorkspace.shared.open(url)
+                }
+                return
+            }
+            if let btn = resp as? NSButton {
+                btn.performClick(nil)
+                return
+            }
+            if let ev = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: win?.windowNumber ?? 0,
+                context: nil,
+                characters: " ",
+                charactersIgnoringModifiers: " ",
+                isARepeat: false,
+                keyCode: 49
+            ) {
+                win?.sendEvent(ev)
+            }
+        case .back:
+            if showingWhatsNew {
+                showingWhatsNew = false
+            } else if showingPrep {
+                showingPrep = false
+            } else if activeRebindTitle != nil {
+                activeRebindTitle = nil
+            } else if activePage != "home" {
+                showPage("home")
+            }
+        case .pagePrev, .pageNext:
+            guard activePage != "home" else { return }
+            let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) }.map { $0.id }
+            guard !visibleTabs.isEmpty else { return }
+            let idx = visibleTabs.firstIndex(of: activePage) ?? 0
+            let step = action == .pagePrev ? -1 : 1
+            let nxt = visibleTabs[(idx + step + visibleTabs.count) % visibleTabs.count]
+            showPage(nxt)
+        case .launch:
+            if launchState == .idle {
+                launchGame()
+            }
         }
     }
 

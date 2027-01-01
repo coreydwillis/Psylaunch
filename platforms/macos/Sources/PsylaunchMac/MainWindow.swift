@@ -296,8 +296,9 @@ struct MainLauncherView: View {
 
             if vm.controllerConnected {
                 let hintKey = vm.activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages"
-                let hintText = vm.ui(hintKey)
-                if !hintText.isEmpty {
+                let detKey = vm.controllerStyle == "playstation" ? "ui.controller.detected_playstation" : "ui.controller.detected_xbox"
+                let hintText = "\(vm.ui(detKey))   \(vm.ui(hintKey))"
+                if !vm.ui(hintKey).isEmpty {
                     Divider()
                     HStack {
                         Text(hintText)

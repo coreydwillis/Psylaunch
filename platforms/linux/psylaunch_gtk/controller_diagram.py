@@ -255,11 +255,33 @@ def build_controller_diagram_widget(
         for anchor, ly, lbl, sub in right_items:
             draw_callout(anchor, right_x, ly, False, lbl, sub)
 
+    def _update_a11y() -> None:
+        ps = state["playstation"]
+        layout_lbl = ui["ui.controller.layout_playstation" if ps else "ui.controller.layout_xbox"]
+        parts = [
+            f"{ui['ui.controller.slot_l2_ps' if ps else 'ui.controller.slot_l2_xbox']} {callout_map.get('L2', '')}".strip(),
+            f"{ui['ui.controller.slot_l1_ps' if ps else 'ui.controller.slot_l1_xbox']} {callout_map.get('L1', '')}".strip(),
+            f"{ui['ui.controller.slot_view_ps' if ps else 'ui.controller.slot_view_xbox']} {callout_map.get('View', '')}".strip(),
+            f"{ui['ui.controller.slot_left_stick']} {callout_map.get('LeftStick', '')}".strip(),
+            f"{ui['ui.controller.slot_dpad']} {callout_map.get('Dpad', '')}".strip(),
+            f"{ui['ui.controller.slot_r2_ps' if ps else 'ui.controller.slot_r2_xbox']} {callout_map.get('R2', '')}".strip(),
+            f"{ui['ui.controller.slot_r1_ps' if ps else 'ui.controller.slot_r1_xbox']} {callout_map.get('R1', '')}".strip(),
+            f"{ui['ui.controller.slot_menu_ps' if ps else 'ui.controller.slot_menu_xbox']} {callout_map.get('Menu', '')}".strip(),
+            f"{ui['ui.controller.slot_face_ps' if ps else 'ui.controller.slot_face_xbox']} {callout_map.get('Face', '')}".strip(),
+            f"{ui['ui.controller.slot_right_stick']} {callout_map.get('RightStick', '')}".strip(),
+        ]
+        area.update_property(
+            [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
+            [f"{title or ui['ui.controller.diagram_title']}: {layout_lbl}", ", ".join(parts)],
+        )
+
     area.set_draw_func(_draw)
+    _update_a11y()
     outer.append(area)
 
     def _on_toggled(_b) -> None:
         state["playstation"] = btn_ps.get_active()
+        _update_a11y()
         area.queue_draw()
 
     btn_xbox.connect("toggled", _on_toggled)

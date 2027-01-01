@@ -235,7 +235,14 @@ struct GenericControlRow: View {
         case "ordered_list":
             orderedListBody
         case "controller_diagram":
-            ControllerDiagramView(title: desc.title, uiStrings: vm.manifest.uiStrings, callouts: desc.callouts)
+            let curStyle = (desc.getValue() as? String)?.lowercased() ?? "auto"
+            let defaultPs = curStyle == "playstation" || (curStyle != "xbox" && vm.controllerStyle == "playstation")
+            ControllerDiagramView(
+                title: desc.title,
+                uiStrings: vm.manifest.uiStrings,
+                callouts: desc.callouts,
+                defaultPlayStation: defaultPs
+            )
         default:
             LabeledContent {
                 Text(formattedValue)

@@ -26,6 +26,7 @@ namespace Psylaunch.Shell
                 _playstation = value;
                 _canvas.PlayStation = value;
                 UpdateButtons();
+                _canvas.UpdateAccessibility();
                 _canvas.Invalidate();
             }
         }
@@ -116,6 +117,28 @@ namespace Psylaunch.Shell
             _callouts = callouts ?? new Dictionary<string, string>(StringComparer.Ordinal);
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AccessibleRole = AccessibleRole.Graphic;
+            UpdateAccessibility();
+        }
+
+        public void UpdateAccessibility()
+        {
+            bool ps = PlayStation;
+            AccessibleName = Ui("ui.controller.diagram_title") + ": " + Ui(ps ? "ui.controller.layout_playstation" : "ui.controller.layout_xbox");
+            var parts = new List<string>
+            {
+                Ui(ps ? "ui.controller.slot_l2_ps" : "ui.controller.slot_l2_xbox") + " " + CalloutText("L2"),
+                Ui(ps ? "ui.controller.slot_l1_ps" : "ui.controller.slot_l1_xbox") + " " + CalloutText("L1"),
+                Ui(ps ? "ui.controller.slot_view_ps" : "ui.controller.slot_view_xbox") + " " + CalloutText("View"),
+                Ui("ui.controller.slot_left_stick") + " " + CalloutText("LeftStick"),
+                Ui("ui.controller.slot_dpad") + " " + CalloutText("Dpad"),
+                Ui(ps ? "ui.controller.slot_r2_ps" : "ui.controller.slot_r2_xbox") + " " + CalloutText("R2"),
+                Ui(ps ? "ui.controller.slot_r1_ps" : "ui.controller.slot_r1_xbox") + " " + CalloutText("R1"),
+                Ui(ps ? "ui.controller.slot_menu_ps" : "ui.controller.slot_menu_xbox") + " " + CalloutText("Menu"),
+                Ui(ps ? "ui.controller.slot_face_ps" : "ui.controller.slot_face_xbox") + " " + CalloutText("Face"),
+                Ui("ui.controller.slot_right_stick") + " " + CalloutText("RightStick"),
+            };
+            AccessibleDescription = string.Join(", ", parts);
         }
 
         string Ui(string key)
@@ -485,24 +508,26 @@ namespace Psylaunch.Shell
                 ? new RectangleF(4f, labelY - 14f * scale, Math.Max(40f, textEdgeX - pad - 4f), 28f * scale)
                 : new RectangleF(textEdgeX + pad, labelY - 14f * scale, Math.Max(40f, totalW - (textEdgeX + pad) - 4f), 28f * scale);
 
-            var sf = new StringFormat
+            using (var sf = new StringFormat
             {
                 Alignment = alignRight ? StringAlignment.Far : StringAlignment.Near,
                 LineAlignment = StringAlignment.Near,
                 Trimming = StringTrimming.EllipsisCharacter,
                 FormatFlags = StringFormatFlags.NoWrap,
-            };
-            if (string.IsNullOrEmpty(sub))
+            })
             {
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(title, titleFont, titleBrush, rect, sf);
-            }
-            else
-            {
-                var r1 = new RectangleF(rect.X, rect.Y, rect.Width, rect.Height * 0.52f);
-                var r2 = new RectangleF(rect.X, rect.Y + rect.Height * 0.48f, rect.Width, rect.Height * 0.52f);
-                g.DrawString(title, titleFont, titleBrush, r1, sf);
-                g.DrawString(sub, subFont, subBrush, r2, sf);
+                if (string.IsNullOrEmpty(sub))
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString(title, titleFont, titleBrush, rect, sf);
+                }
+                else
+                {
+                    var r1 = new RectangleF(rect.X, rect.Y, rect.Width, rect.Height * 0.52f);
+                    var r2 = new RectangleF(rect.X, rect.Y + rect.Height * 0.48f, rect.Width, rect.Height * 0.52f);
+                    g.DrawString(title, titleFont, titleBrush, r1, sf);
+                    g.DrawString(sub, subFont, subBrush, r2, sf);
+                }
             }
         }
     }

@@ -34,6 +34,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var prepFinished: Bool = false
     @Published var activeRebindTitle: String? = nil
     @Published var controllerConnected: Bool = false
+    @Published var controllerStyle: String = "none"
     @Published var isCapturingRebind: Bool = false
     var rebindDismissHandler: (() -> Void)? = nil
 
@@ -631,6 +632,9 @@ final class LauncherViewModel: ObservableObject {
     ) -> [ControllerNavAction] {
         if state.connected != controllerConnected {
             controllerConnected = state.connected
+        }
+        if state.style != controllerStyle {
+            controllerStyle = state.style
         }
         let ts = nowMs ?? Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
         let focused = isFocused ?? NSApp.isActive

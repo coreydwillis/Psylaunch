@@ -5,10 +5,35 @@ struct ControllerDiagramView: View {
     let title: String
     let uiStrings: [String: String]
     let callouts: [String: String]
-    @State private var playstation: Bool = false
+    @State private var playstation: Bool
+
+    init(title: String, uiStrings: [String: String], callouts: [String: String], defaultPlayStation: Bool = false) {
+        self.title = title
+        self.uiStrings = uiStrings
+        self.callouts = callouts
+        self._playstation = State(initialValue: defaultPlayStation)
+    }
 
     private func ui(_ key: String) -> String {
         ManifestLoader.uiText(uiStrings, key)
+    }
+
+    private var accessibleSummary: String {
+        let ps = playstation
+        let layout = ui(ps ? "ui.controller.layout_playstation" : "ui.controller.layout_xbox")
+        let parts = [
+            "\(ui(ps ? "ui.controller.slot_l2_ps" : "ui.controller.slot_l2_xbox")) \(callouts["L2"] ?? "")",
+            "\(ui(ps ? "ui.controller.slot_l1_ps" : "ui.controller.slot_l1_xbox")) \(callouts["L1"] ?? "")",
+            "\(ui(ps ? "ui.controller.slot_view_ps" : "ui.controller.slot_view_xbox")) \(callouts["View"] ?? "")",
+            "\(ui("ui.controller.slot_left_stick")) \(callouts["LeftStick"] ?? "")",
+            "\(ui("ui.controller.slot_dpad")) \(callouts["Dpad"] ?? "")",
+            "\(ui(ps ? "ui.controller.slot_r2_ps" : "ui.controller.slot_r2_xbox")) \(callouts["R2"] ?? "")",
+            "\(ui(ps ? "ui.controller.slot_r1_ps" : "ui.controller.slot_r1_xbox")) \(callouts["R1"] ?? "")",
+            "\(ui(ps ? "ui.controller.slot_menu_ps" : "ui.controller.slot_menu_xbox")) \(callouts["Menu"] ?? "")",
+            "\(ui(ps ? "ui.controller.slot_face_ps" : "ui.controller.slot_face_xbox")) \(callouts["Face"] ?? "")",
+            "\(ui("ui.controller.slot_right_stick")) \(callouts["RightStick"] ?? "")",
+        ]
+        return "\(title.isEmpty ? ui("ui.controller.diagram_title") : title): \(layout). \(parts.joined(separator: ", "))"
     }
 
     var body: some View {
@@ -195,6 +220,8 @@ struct ControllerDiagramView: View {
                 for (a, ly, lbl, sub) in rightItems { drawCallout(a, rightX, ly, false, lbl, sub) }
             }
             .frame(height: 250)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibleSummary)
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor))

@@ -1,0 +1,54 @@
+name: Bug Report
+description: Report a bug in Psylaunch or one of its 3-OS shells
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please complete the fields below and attach a **redacted** problem report (`Report a Problem` in the launcher menu). Do not include copyrighted game files, local user paths, or secrets.
+  - type: input
+    id: psylaunch_version
+    attributes:
+      label: Psylaunch Version / Commit
+      placeholder: "e.g. v0.1.0 or main@abc1234"
+    validations:
+      required: true
+  - type: input
+    id: consuming_game
+    attributes:
+      label: Consuming Game / Manifest
+      placeholder: "e.g. demo-game, examples/starlight-odyssey, Brain Tumbler, DCotE"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows (WinForms)
+        - macOS (SwiftUI / AppKit)
+        - Linux (GTK 4 + libadwaita)
+        - Multiple / All OSes
+    validations:
+      required: true
+  - type: input
+    id: display_scaling
+    attributes:
+      label: Display Scaling / DPI
+      placeholder: "e.g. 100%, 150%, 200%, 2x Retina"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: problem_report
+    attributes:
+      label: Redacted Problem Report
+      description: Paste the redacted output from Help / Report a Problem (ensure no user paths, tokens, or IPs remain).
+      render: text

@@ -1,0 +1,22 @@
+name: Feature Request
+description: Propose a new capability, control, or workflow improvement for Psylaunch
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve, and how should it work across Windows, macOS, and Linux?
+    validations:
+      required: true
+  - type: textarea
+    id: parity_notes
+    attributes:
+      label: Cross-OS Parity & Schema Impact
+      description: Does this require changes to schemas/, core/std_controls.json, or all 3 OS shells?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative approaches or workarounds you considered.

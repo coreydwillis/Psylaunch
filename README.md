@@ -64,7 +64,7 @@ All 3 native shells below render the exact same clean-room manifest ([`examples/
 
 ## Status
 
-Phases 1, 2, and 3 are complete: Draft 2020-12 JSON Schemas, `std.*` Standard Control Library, Game Adapter protocol, 3-OS native GUI shells (Windows C# 7.3 Fluent 2 WinForms, macOS SwiftUI/AppKit, Linux GTK 4 + `libadwaita`), 5-gate cross-OS parity CI, multi-store Game Finder and GOG offline installer extraction (`#10`), streaming First-Run Preparation modal and redacted Problem Reports (`#11`), transactional GitHub Releases Self-Updater with rollback (`#12`), and the `examples/starlight-odyssey/` showcase with real 3-OS screenshots (`#19`). Phase 4 (PsyNet multiplayer integration, `#13`) and Phase 5 (packaging and consumer migrations, `#14`, `#15`) are next.
+Phases 1, 2, and 3 are complete: Draft 2020-12 JSON Schemas, `std.*` Standard Control Library, Game Adapter protocol, 3-OS native GUI shells (Windows C# 7.3 Fluent 2 WinForms, macOS SwiftUI/AppKit, Linux GTK 4 + `libadwaita`), 4-gate cross-OS parity CI (Gates 1-4), multi-store Game Finder and GOG offline installer extraction (`#10`), streaming First-Run Preparation modal and redacted Problem Reports (`#11`), transactional GitHub Releases Self-Updater with rollback (`#12`), the `examples/starlight-odyssey/` showcase with real 3-OS screenshots (`#19`), and shared theme tokens and PsyNet session/status schemas (`#31`). Phase 4 (PsyNet multiplayer integration, `#13`) and Phase 5 (packaging, consumer migrations, and Gate 5 canary CI, `#14`, `#15`) are next.
 
 ## License
 

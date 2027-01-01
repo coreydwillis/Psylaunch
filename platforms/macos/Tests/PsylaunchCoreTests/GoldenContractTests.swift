@@ -643,4 +643,43 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertEqual(LauncherState(dataDir: dataDir).language, "ja")
         }
     }
+
+    func testCanonicalInputNamesAndRebindConflicts() {
+        XCTAssertEqual(InputNames.fromMacKeyCode(13), "KeyW")
+        XCTAssertEqual(InputNames.fromMacKeyCode(49), "Space")
+        XCTAssertEqual(InputNames.fromMacMouseButton(0), "MouseLeft")
+        XCTAssertEqual(InputNames.fromMacScroll(deltaY: 1.0), "WheelUp")
+        XCTAssertEqual(InputNames.fromGamepadButton("south"), "GamepadSouth")
+
+        let actions = [
+            RebindActionSpec(id: "jump", label: "Jump", group: "movement", allowedDevices: ["keyboard", "mouse", "gamepad"], defaultBindings: ["keyboard": "Space", "gamepad": "GamepadSouth"], allowEmpty: true),
+            RebindActionSpec(id: "crouch", label: "Crouch", group: "movement", allowedDevices: ["keyboard", "mouse", "gamepad"], defaultBindings: ["keyboard": "ControlLeft"], allowEmpty: false),
+            RebindActionSpec(id: "fire", label: "Fire", group: "combat", allowedDevices: ["keyboard", "mouse"], defaultBindings: ["keyboard": "MouseLeft"], allowEmpty: true),
+        ]
+        var cur = InputNames.normalizeBindingsMap(nil, actions: actions)
+        let r1 = InputNames.applyBinding(cur, actions: actions, actionId: "crouch", canonical: "Space")
+        XCTAssertNil(r1.error)
+        XCTAssertEqual(r1.swappedWith, "jump")
+        cur = r1.bindings
+        XCTAssertEqual(cur["crouch"]?["keyboard"], "Space")
+        XCTAssertEqual(cur["jump"]?["keyboard"], "ControlLeft")
+
+        let r2 = InputNames.applyBinding(cur, actions: actions, actionId: "fire", canonical: "Space")
+        XCTAssertNil(r2.error)
+        XCTAssertNil(r2.swappedWith)
+        cur = r2.bindings
+
+        let r3 = InputNames.applyBinding(cur, actions: actions, actionId: "fire", canonical: "GamepadEast")
+        XCTAssertEqual(r3.error, "disallowed")
+
+        cur = InputNames.clearBinding(cur, actions: actions, actionId: "crouch", slot: "keyboard")
+        XCTAssertEqual(cur["crouch"]?["keyboard"], "Space")
+        cur = InputNames.clearBinding(cur, actions: actions, actionId: "jump", slot: "keyboard")
+        XCTAssertNil(cur["jump"]?["keyboard"])
+
+        let preset = RebindPresetSpec(id: "alt", label: "Alt", bindings: ["jump": ["keyboard": "KeyW", "gamepad": "GamepadNorth"]])
+        let applied = InputNames.applyPreset(actions, preset: preset)
+        XCTAssertEqual(applied["jump"]?["keyboard"], "KeyW")
+        XCTAssertEqual(InputNames.defaultBindingsMap(actions)["jump"]?["keyboard"], "Space")
+    }
 }

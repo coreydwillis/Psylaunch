@@ -83,6 +83,25 @@ class ControlSpec:
     placeholder: str = ""
     button_label: str = ""
     picker_mode: str = ""
+    actions: tuple[RebindActionSpec, ...] = ()
+    presets: tuple[RebindPresetSpec, ...] = ()
+
+
+@dataclass(frozen=True)
+class RebindActionSpec:
+    id: str
+    label: str
+    group: str = "default"
+    allowed_devices: tuple[str, ...] = ("keyboard", "mouse", "wheel")
+    default_bindings: dict[str, str] = field(default_factory=dict)
+    allow_empty: bool = True
+
+
+@dataclass(frozen=True)
+class RebindPresetSpec:
+    id: str
+    label: str
+    bindings: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -593,6 +612,49 @@ def load_manifest(
                     choices.append(ChoiceOption(value=opt.get("value"), label=label))
                     kws.extend(opt_kws)
 
+                rebind_actions: list[RebindActionSpec] = []
+                for raw_act in merged.get("actions") or []:
+                    if not isinstance(raw_act, dict) or not raw_act.get("id"):
+                        continue
+                    act_label, act_kws = _string_entry(str(raw_act.get("labelKey") or ""), strings, std_strings, allow_std)
+                    kws.extend(act_kws)
+                    devs = tuple(str(d) for d in (raw_act.get("allowedDevices") or ("keyboard", "mouse", "wheel")))
+                    def_map: dict[str, str] = {}
+                    raw_def_b = raw_act.get("defaultBindings")
+                    if isinstance(raw_def_b, dict):
+                        for dk, dv in raw_def_b.items():
+                            if isinstance(dv, str) and dv:
+                                def_map["gamepad" if dk == "gamepad" else "keyboard"] = dv
+                    rebind_actions.append(
+                        RebindActionSpec(
+                            id=str(raw_act["id"]),
+                            label=act_label,
+                            group=str(raw_act.get("group") or "default"),
+                            allowed_devices=devs,
+                            default_bindings=def_map,
+                            allow_empty=bool(raw_act.get("allowEmpty", True)),
+                        )
+                    )
+                rebind_presets: list[RebindPresetSpec] = []
+                for raw_pre in merged.get("presets") or []:
+                    if not isinstance(raw_pre, dict) or not raw_pre.get("id"):
+                        continue
+                    pre_label, _ = _string_entry(str(raw_pre.get("labelKey") or ""), strings, std_strings, allow_std)
+                    pre_bindings: dict[str, dict[str, str]] = {}
+                    raw_pb = raw_pre.get("bindings")
+                    if isinstance(raw_pb, dict):
+                        for aid, bval in raw_pb.items():
+                            if isinstance(bval, str) and bval:
+                                pre_bindings[str(aid)] = {"gamepad" if bval.startswith("Gamepad") else "keyboard": bval}
+                            elif isinstance(bval, dict):
+                                slots: dict[str, str] = {}
+                                for sk, sv in bval.items():
+                                    if isinstance(sv, str) and sv:
+                                        slots["gamepad" if sk == "gamepad" else "keyboard"] = sv
+                                if slots:
+                                    pre_bindings[str(aid)] = slots
+                    rebind_presets.append(RebindPresetSpec(id=str(raw_pre["id"]), label=pre_label, bindings=pre_bindings))
+
                 spec = ControlSpec(
                     id=str(merged["id"]),
                     type=str(merged["type"]),
@@ -614,6 +676,8 @@ def load_manifest(
                     placeholder=placeholder,
                     button_label=button_label,
                     picker_mode=picker_mode,
+                    actions=tuple(rebind_actions),
+                    presets=tuple(rebind_presets),
                 )
                 controls.append(spec)
                 controls_by_id[spec.id] = spec

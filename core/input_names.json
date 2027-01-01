@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "description": "Canonical physical input names shared across Windows, macOS, and Linux.",
+  "devices": {
+    "keyboard": [
+      "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI",
+      "KeyJ", "KeyK", "KeyL", "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR",
+      "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ",
+      "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6",
+      "Digit7", "Digit8", "Digit9",
+      "Space", "Enter", "Escape", "Tab", "Backspace", "Delete", "Insert",
+      "Home", "End", "PageUp", "PageDown",
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+      "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight",
+      "AltLeft", "AltRight", "CapsLock",
+      "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash",
+      "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash",
+      "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"
+    ],
+    "mouse": [
+      "MouseLeft", "MouseRight", "MouseMiddle", "MouseX1", "MouseX2"
+    ],
+    "wheel": [
+      "WheelUp", "WheelDown", "WheelLeft", "WheelRight"
+    ],
+    "gamepad": [
+      "GamepadSouth", "GamepadEast", "GamepadWest", "GamepadNorth",
+      "GamepadL1", "GamepadR1", "GamepadL2", "GamepadR2",
+      "GamepadSelect", "GamepadStart", "GamepadL3", "GamepadR3",
+      "GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight"
+    ]
+  }
+}

@@ -38,6 +38,8 @@ class ControlBinding:
     setter: Callable[[Any], None]
     is_visible: Callable[[], bool]
     is_enabled: Callable[[], bool]
+    actions: tuple[Any, ...] = ()
+    presets: tuple[Any, ...] = ()
 
 
 class RenderedControl:
@@ -592,41 +594,94 @@ def _open_rebind_dialog(
 
     raw = binding.getter()
     cur_map: dict[str, str] = {}
-    if isinstance(raw, dict):
-        cur_map = {str(k): str(v) for k, v in raw.items()}
+    from psylaunch_core.input_names import (
+        apply_binding,
+        apply_preset,
+        clear_binding,
+        default_bindings_map,
+        display_label,
+        from_gamepad_button,
+        from_gdk_key,
+        from_gdk_mouse_button,
+        from_gdk_scroll,
+        normalize_bindings_map,
+    )
 
-    row_refs: dict[str, tuple[Adw.ActionRow, Gtk.Button]] = {}
-    active_key_ctrl: list[tuple[Gtk.Widget, Gtk.EventControllerKey] | None] = [None]
-    active_action: list[str | None] = [None]
+    actions = list(binding.actions)
+    presets = list(binding.presets)
+    cur_map = normalize_bindings_map(binding.getter(), actions)
+
+    status_lbl = Gtk.Label(label="", xalign=0.0, wrap=True)
+    status_lbl.add_css_class("dim-label")
+    status_lbl.set_visible(False)
+    outer.append(status_lbl)
+
+    if presets:
+        preset_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for pre in presets:
+            pbtn = Gtk.Button(label=pre.label)
+
+            def _on_preset(_b, preset=pre) -> None:
+                cur_map.clear()
+                cur_map.update(apply_preset(actions, preset))
+                binding.setter(dict(cur_map))
+                status_lbl.set_visible(False)
+                on_changed()
+                _rebuild_rows()
+
+            pbtn.connect("clicked", _on_preset)
+            preset_box.append(pbtn)
+        outer.append(preset_box)
+
+    row_refs: dict[tuple[str, str], Gtk.Button] = {}
+    active_ctrls: list[tuple[Gtk.Widget, Any]] = []
+    active_slot: list[tuple[str, str] | None] = [None]
+
+    def _slot_text(aid: str, slot: str) -> str:
+        val = (cur_map.get(aid) or {}).get(slot, "")
+        return display_label(val) if val else ui["ui.rebind.unbound"]
 
     def _stop_capture() -> None:
         pad_cap.stop()
-        if active_key_ctrl[0] is not None:
-            w, ctrl = active_key_ctrl[0]
+        for w, ctrl in active_ctrls:
             w.remove_controller(ctrl)
-            active_key_ctrl[0] = None
-        if active_action[0] is not None and active_action[0] in row_refs:
-            row_refs[active_action[0]][1].set_label(cur_map.get(active_action[0], "") or ui["ui.rebind.unbound"])
-        active_action[0] = None
+        active_ctrls.clear()
+        if active_slot[0] is not None and active_slot[0] in row_refs:
+            aid, slot = active_slot[0]
+            row_refs[(aid, slot)].set_label(_slot_text(aid, slot))
+        active_slot[0] = None
 
-    def _commit_binding(act: str, new_input: str) -> None:
-        prev = cur_map.get(act, "")
-        for other_act, other_key in list(cur_map.items()):
-            if other_act != act and other_key == new_input:
-                cur_map[other_act] = prev
-        cur_map[act] = new_input
+    def _refresh_all_buttons() -> None:
+        for (aid, slot), btn in row_refs.items():
+            btn.set_label(_slot_text(aid, slot))
+
+    def _commit_binding(aid: str, canonical: str) -> None:
+        nonlocal cur_map
+        updated, swapped_id, err = apply_binding(cur_map, actions, aid, canonical)
+        if err == "disallowed":
+            act_label = next((a.label for a in actions if a.id == aid), aid)
+            status_lbl.set_text(ui_text(ui, "ui.rebind.disallowed_device", input=display_label(canonical), action=act_label))
+            status_lbl.set_visible(True)
+            return
+        if err:
+            return
+        cur_map = updated
         binding.setter(dict(cur_map))
-        for k, (erow, button) in row_refs.items():
-            val = cur_map.get(k, "")
-            erow.set_subtitle(val)
-            button.set_label(val or ui["ui.rebind.unbound"])
+        if swapped_id:
+            other_label = next((a.label for a in actions if a.id == swapped_id), swapped_id)
+            status_lbl.set_text(ui_text(ui, "ui.rebind.swapped", input=display_label(canonical), action=other_label))
+            status_lbl.set_visible(True)
+        else:
+            status_lbl.set_visible(False)
+        _refresh_all_buttons()
         on_changed()
 
-    def _on_pad_input(name: str) -> None:
-        act = active_action[0]
+    def _on_pad_input(raw_name: str) -> None:
+        target = active_slot[0]
         _stop_capture()
-        if act:
-            _commit_binding(act, name)
+        if target:
+            canon = from_gamepad_button(raw_name) or raw_name
+            _commit_binding(target[0], canon)
 
     pad_cap = _LinuxPadCapture(_on_pad_input)
 
@@ -638,57 +693,120 @@ def _open_rebind_dialog(
             nxt = child.get_next_sibling()
             rows_box.remove(child)
             child = nxt
-        if not cur_map:
+
+        display_actions = actions if actions else []
+        if not display_actions and not cur_map:
             rows_box.append(Adw.ActionRow(title=ui["ui.rebind.default_summary"], sensitive=False, use_markup=False))
             return
-        for action_name, key_name in sorted(cur_map.items()):
-            erow = Adw.ActionRow(title=action_name, subtitle=key_name, use_markup=False)
-            btn = Gtk.Button(label=key_name or ui["ui.rebind.unbound"], valign=Gtk.Align.CENTER)
-            row_refs[action_name] = (erow, btn)
 
-            def _start_capture(_b, act=action_name, button=btn) -> None:
-                _stop_capture()
-                active_action[0] = act
-                button.set_label("...")
-                ctrl = Gtk.EventControllerKey()
+        iter_items = [(a.id, a.label, a.allowed_devices, a.allow_empty) for a in display_actions]
+        if not iter_items:
+            iter_items = [(k, k, ("keyboard", "mouse", "wheel"), True) for k in sorted(cur_map.keys())]
 
-                def _on_key(_c, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
-                    name = Gdk.keyval_name(keyval) or ""
+        for aid, alabel, allowed_devs, allow_empty in iter_items:
+            erow = Adw.ActionRow(title=alabel, use_markup=False)
+            slots_to_show = []
+            if any(d in ("keyboard", "mouse", "wheel") for d in allowed_devs):
+                slots_to_show.append(("keyboard", ui["ui.rebind.keyboard_slot"]))
+            if "gamepad" in allowed_devs:
+                slots_to_show.append(("gamepad", ui["ui.rebind.gamepad_slot"]))
+
+            for slot, slot_label in slots_to_show:
+                btn = Gtk.Button(label=_slot_text(aid, slot), valign=Gtk.Align.CENTER)
+                btn.update_property([Gtk.AccessibleProperty.LABEL], [f"{alabel}: {slot_label}"])
+                row_refs[(aid, slot)] = btn
+
+                def _start_capture(_b, act_id=aid, s=slot, button=btn) -> None:
                     _stop_capture()
-                    if name and name != "Escape":
-                        _commit_binding(act, name)
-                    return True
+                    active_slot[0] = (act_id, s)
+                    button.set_label("...")
+                    status_lbl.set_text(ui["ui.rebind.press_prompt"])
+                    status_lbl.set_visible(True)
 
-                ctrl.connect("key-pressed", _on_key)
-                button.add_controller(ctrl)
-                active_key_ctrl[0] = (button, ctrl)
-                pad_cap.start()
-                button.grab_focus()
+                    key_ctrl = Gtk.EventControllerKey()
 
-            btn.connect("clicked", _start_capture)
-            erow.add_suffix(btn)
+                    def _on_key(_c, keyval: int, keycode: int, _state: Gdk.ModifierType) -> bool:
+                        name = Gdk.keyval_name(keyval) or ""
+                        if name == "Escape":
+                            _stop_capture()
+                            status_lbl.set_visible(False)
+                            return True
+                        canon = from_gdk_key(keyval=keyval, keycode=keycode, name=name)
+                        _stop_capture()
+                        if canon:
+                            _commit_binding(act_id, canon)
+                        return True
+
+                    key_ctrl.connect("key-pressed", _on_key)
+                    dlg.add_controller(key_ctrl)
+                    active_ctrls.append((dlg, key_ctrl))
+
+                    click_ctrl = Gtk.GestureClick(button=0)
+
+                    def _on_click(_g, _n_press: int, _x: float, _y: float) -> None:
+                        canon = from_gdk_mouse_button(_g.get_current_button())
+                        _stop_capture()
+                        if canon:
+                            _commit_binding(act_id, canon)
+
+                    click_ctrl.connect("pressed", _on_click)
+                    dlg.add_controller(click_ctrl)
+                    active_ctrls.append((dlg, click_ctrl))
+
+                    scroll_ctrl = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+
+                    def _on_scroll(_sc, dx: float, dy: float) -> bool:
+                        canon = from_gdk_scroll(dx, dy)
+                        _stop_capture()
+                        if canon:
+                            _commit_binding(act_id, canon)
+                        return True
+
+                    scroll_ctrl.connect("scroll", _on_scroll)
+                    dlg.add_controller(scroll_ctrl)
+                    active_ctrls.append((dlg, scroll_ctrl))
+
+                    pad_cap.start()
+                    button.grab_focus()
+
+                btn.connect("clicked", _start_capture)
+                erow.add_suffix(btn)
+
+                if allow_empty:
+                    clr_btn = Gtk.Button(label=ui["ui.rebind.clear"], valign=Gtk.Align.CENTER)
+                    clr_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"{ui['ui.rebind.clear']}: {alabel} ({slot_label})"])
+
+                    def _on_clear(_b, act_id=aid, s=slot) -> None:
+                        nonlocal cur_map
+                        _stop_capture()
+                        cur_map = clear_binding(cur_map, actions, act_id, s)
+                        binding.setter(dict(cur_map))
+                        _refresh_all_buttons()
+                        on_changed()
+
+                    clr_btn.connect("clicked", _on_clear)
+                    erow.add_suffix(clr_btn)
+
             rows_box.append(erow)
 
-    add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, margin_top=6)
-    add_entry = Gtk.Entry(placeholder_text=ui["ui.rebind.action_placeholder"], hexpand=True)
-    add_btn = Gtk.Button(label=ui["ui.rebind.add"])
+    footer_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=8, halign=Gtk.Align.END)
+    reset_btn = Gtk.Button(label=ui["ui.rebind.reset"])
 
-    def _on_add(_w=None) -> None:
-        name = add_entry.get_text().strip()
-        if not name:
-            return
-        if name not in cur_map:
-            cur_map[name] = ""
-            binding.setter(dict(cur_map))
-            on_changed()
-            _rebuild_rows()
-        add_entry.set_text("")
+    def _on_reset(_b) -> None:
+        nonlocal cur_map
+        _stop_capture()
+        cur_map = default_bindings_map(actions)
+        binding.setter(dict(cur_map))
+        status_lbl.set_visible(False)
+        on_changed()
+        _rebuild_rows()
 
-    add_btn.connect("clicked", _on_add)
-    add_entry.connect("activate", _on_add)
-    add_box.append(add_entry)
-    add_box.append(add_btn)
-    outer.append(add_box)
+    reset_btn.connect("clicked", _on_reset)
+    close_btn = Gtk.Button(label=ui["ui.rebind.close"])
+    close_btn.connect("clicked", lambda _b: dlg.close())
+    footer_box.append(reset_btn)
+    footer_box.append(close_btn)
+    outer.append(footer_box)
 
     dlg.connect("close-request", lambda _d: (_stop_capture(), False)[1])
     _rebuild_rows()

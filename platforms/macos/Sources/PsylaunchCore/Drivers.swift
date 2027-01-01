@@ -943,12 +943,15 @@ public final class RuntimeSession {
             for ctrl in sec.controls {
                 if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" && ctrl.type != "rebind_table" { continue }
                 if ctrl.type == "action_row" { continue }
+                let defVal: Any? = (ctrl.type == "rebind_table" && !ctrl.actions.isEmpty) ? InputNames.defaultBindingsMap(ctrl.actions) : ctrl.defaultValue
                 guard let bind = ctrl.bind else {
                     if ctrl.id == "appearance" {
-                        try launcherState.setAppearance((ctrl.defaultValue as? String) ?? "system", save: save)
+                        try launcherState.setAppearance((defVal as? String) ?? "system", save: save)
+                    } else if ctrl.id == "language" {
+                        try launcherState.setLanguage((defVal as? String) ?? "auto", save: save)
                     } else if ctrl.id == "update_channel" {
-                        try launcherState.setUpdateChannel((ctrl.defaultValue as? String) ?? "stable", save: save)
-                    } else if let def = ctrl.defaultValue {
+                        try launcherState.setUpdateChannel((defVal as? String) ?? "stable", save: save)
+                    } else if let def = defVal {
                         memory[ctrl.id] = def
                     } else {
                         memory.removeValue(forKey: ctrl.id)
@@ -956,7 +959,7 @@ public final class RuntimeSession {
                     continue
                 }
                 if ctrl.type == "secret" {
-                    if let def = ctrl.defaultValue { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
+                    if let def = defVal { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
                     continue
                 }
                 let driver = (bind["driver"] as? String) ?? ""
@@ -965,9 +968,9 @@ public final class RuntimeSession {
                     let settingKey = (bind["settingKey"] as? String) ?? ctrl.id
                     let prev = getValue(ctrl.id)
                     if storage == "launcher_json" {
-                        jsonStore.set(settingKey, value: ctrl.defaultValue, ephemeral: false)
+                        jsonStore.set(settingKey, value: defVal, ephemeral: false)
                         touchedJson = true
-                    } else if let def = ctrl.defaultValue {
+                    } else if let def = defVal {
                         memory[ctrl.id] = def
                     } else {
                         memory.removeValue(forKey: ctrl.id)

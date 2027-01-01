@@ -41,6 +41,25 @@ namespace Psylaunch
         public string Placeholder { get; set; }
         public string ButtonLabel { get; set; }
         public string PickerMode { get; set; }
+        public List<RebindActionSpec> Actions { get; set; }
+        public List<RebindPresetSpec> Presets { get; set; }
+    }
+
+    public sealed class RebindActionSpec
+    {
+        public string Id { get; set; }
+        public string Label { get; set; }
+        public string Group { get; set; }
+        public List<string> AllowedDevices { get; set; }
+        public Dictionary<string, string> DefaultBindings { get; set; }
+        public bool AllowEmpty { get; set; }
+    }
+
+    public sealed class RebindPresetSpec
+    {
+        public string Id { get; set; }
+        public string Label { get; set; }
+        public Dictionary<string, Dictionary<string, string>> Bindings { get; set; }
     }
 
     public sealed class SectionSpec
@@ -808,6 +827,86 @@ namespace Psylaunch
                                 }
                             }
 
+                            var rebindActions = new List<RebindActionSpec>();
+                            var rawActions = GetList(merged, "actions");
+                            if (rawActions != null)
+                            {
+                                foreach (var actObj in rawActions)
+                                {
+                                    var rawAct = actObj as IDictionary<string, object>;
+                                    string aid = GetString(rawAct, "id", null);
+                                    if (string.IsNullOrEmpty(aid)) continue;
+                                    List<string> actKws;
+                                    string actLabel = StringEntry(GetString(rawAct, "labelKey", ""), strings, stdStrings, allowStd, out actKws);
+                                    allKws.AddRange(actKws);
+                                    var devs = new List<string>();
+                                    var rawDevs = GetList(rawAct, "allowedDevices");
+                                    if (rawDevs != null)
+                                    {
+                                        foreach (var d in rawDevs)
+                                            if (d is string && ((string)d).Length > 0) devs.Add((string)d);
+                                    }
+                                    if (devs.Count == 0) { devs.Add("keyboard"); devs.Add("mouse"); devs.Add("wheel"); }
+                                    var defMap = new Dictionary<string, string>(StringComparer.Ordinal);
+                                    var rawDefB = GetDict(rawAct, "defaultBindings");
+                                    if (rawDefB != null)
+                                    {
+                                        foreach (var kv in rawDefB)
+                                            if (kv.Value is string && ((string)kv.Value).Length > 0)
+                                                defMap[kv.Key == "gamepad" ? "gamepad" : "keyboard"] = (string)kv.Value;
+                                    }
+                                    object aeObj;
+                                    bool allowEmpty = !(rawAct.TryGetValue("allowEmpty", out aeObj) && aeObj is bool && !(bool)aeObj);
+                                    rebindActions.Add(new RebindActionSpec
+                                    {
+                                        Id = aid,
+                                        Label = actLabel,
+                                        Group = GetString(rawAct, "group", "default"),
+                                        AllowedDevices = devs,
+                                        DefaultBindings = defMap,
+                                        AllowEmpty = allowEmpty,
+                                    });
+                                }
+                            }
+                            var rebindPresets = new List<RebindPresetSpec>();
+                            var rawPresets = GetList(merged, "presets");
+                            if (rawPresets != null)
+                            {
+                                foreach (var preObj in rawPresets)
+                                {
+                                    var rawPre = preObj as IDictionary<string, object>;
+                                    string pid = GetString(rawPre, "id", null);
+                                    if (string.IsNullOrEmpty(pid)) continue;
+                                    List<string> preUnused;
+                                    string preLabel = StringEntry(GetString(rawPre, "labelKey", ""), strings, stdStrings, allowStd, out preUnused);
+                                    var preBindings = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+                                    var rawPb = GetDict(rawPre, "bindings");
+                                    if (rawPb != null)
+                                    {
+                                        foreach (var kv in rawPb)
+                                        {
+                                            if (kv.Value is string && ((string)kv.Value).Length > 0)
+                                            {
+                                                string sv = (string)kv.Value;
+                                                preBindings[kv.Key] = new Dictionary<string, string>(StringComparer.Ordinal)
+                                                {
+                                                    { sv.StartsWith("Gamepad", StringComparison.Ordinal) ? "gamepad" : "keyboard", sv }
+                                                };
+                                            }
+                                            else if (kv.Value is IDictionary<string, object>)
+                                            {
+                                                var slots = new Dictionary<string, string>(StringComparer.Ordinal);
+                                                foreach (var skv in (IDictionary<string, object>)kv.Value)
+                                                    if (skv.Value is string && ((string)skv.Value).Length > 0)
+                                                        slots[skv.Key == "gamepad" ? "gamepad" : "keyboard"] = (string)skv.Value;
+                                                if (slots.Count > 0) preBindings[kv.Key] = slots;
+                                            }
+                                        }
+                                    }
+                                    rebindPresets.Add(new RebindPresetSpec { Id = pid, Label = preLabel, Bindings = preBindings });
+                                }
+                            }
+
                             object defVal = null;
                             bool hasDefault = merged.TryGetValue("default", out defVal);
                             var spec = new ControlSpec
@@ -833,6 +932,8 @@ namespace Psylaunch
                                 Placeholder = placeholder,
                                 ButtonLabel = buttonLabel,
                                 PickerMode = pickerMode,
+                                Actions = rebindActions,
+                                Presets = rebindPresets,
                             };
                             controls.Add(spec);
                             controlsById[spec.Id] = spec;

@@ -10,134 +10,326 @@ namespace Psylaunch.Shell
 {
     sealed class ControllerDiagramControl : Panel
     {
-        bool _playstation;
-        readonly FluentButton _btnXbox;
-        readonly FluentButton _btnPlayStation;
+        static readonly string[] ValidLayouts = { "xbox", "playstation", "nintendo" };
+
+        readonly List<string> _supportedLayouts;
+        readonly List<KeyValuePair<string, FluentButton>> _layoutButtons = new List<KeyValuePair<string, FluentButton>>();
+        readonly InkLabel _hdr;
         readonly ControllerDiagramCanvas _canvas;
+        readonly Dictionary<string, string> _ui;
+        string _activeLayout;
+        bool _inLayout;
 
-        public Control FocusTarget { get { return _btnXbox; } }
-
-        public bool PlayStation
+        public Control FocusTarget
         {
-            get { return _playstation; }
-            set
-            {
-                if (_playstation == value) return;
-                _playstation = value;
-                _canvas.PlayStation = value;
-                UpdateButtons();
-                _canvas.UpdateAccessibility();
-                _canvas.Invalidate();
-            }
+            get { return _layoutButtons.Count > 1 ? (Control)_layoutButtons[0].Value : _canvas; }
         }
+
+        public string ActiveLayout { get { return _activeLayout; } }
 
         public ControllerDiagramControl(
             string title,
             Dictionary<string, string> ui,
             Dictionary<string, string> callouts,
-            bool defaultPlayStation)
+            IList<string> supportedLayouts = null,
+            string initialLayout = "xbox")
         {
-            _playstation = defaultPlayStation;
-            Height = Theme.S(316);
-            BackColor = Theme.Card;
+            _ui = ui ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            _supportedLayouts = NormalizeLayouts(supportedLayouts);
+            string initLow = (initialLayout ?? "").Trim().ToLowerInvariant();
+            _activeLayout = _supportedLayouts.Contains(initLow) ? initLow : _supportedLayouts[0];
 
-            var hdr = new InkLabel
+            BackColor = Theme.Card;
+            Height = Theme.S(326);
+
+            _hdr = new InkLabel
             {
-                Text = string.IsNullOrEmpty(title) ? ui["ui.controller.diagram_title"] : title,
+                Text = string.IsNullOrEmpty(title) ? Ui("ui.controller.diagram_title") : title,
                 Font = Theme.BodyStrong,
                 Ink = Ink.Primary,
-                Location = new Point(Theme.S(14), Theme.S(12)),
-                Size = new Size(Theme.S(260), Theme.S(26)),
+                AutoSize = false,
             };
-            Controls.Add(hdr);
+            Controls.Add(_hdr);
 
-            _btnXbox = new FluentButton
+            if (_supportedLayouts.Count > 1)
             {
-                Text = ui["ui.controller.layout_xbox"],
-                AccessibleName = ui["ui.controller.layout_xbox"],
-                Width = Theme.S(92),
-                Height = Theme.S(28),
-            };
-            _btnXbox.Click += (s, e) => PlayStation = false;
+                foreach (string lay in _supportedLayouts)
+                {
+                    string captured = lay;
+                    string lbl = Ui(LayoutLabelKey(lay));
+                    var btn = new FluentButton
+                    {
+                        Text = lbl,
+                        AccessibleName = lbl,
+                        Height = Theme.S(28),
+                    };
+                    btn.Click += (s, e) => SetLayout(captured);
+                    _layoutButtons.Add(new KeyValuePair<string, FluentButton>(lay, btn));
+                    Controls.Add(btn);
+                }
+            }
 
-            _btnPlayStation = new FluentButton
-            {
-                Text = ui["ui.controller.layout_playstation"],
-                AccessibleName = ui["ui.controller.layout_playstation"],
-                Width = Theme.S(104),
-                Height = Theme.S(28),
-            };
-            _btnPlayStation.Click += (s, e) => PlayStation = true;
-
-            Controls.Add(_btnXbox);
-            Controls.Add(_btnPlayStation);
-
-            _canvas = new ControllerDiagramCanvas(_playstation, ui, callouts)
-            {
-                Location = new Point(Theme.S(12), Theme.S(46)),
-            };
+            _canvas = new ControllerDiagramCanvas(_activeLayout, _ui, callouts);
             Controls.Add(_canvas);
 
             UpdateButtons();
-            LayoutChildren();
-            Resize += (s, e) => LayoutChildren();
+            LayoutForWidth(Math.Max(Theme.S(320), Width));
+            Resize += (s, e) =>
+            {
+                if (!_inLayout) LayoutForWidth(Width);
+            };
+        }
+
+        static List<string> NormalizeLayouts(IList<string> raw)
+        {
+            var result = new List<string>();
+            if (raw != null)
+            {
+                foreach (var item in raw)
+                {
+                    string low = (item ?? "").Trim().ToLowerInvariant();
+                    if (Array.IndexOf(ValidLayouts, low) >= 0 && !result.Contains(low))
+                        result.Add(low);
+                }
+            }
+            if (result.Count == 0)
+            {
+                result.Add("xbox");
+                result.Add("playstation");
+            }
+            return result;
+        }
+
+        string Ui(string key)
+        {
+            string val;
+            return _ui.TryGetValue(key, out val) ? val : "";
+        }
+
+        internal static string LayoutLabelKey(string layout)
+        {
+            if (layout == "playstation") return "ui.controller.layout_playstation";
+            if (layout == "nintendo") return "ui.controller.layout_nintendo";
+            return "ui.controller.layout_xbox";
+        }
+
+        public void SetLayout(string layout)
+        {
+            string low = (layout ?? "").Trim().ToLowerInvariant();
+            if (!_supportedLayouts.Contains(low) || low == _activeLayout) return;
+            _activeLayout = low;
+            _canvas.LayoutMode = low;
+            UpdateButtons();
+            _canvas.UpdateAccessibility();
+            _canvas.Invalidate();
+        }
+
+        public void SetCallouts(Dictionary<string, string> callouts)
+        {
+            if (_canvas.UpdateCallouts(callouts))
+            {
+                _canvas.UpdateAccessibility();
+                _canvas.Invalidate();
+            }
         }
 
         void UpdateButtons()
         {
-            _btnXbox.Accent = !_playstation;
-            _btnPlayStation.Accent = _playstation;
-            _btnXbox.Invalidate();
-            _btnPlayStation.Invalidate();
+            foreach (var kv in _layoutButtons)
+            {
+                kv.Value.Accent = kv.Key == _activeLayout;
+                kv.Value.Invalidate();
+            }
         }
 
-        void LayoutChildren()
+        public int LayoutForWidth(int width)
         {
-            int pad = Theme.S(12);
-            int right = Width - pad;
-            _btnPlayStation.Location = new Point(right - _btnPlayStation.Width, Theme.S(10));
-            _btnXbox.Location = new Point(_btnPlayStation.Left - Theme.S(6) - _btnXbox.Width, Theme.S(10));
-            _canvas.Size = new Size(Math.Max(Theme.S(320), Width - pad * 2), Math.Max(Theme.S(200), Height - Theme.S(56)));
+            _inLayout = true;
+            try
+            {
+                int pad = Theme.S(12);
+                int gap = Theme.S(6);
+                int availW = Math.Max(Theme.S(200), width - pad * 2);
+
+                int btnsW = 0;
+                for (int i = 0; i < _layoutButtons.Count; i++)
+                {
+                    var b = _layoutButtons[i].Value;
+                    b.Height = Theme.S(28);
+                    b.Width = Math.Min(availW, b.IdealWidth(72));
+                    btnsW += b.Width + (i > 0 ? gap : 0);
+                }
+
+                int titleW = TextRenderer.MeasureText(
+                    _hdr.Text,
+                    _hdr.Font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.NoPrefix).Width + Theme.S(4);
+
+                int canvasTop;
+                if (_layoutButtons.Count == 0 || titleW + Theme.S(12) + btnsW <= availW)
+                {
+                    int rightX = pad + availW;
+                    int firstBtnLeft = rightX;
+                    for (int i = _layoutButtons.Count - 1; i >= 0; i--)
+                    {
+                        var b = _layoutButtons[i].Value;
+                        rightX -= b.Width;
+                        b.Location = new Point(rightX, Theme.S(10));
+                        firstBtnLeft = rightX;
+                        rightX -= gap;
+                    }
+                    int hdrW = _layoutButtons.Count > 0 ? Math.Max(Theme.S(80), firstBtnLeft - pad - Theme.S(8)) : availW;
+                    _hdr.SetBounds(pad, Theme.S(12), hdrW, Theme.S(24));
+                    canvasTop = Theme.S(46);
+                }
+                else
+                {
+                    int hdrH = Math.Max(Theme.S(22), RowCard.MeasureTextHeight(_hdr.Text, _hdr.Font, availW));
+                    _hdr.SetBounds(pad, Theme.S(10), availW, hdrH);
+
+                    int bx = pad;
+                    int by = _hdr.Bottom + Theme.S(6);
+                    int rowMaxH = 0;
+                    for (int i = 0; i < _layoutButtons.Count; i++)
+                    {
+                        var b = _layoutButtons[i].Value;
+                        if (bx > pad && bx + b.Width > pad + availW)
+                        {
+                            bx = pad;
+                            by += rowMaxH + gap;
+                            rowMaxH = 0;
+                        }
+                        b.Location = new Point(bx, by);
+                        bx += b.Width + gap;
+                        if (b.Height > rowMaxH) rowMaxH = b.Height;
+                    }
+                    canvasTop = by + rowMaxH + Theme.S(8);
+                }
+
+                int canvasH = Theme.S(272);
+                _canvas.SetBounds(pad, canvasTop, availW, canvasH);
+                int totalH = _canvas.Bottom + Theme.S(8);
+                return totalH;
+            }
+            finally
+            {
+                _inLayout = false;
+            }
         }
     }
 
     sealed class ControllerDiagramCanvas : Control
     {
-        public bool PlayStation;
+        public string LayoutMode;
         readonly Dictionary<string, string> _ui;
-        readonly Dictionary<string, string> _callouts;
+        Dictionary<string, string> _callouts;
 
         public ControllerDiagramCanvas(
-            bool playStation,
+            string layoutMode,
             Dictionary<string, string> ui,
             Dictionary<string, string> callouts)
         {
-            PlayStation = playStation;
+            LayoutMode = layoutMode ?? "xbox";
             _ui = ui ?? new Dictionary<string, string>(StringComparer.Ordinal);
-            _callouts = callouts ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            _callouts = callouts != null
+                ? new Dictionary<string, string>(callouts, StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal);
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             AccessibleRole = AccessibleRole.Graphic;
             UpdateAccessibility();
         }
 
+        public bool UpdateCallouts(Dictionary<string, string> next)
+        {
+            var incoming = next ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            if (incoming.Count == _callouts.Count)
+            {
+                bool same = true;
+                foreach (var kv in incoming)
+                {
+                    string existing;
+                    if (!_callouts.TryGetValue(kv.Key, out existing) || !string.Equals(existing, kv.Value, StringComparison.Ordinal))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) return false;
+            }
+            _callouts = new Dictionary<string, string>(incoming, StringComparer.Ordinal);
+            return true;
+        }
+
+        static Dictionary<string, string> SlotKeys(string layout)
+        {
+            if (layout == "playstation")
+            {
+                return new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    { "L2", "ui.controller.slot_l2_ps" },
+                    { "L1", "ui.controller.slot_l1_ps" },
+                    { "View", "ui.controller.slot_view_ps" },
+                    { "LeftStick", "ui.controller.slot_left_stick" },
+                    { "Dpad", "ui.controller.slot_dpad" },
+                    { "R2", "ui.controller.slot_r2_ps" },
+                    { "R1", "ui.controller.slot_r1_ps" },
+                    { "Menu", "ui.controller.slot_menu_ps" },
+                    { "Face", "ui.controller.slot_face_ps" },
+                    { "RightStick", "ui.controller.slot_right_stick" },
+                };
+            }
+            if (layout == "nintendo")
+            {
+                return new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    { "L2", "ui.controller.slot_l2_nintendo" },
+                    { "L1", "ui.controller.slot_l1_nintendo" },
+                    { "View", "ui.controller.slot_view_nintendo" },
+                    { "LeftStick", "ui.controller.slot_left_stick_nintendo" },
+                    { "Dpad", "ui.controller.slot_dpad" },
+                    { "R2", "ui.controller.slot_r2_nintendo" },
+                    { "R1", "ui.controller.slot_r1_nintendo" },
+                    { "Menu", "ui.controller.slot_menu_nintendo" },
+                    { "Face", "ui.controller.slot_face_nintendo" },
+                    { "RightStick", "ui.controller.slot_right_stick_nintendo" },
+                };
+            }
+            return new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                { "L2", "ui.controller.slot_l2_xbox" },
+                { "L1", "ui.controller.slot_l1_xbox" },
+                { "View", "ui.controller.slot_view_xbox" },
+                { "LeftStick", "ui.controller.slot_left_stick" },
+                { "Dpad", "ui.controller.slot_dpad" },
+                { "R2", "ui.controller.slot_r2_xbox" },
+                { "R1", "ui.controller.slot_r1_xbox" },
+                { "Menu", "ui.controller.slot_menu_xbox" },
+                { "Face", "ui.controller.slot_face_xbox" },
+                { "RightStick", "ui.controller.slot_right_stick" },
+            };
+        }
+
+        static string HintKey(string layout)
+        {
+            if (layout == "playstation") return "ui.controller.diagram_hint_ps";
+            if (layout == "nintendo") return "ui.controller.diagram_hint_nintendo";
+            return "ui.controller.diagram_hint_xbox";
+        }
+
         public void UpdateAccessibility()
         {
-            bool ps = PlayStation;
-            AccessibleName = Ui("ui.controller.diagram_title") + ": " + Ui(ps ? "ui.controller.layout_playstation" : "ui.controller.layout_xbox");
-            var parts = new List<string>
+            string lay = LayoutMode ?? "xbox";
+            var sk = SlotKeys(lay);
+            AccessibleName = Ui("ui.controller.diagram_title") + ": " + Ui(ControllerDiagramControl.LayoutLabelKey(lay));
+            string[] order = { "L2", "L1", "View", "LeftStick", "Dpad", "R2", "R1", "Menu", "Face", "RightStick" };
+            var parts = new List<string>();
+            foreach (var slot in order)
             {
-                Ui(ps ? "ui.controller.slot_l2_ps" : "ui.controller.slot_l2_xbox") + " " + CalloutText("L2"),
-                Ui(ps ? "ui.controller.slot_l1_ps" : "ui.controller.slot_l1_xbox") + " " + CalloutText("L1"),
-                Ui(ps ? "ui.controller.slot_view_ps" : "ui.controller.slot_view_xbox") + " " + CalloutText("View"),
-                Ui("ui.controller.slot_left_stick") + " " + CalloutText("LeftStick"),
-                Ui("ui.controller.slot_dpad") + " " + CalloutText("Dpad"),
-                Ui(ps ? "ui.controller.slot_r2_ps" : "ui.controller.slot_r2_xbox") + " " + CalloutText("R2"),
-                Ui(ps ? "ui.controller.slot_r1_ps" : "ui.controller.slot_r1_xbox") + " " + CalloutText("R1"),
-                Ui(ps ? "ui.controller.slot_menu_ps" : "ui.controller.slot_menu_xbox") + " " + CalloutText("Menu"),
-                Ui(ps ? "ui.controller.slot_face_ps" : "ui.controller.slot_face_xbox") + " " + CalloutText("Face"),
-                Ui("ui.controller.slot_right_stick") + " " + CalloutText("RightStick"),
-            };
+                string part = (Ui(sk[slot]) + " " + CalloutText(slot)).Trim();
+                if (part.Length > 0) parts.Add(part);
+            }
             AccessibleDescription = string.Join(", ", parts);
         }
 
@@ -162,31 +354,42 @@ namespace Psylaunch.Shell
 
             float w = Width;
             float h = Height;
+            float hintH = Theme.S(26);
+            float drawH = Math.Max(80f, h - hintH);
             float cx = w * 0.5f;
-            float cy = h * 0.5f;
-            float scale = Math.Min(w / 620f, h / 230f);
+            float cy = drawH * 0.50f;
+            float scale = Math.Min(w / 650f, drawH / 225f);
             if (scale < 0.5f) scale = 0.5f;
 
             Func<float, float, PointF> P = (x, y) => new PointF(cx + x * scale, cy + y * scale);
 
+            string lay = LayoutMode ?? "xbox";
+            bool ps = lay == "playstation";
+            bool nin = lay == "nintendo";
             bool dark = Theme.Dark;
+
             Color bodyTop = dark ? Color.FromArgb(62, 62, 74) : Color.FromArgb(246, 247, 251);
             Color bodyBot = dark ? Color.FromArgb(36, 36, 44) : Color.FromArgb(218, 222, 232);
-            Color bodyStroke = dark ? Color.FromArgb(108, 108, 126) : Color.FromArgb(156, 162, 178);
-            Color trimFill = dark ? Color.FromArgb(28, 28, 34) : Color.FromArgb(46, 48, 58);
+            Color bodyStroke = dark ? Color.FromArgb(108, 108, 126) : Color.FromArgb(150, 156, 172);
+            Color trimFill = dark ? Color.FromArgb(125, 28, 28, 34) : Color.FromArgb(210, 46, 48, 58);
+            Color gripFill = dark ? Color.FromArgb(170, 32, 34, 42) : Color.FromArgb(190, 68, 72, 84);
             Color wellFill = dark ? Color.FromArgb(24, 24, 30) : Color.FromArgb(202, 207, 218);
+            Color faceFill = dark ? Color.FromArgb(24, 24, 30) : Color.FromArgb(46, 50, 60);
+            Color bumpFill = dark ? Color.FromArgb(50, 50, 62) : Color.FromArgb(212, 216, 228);
             Color capTop = dark ? Color.FromArgb(84, 84, 98) : Color.FromArgb(250, 251, 254);
             Color capBot = dark ? Color.FromArgb(52, 52, 62) : Color.FromArgb(222, 226, 236);
-            Color capStroke = dark ? Color.FromArgb(132, 132, 152) : Color.FromArgb(142, 148, 164);
-            Color lineCol = dark ? Color.FromArgb(115, 115, 134) : Color.FromArgb(150, 156, 172);
-            Color shadowCol = dark ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(28, 20, 25, 40);
+            Color capStroke = dark ? Color.FromArgb(132, 132, 152) : Color.FromArgb(138, 144, 160);
+            Color lineCol = dark ? Color.FromArgb(115, 115, 134) : Color.FromArgb(142, 148, 164);
+            Color shadowCol = dark ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(30, 20, 25, 40);
+            Color guideFill = dark ? Color.FromArgb(40, 40, 48) : Color.FromArgb(248, 250, 254);
 
+            // Triggers and bumpers behind the shoulders
             using (var trigPath = BuildShoulderPath(P, -78f, -44f, -66f, -54f))
             using (var trigPathR = BuildShoulderPath(P, 44f, 78f, -66f, -54f))
             using (var bumpPath = BuildShoulderPath(P, -86f, -38f, -58f, -44f))
             using (var bumpPathR = BuildShoulderPath(P, 38f, 86f, -58f, -44f))
             using (var tb = new SolidBrush(wellFill))
-            using (var bb = new SolidBrush(dark ? Color.FromArgb(50, 50, 62) : Color.FromArgb(212, 216, 228)))
+            using (var bb = new SolidBrush(bumpFill))
             using (var sp = new Pen(bodyStroke, 1.2f * scale))
             {
                 g.FillPath(tb, trigPath); g.DrawPath(sp, trigPath);
@@ -195,7 +398,7 @@ namespace Psylaunch.Shell
                 g.FillPath(bb, bumpPathR); g.DrawPath(sp, bumpPathR);
             }
 
-            using (var body = PlayStation ? BuildPlayStationBody(P) : BuildXboxBody(P))
+            using (var body = ps ? BuildPlayStationBody(P) : (nin ? BuildNintendoBody(P) : BuildXboxBody(P)))
             {
                 using (var shift = new Matrix())
                 {
@@ -208,10 +411,15 @@ namespace Psylaunch.Shell
                     }
                 }
                 RectangleF bounds = body.GetBounds();
-                using (var gb = new LinearGradientBrush(bounds, bodyTop, bodyBot, LinearGradientMode.Vertical))
-                    g.FillPath(gb, body);
+                if (bounds.Width >= 1f && bounds.Height >= 1f)
+                {
+                    using (var gb = new LinearGradientBrush(bounds, bodyTop, bodyBot, LinearGradientMode.Vertical))
+                        g.FillPath(gb, body);
+                }
 
-                if (PlayStation)
+                Region oldClip = g.Clip;
+                g.SetClip(body, CombineMode.Intersect);
+                if (ps)
                 {
                     using (var trim = new GraphicsPath())
                     {
@@ -222,10 +430,30 @@ namespace Psylaunch.Shell
                         trim.AddBezier(P(0f, 32f), P(-24f, 32f), P(-48f, 32f), P(-64f, 38f));
                         trim.AddBezier(P(-64f, 38f), P(-72f, 20f), P(-62f, -4f), P(-44f, -10f));
                         trim.CloseFigure();
-                        using (var fb = new SolidBrush(Color.FromArgb(dark ? 120 : 210, trimFill)))
+                        using (var fb = new SolidBrush(trimFill))
                             g.FillPath(fb, trim);
                     }
                 }
+                else if (nin)
+                {
+                    using (var gb = new SolidBrush(gripFill))
+                    {
+                        for (int sIdx = 0; sIdx < 2; sIdx++)
+                        {
+                            float side = sIdx == 0 ? -1f : 1f;
+                            using (var grip = new GraphicsPath())
+                            {
+                                grip.StartFigure();
+                                grip.AddBezier(P(side * 76f, -16f), P(side * 96f, -12f), P(side * 116f, 20f), P(side * 114f, 76f));
+                                grip.AddLine(P(side * 114f, 76f), P(side * 66f, 76f));
+                                grip.AddBezier(P(side * 66f, 76f), P(side * 64f, 36f), P(side * 66f, 4f), P(side * 76f, -16f));
+                                grip.CloseFigure();
+                                g.FillPath(gb, grip);
+                            }
+                        }
+                    }
+                }
+                g.Clip = oldClip;
 
                 using (var sp = new Pen(bodyStroke, 1.6f * scale))
                     g.DrawPath(sp, body);
@@ -235,14 +463,14 @@ namespace Psylaunch.Shell
             PointF lbPt = P(-62f, -50f);
             PointF rtPt = P(60f, -60f);
             PointF rbPt = P(62f, -50f);
-            PointF viewPt = PlayStation ? P(-43f, -34f) : P(-18f, -18f);
-            PointF menuPt = PlayStation ? P(43f, -34f) : P(18f, -18f);
-            PointF lsPt = PlayStation ? P(-36f, 12f) : P(-54f, -14f);
-            PointF dpadPt = PlayStation ? P(-66f, -16f) : P(-30f, 18f);
-            PointF facePt = PlayStation ? P(66f, -16f) : P(54f, -14f);
-            PointF rsPt = PlayStation ? P(36f, 12f) : P(30f, 18f);
+            PointF viewPt = ps ? P(-43f, -34f) : (nin ? P(-21f, -28f) : P(-18f, -18f));
+            PointF menuPt = ps ? P(43f, -34f) : (nin ? P(21f, -28f) : P(18f, -18f));
+            PointF lsPt = ps ? P(-36f, 12f) : P(-54f, -14f);
+            PointF dpadPt = ps ? P(-66f, -16f) : P(-30f, 18f);
+            PointF facePt = ps ? P(66f, -16f) : P(54f, -14f);
+            PointF rsPt = ps ? P(36f, 12f) : P(30f, 18f);
 
-            if (PlayStation)
+            if (ps)
             {
                 using (var tp = new GraphicsPath())
                 {
@@ -264,12 +492,51 @@ namespace Psylaunch.Shell
                     g.FillEllipse(fb, psb.X - r, psb.Y - r, r * 2f, r * 2f);
                     g.DrawEllipse(sp, psb.X - r, psb.Y - r, r * 2f, r * 2f);
                 }
+                using (var db = new SolidBrush(bodyStroke))
+                {
+                    for (int row = 0; row < 2; row++)
+                    {
+                        for (int col = -2; col <= 2; col++)
+                        {
+                            var dp = P(col * 3.8f, -6f + row * 3.5f);
+                            g.FillEllipse(db, dp.X - 0.9f * scale, dp.Y - 0.9f * scale, 1.8f * scale, 1.8f * scale);
+                        }
+                    }
+                }
+            }
+            else if (nin)
+            {
+                DrawPill(g, viewPt, 10f * scale, 5.2f * scale, 0f, capTop, capStroke, scale);
+                DrawPill(g, menuPt, 10f * scale, 5.2f * scale, 0f, capTop, capStroke, scale);
+                using (var symFont = new Font(Theme.Caption.FontFamily, Math.Max(6.5f, 7.5f * scale), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var symBrush = new SolidBrush(Theme.Text))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString("-", symFont, symBrush, new RectangleF(viewPt.X - 6f * scale, viewPt.Y - 6f * scale, 12f * scale, 12f * scale), sf);
+                    g.DrawString("+", symFont, symBrush, new RectangleF(menuPt.X - 6f * scale, menuPt.Y - 6f * scale, 12f * scale, 12f * scale), sf);
+                }
+                var capPt = P(-14f, -8f);
+                using (var cp = RoundRectPath(capPt.X - 4.8f * scale, capPt.Y - 4.8f * scale, 9.6f * scale, 9.6f * scale, 2.0f * scale))
+                using (var fb = new SolidBrush(capTop))
+                using (var sp = new Pen(capStroke, 1.0f * scale))
+                {
+                    g.FillPath(fb, cp);
+                    g.DrawPath(sp, cp);
+                }
+                var homePt = P(14f, -8f);
+                float hr = 5.6f * scale;
+                using (var hb = new SolidBrush(guideFill))
+                using (var hp = new Pen(Theme.Accent, 1.4f * scale))
+                {
+                    g.FillEllipse(hb, homePt.X - hr, homePt.Y - hr, hr * 2f, hr * 2f);
+                    g.DrawEllipse(hp, homePt.X - hr, homePt.Y - hr, hr * 2f, hr * 2f);
+                }
             }
             else
             {
                 var guide = P(0f, -38f);
                 float gr = 10f * scale;
-                using (var gb = new SolidBrush(dark ? Color.FromArgb(40, 40, 48) : Color.FromArgb(248, 250, 254)))
+                using (var gb = new SolidBrush(guideFill))
                 using (var gp = new Pen(Theme.Accent, 1.8f * scale))
                 {
                     g.FillEllipse(gb, guide.X - gr, guide.Y - gr, gr * 2f, gr * 2f);
@@ -290,65 +557,78 @@ namespace Psylaunch.Shell
             DrawStick(g, lsPt, scale, wellFill, capTop, capBot, capStroke);
             DrawStick(g, rsPt, scale, wellFill, capTop, capBot, capStroke);
 
-            if (PlayStation) DrawSplitDPad(g, dpadPt, scale, wellFill, capTop, capStroke);
-            else DrawXboxDPad(g, dpadPt, scale, wellFill, capTop, capStroke);
+            if (ps) DrawSplitDPad(g, dpadPt, scale, capTop, capStroke);
+            else DrawCrossDPad(g, dpadPt, scale, wellFill, capTop, capStroke);
 
             float fd = 13.5f * scale;
-            if (PlayStation)
+            if (ps)
             {
-                DrawFaceButton(g, facePt.X, facePt.Y - fd, scale, "△", wellFill, Color.FromArgb(64, 214, 178));
-                DrawFaceButton(g, facePt.X - fd, facePt.Y, scale, "□", wellFill, Color.FromArgb(228, 128, 210));
-                DrawFaceButton(g, facePt.X + fd, facePt.Y, scale, "○", wellFill, Color.FromArgb(238, 108, 118));
-                DrawFaceButton(g, facePt.X, facePt.Y + fd, scale, "×", wellFill, Color.FromArgb(116, 168, 246));
+                DrawFaceButton(g, facePt.X, facePt.Y - fd, scale, "△", faceFill, Color.FromArgb(64, 214, 178));
+                DrawFaceButton(g, facePt.X - fd, facePt.Y, scale, "□", faceFill, Color.FromArgb(228, 128, 210));
+                DrawFaceButton(g, facePt.X + fd, facePt.Y, scale, "○", faceFill, Color.FromArgb(238, 108, 118));
+                DrawFaceButton(g, facePt.X, facePt.Y + fd, scale, "×", faceFill, Color.FromArgb(116, 168, 246));
+            }
+            else if (nin)
+            {
+                DrawFaceButton(g, facePt.X, facePt.Y - fd, scale, "X", faceFill, Color.FromArgb(91, 143, 249));
+                DrawFaceButton(g, facePt.X - fd, facePt.Y, scale, "Y", faceFill, Color.FromArgb(92, 205, 118));
+                DrawFaceButton(g, facePt.X + fd, facePt.Y, scale, "A", faceFill, Color.FromArgb(235, 95, 105));
+                DrawFaceButton(g, facePt.X, facePt.Y + fd, scale, "B", faceFill, Color.FromArgb(240, 200, 72));
             }
             else
             {
-                DrawFaceButton(g, facePt.X, facePt.Y - fd, scale, "Y", wellFill, Color.FromArgb(240, 200, 72));
-                DrawFaceButton(g, facePt.X - fd, facePt.Y, scale, "X", wellFill, Color.FromArgb(90, 165, 245));
-                DrawFaceButton(g, facePt.X + fd, facePt.Y, scale, "B", wellFill, Color.FromArgb(235, 95, 105));
-                DrawFaceButton(g, facePt.X, facePt.Y + fd, scale, "A", wellFill, Color.FromArgb(92, 205, 118));
+                DrawFaceButton(g, facePt.X, facePt.Y - fd, scale, "Y", faceFill, Color.FromArgb(240, 200, 72));
+                DrawFaceButton(g, facePt.X - fd, facePt.Y, scale, "X", faceFill, Color.FromArgb(90, 165, 245));
+                DrawFaceButton(g, facePt.X + fd, facePt.Y, scale, "B", faceFill, Color.FromArgb(235, 95, 105));
+                DrawFaceButton(g, facePt.X, facePt.Y + fd, scale, "A", faceFill, Color.FromArgb(92, 205, 118));
             }
 
-            float leftTextRight = cx - 134f * scale;
-            float rightTextLeft = cx + 134f * scale;
+            var sk = SlotKeys(lay);
+            float leftTextRight = cx - 138f * scale;
+            float rightTextLeft = cx + 138f * scale;
             using (var linePen = new Pen(lineCol, 1f))
             using (var dotBrush = new SolidBrush(Theme.Accent))
-            using (var titleFont = new Font(Theme.Caption.FontFamily, Math.Max(10f, 11f * scale), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var subFont = new Font(Theme.Caption.FontFamily, Math.Max(9.5f, 10f * scale), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var titleFont = new Font(Theme.Caption.FontFamily, Math.Max(10f, 11.2f * scale), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var subFont = new Font(Theme.Caption.FontFamily, Math.Max(9.2f, 10.0f * scale), FontStyle.Regular, GraphicsUnit.Pixel))
             using (var titleBrush = new SolidBrush(Theme.Text))
             using (var subBrush = new SolidBrush(Theme.TextSecondary))
             {
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    ltPt, leftTextRight, cy - 64f * scale, true,
-                    Ui(PlayStation ? "ui.controller.slot_l2_ps" : "ui.controller.slot_l2_xbox"), CalloutText("L2"));
+                    ltPt, leftTextRight, cy - 64f * scale, true, Ui(sk["L2"]), CalloutText("L2"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    lbPt, leftTextRight, cy - 32f * scale, true,
-                    Ui(PlayStation ? "ui.controller.slot_l1_ps" : "ui.controller.slot_l1_xbox"), CalloutText("L1"));
+                    lbPt, leftTextRight, cy - 32f * scale, true, Ui(sk["L1"]), CalloutText("L1"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    viewPt, leftTextRight, cy + 2f * scale, true,
-                    Ui(PlayStation ? "ui.controller.slot_view_ps" : "ui.controller.slot_view_xbox"), CalloutText("View"));
+                    viewPt, leftTextRight, cy + 2f * scale, true, Ui(sk["View"]), CalloutText("View"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    lsPt, leftTextRight, cy + 36f * scale, true,
-                    Ui("ui.controller.slot_left_stick"), CalloutText("LeftStick"));
+                    lsPt, leftTextRight, cy + 36f * scale, true, Ui(sk["LeftStick"]), CalloutText("LeftStick"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    dpadPt, leftTextRight, cy + 70f * scale, true,
-                    Ui("ui.controller.slot_dpad"), CalloutText("Dpad"));
+                    dpadPt, leftTextRight, cy + 70f * scale, true, Ui(sk["Dpad"]), CalloutText("Dpad"));
 
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    rtPt, rightTextLeft, cy - 64f * scale, false,
-                    Ui(PlayStation ? "ui.controller.slot_r2_ps" : "ui.controller.slot_r2_xbox"), CalloutText("R2"));
+                    rtPt, rightTextLeft, cy - 64f * scale, false, Ui(sk["R2"]), CalloutText("R2"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    rbPt, rightTextLeft, cy - 32f * scale, false,
-                    Ui(PlayStation ? "ui.controller.slot_r1_ps" : "ui.controller.slot_r1_xbox"), CalloutText("R1"));
+                    rbPt, rightTextLeft, cy - 32f * scale, false, Ui(sk["R1"]), CalloutText("R1"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    menuPt, rightTextLeft, cy + 2f * scale, false,
-                    Ui(PlayStation ? "ui.controller.slot_menu_ps" : "ui.controller.slot_menu_xbox"), CalloutText("Menu"));
+                    menuPt, rightTextLeft, cy + 2f * scale, false, Ui(sk["Menu"]), CalloutText("Menu"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    facePt, rightTextLeft, cy + 36f * scale, false,
-                    Ui(PlayStation ? "ui.controller.slot_face_ps" : "ui.controller.slot_face_xbox"), CalloutText("Face"));
+                    facePt, rightTextLeft, cy + 36f * scale, false, Ui(sk["Face"]), CalloutText("Face"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    rsPt, rightTextLeft, cy + 70f * scale, false,
-                    Ui("ui.controller.slot_right_stick"), CalloutText("RightStick"));
+                    rsPt, rightTextLeft, cy + 70f * scale, false, Ui(sk["RightStick"]), CalloutText("RightStick"));
+            }
+
+            string hint = Ui(HintKey(lay));
+            if (!string.IsNullOrEmpty(hint))
+            {
+                using (var hb = new SolidBrush(Theme.TextSecondary))
+                using (var sf = new StringFormat
+                {
+                    Alignment = StringAlignment.Center,
+                    LineAlignment = StringAlignment.Center,
+                    Trimming = StringTrimming.EllipsisCharacter,
+                })
+                {
+                    g.DrawString(hint, Theme.Caption, hb, new RectangleF(4f, drawH, w - 8f, hintH), sf);
+                }
             }
         }
 
@@ -370,9 +650,9 @@ namespace Psylaunch.Shell
             path.AddBezier(P(42f, -54f), P(68f, -52f), P(90f, -44f), P(98f, -20f));
             path.AddBezier(P(98f, -20f), P(112f, 16f), P(122f, 54f), P(108f, 72f));
             path.AddBezier(P(108f, 72f), P(98f, 82f), P(80f, 78f), P(68f, 62f));
-            path.AddBezier(P(68f, 62f), P(56f, 44f), P(44f, 34f), P(26f, 32f));
-            path.AddBezier(P(26f, 32f), P(10f, 30f), P(-10f, 30f), P(-26f, 32f));
-            path.AddBezier(P(-26f, 32f), P(-44f, 34f), P(-56f, 44f), P(-68f, 62f));
+            path.AddBezier(P(68f, 62f), P(59f, 50f), P(50f, 43f), P(38f, 41f));
+            path.AddBezier(P(38f, 41f), P(16f, 39f), P(-16f, 39f), P(-38f, 41f));
+            path.AddBezier(P(-38f, 41f), P(-50f, 43f), P(-59f, 50f), P(-68f, 62f));
             path.AddBezier(P(-68f, 62f), P(-80f, 78f), P(-98f, 82f), P(-108f, 72f));
             path.AddBezier(P(-108f, 72f), P(-122f, 54f), P(-112f, 16f), P(-98f, -20f));
             path.AddBezier(P(-98f, -20f), P(-90f, -44f), P(-68f, -52f), P(-42f, -54f));
@@ -384,51 +664,80 @@ namespace Psylaunch.Shell
         {
             var path = new GraphicsPath();
             path.StartFigure();
-            path.AddBezier(P(-40f, -52f), P(-16f, -54f), P(16f, -54f), P(40f, -52f));
-            path.AddBezier(P(40f, -52f), P(70f, -50f), P(92f, -38f), P(102f, -12f));
-            path.AddBezier(P(102f, -12f), P(114f, 22f), P(122f, 62f), P(106f, 78f));
-            path.AddBezier(P(106f, 78f), P(95f, 86f), P(80f, 76f), P(70f, 54f));
-            path.AddBezier(P(70f, 54f), P(60f, 36f), P(48f, 32f), P(28f, 32f));
+            path.AddBezier(P(-44f, -54f), P(-18f, -54f), P(18f, -54f), P(44f, -54f));
+            path.AddBezier(P(44f, -54f), P(72f, -52f), P(96f, -44f), P(102f, -18f));
+            path.AddBezier(P(102f, -18f), P(116f, 20f), P(124f, 56f), P(108f, 74f));
+            path.AddBezier(P(108f, 74f), P(96f, 82f), P(78f, 76f), P(66f, 52f));
+            path.AddBezier(P(66f, 52f), P(58f, 36f), P(44f, 32f), P(28f, 32f));
             path.AddBezier(P(28f, 32f), P(10f, 32f), P(-10f, 32f), P(-28f, 32f));
-            path.AddBezier(P(-28f, 32f), P(-48f, 32f), P(-60f, 36f), P(-70f, 54f));
-            path.AddBezier(P(-70f, 54f), P(-80f, 76f), P(-95f, 86f), P(-106f, 78f));
-            path.AddBezier(P(-106f, 78f), P(-122f, 62f), P(-114f, 22f), P(-102f, -12f));
-            path.AddBezier(P(-102f, -12f), P(-92f, -38f), P(-70f, -50f), P(-40f, -52f));
+            path.AddBezier(P(-28f, 32f), P(-44f, 32f), P(-58f, 36f), P(-66f, 52f));
+            path.AddBezier(P(-66f, 52f), P(-78f, 76f), P(-96f, 82f), P(-108f, 74f));
+            path.AddBezier(P(-108f, 74f), P(-124f, 56f), P(-116f, 20f), P(-102f, -18f));
+            path.AddBezier(P(-102f, -18f), P(-96f, -44f), P(-72f, -52f), P(-44f, -54f));
+            path.CloseFigure();
+            return path;
+        }
+
+        static GraphicsPath BuildNintendoBody(Func<float, float, PointF> P)
+        {
+            var path = new GraphicsPath();
+            path.StartFigure();
+            path.AddBezier(P(-46f, -52f), P(-18f, -55f), P(18f, -55f), P(46f, -52f));
+            path.AddBezier(P(46f, -52f), P(76f, -49f), P(96f, -38f), P(102f, -14f));
+            path.AddBezier(P(102f, -14f), P(112f, 18f), P(118f, 52f), P(103f, 69f));
+            path.AddBezier(P(103f, 69f), P(92f, 79f), P(76f, 73f), P(65f, 51f));
+            path.AddBezier(P(65f, 51f), P(56f, 36f), P(42f, 31f), P(26f, 31f));
+            path.AddBezier(P(26f, 31f), P(10f, 31f), P(-10f, 31f), P(-26f, 31f));
+            path.AddBezier(P(-26f, 31f), P(-42f, 31f), P(-56f, 36f), P(-65f, 51f));
+            path.AddBezier(P(-65f, 51f), P(-76f, 73f), P(-92f, 79f), P(-103f, 69f));
+            path.AddBezier(P(-103f, 69f), P(-118f, 52f), P(-112f, 18f), P(-102f, -14f));
+            path.AddBezier(P(-102f, -14f), P(-96f, -38f), P(-76f, -49f), P(-46f, -52f));
             path.CloseFigure();
             return path;
         }
 
         static void DrawStick(Graphics g, PointF c, float scale, Color well, Color capTop, Color capBot, Color stroke)
         {
-            float rw = 16.5f * scale;
-            float rc = 12.2f * scale;
+            float ro = 16.5f * scale;
+            float ri = 11.2f * scale;
+            float rr = 7.4f * scale;
             using (var wb = new SolidBrush(well))
             using (var sp = new Pen(stroke, 1.2f * scale))
+            using (var rp = new Pen(Color.FromArgb(95, stroke), 1.0f * scale))
             {
-                g.FillEllipse(wb, c.X - rw, c.Y - rw, rw * 2f, rw * 2f);
-                g.DrawEllipse(sp, c.X - rw, c.Y - rw, rw * 2f, rw * 2f);
-            }
-            var rect = new RectangleF(c.X - rc, c.Y - rc, rc * 2f, rc * 2f);
-            using (var gb = new LinearGradientBrush(rect, capTop, capBot, LinearGradientMode.Vertical))
-            using (var sp = new Pen(stroke, 1.2f * scale))
-            {
-                g.FillEllipse(gb, rect);
-                g.DrawEllipse(sp, rect);
+                g.FillEllipse(wb, c.X - ro, c.Y - ro, ro * 2f, ro * 2f);
+                g.DrawEllipse(rp, c.X - ro, c.Y - ro, ro * 2f, ro * 2f);
+                var capRect = new RectangleF(c.X - ri, c.Y - ri, ri * 2f, ri * 2f);
+                using (var cb = new LinearGradientBrush(capRect, capTop, capBot, LinearGradientMode.Vertical))
+                    g.FillEllipse(cb, capRect);
+                g.DrawEllipse(sp, capRect);
+                g.DrawEllipse(rp, c.X - rr, c.Y - rr, rr * 2f, rr * 2f);
             }
         }
 
-        static void DrawXboxDPad(Graphics g, PointF c, float scale, Color well, Color capTop, Color stroke)
+        static void DrawCrossDPad(Graphics g, PointF c, float scale, Color well, Color fill, Color stroke)
         {
-            float rw = 16f * scale;
+            float dish = 15.5f * scale;
             using (var wb = new SolidBrush(well))
-                g.FillEllipse(wb, c.X - rw, c.Y - rw, rw * 2f, rw * 2f);
-            float arm = 12.5f * scale;
-            float thick = 4.4f * scale;
+            using (var wp = new Pen(Color.FromArgb(100, stroke), 1.0f * scale))
+            {
+                g.FillEllipse(wb, c.X - dish, c.Y - dish, dish * 2f, dish * 2f);
+                g.DrawEllipse(wp, c.X - dish, c.Y - dish, dish * 2f, dish * 2f);
+            }
+            float a = 4.6f * scale;
+            float b = 12.2f * scale;
             using (var p = new GraphicsPath())
             {
-                p.AddRectangle(new RectangleF(c.X - thick, c.Y - arm, thick * 2f, arm * 2f));
-                p.AddRectangle(new RectangleF(c.X - arm, c.Y - thick, arm * 2f, thick * 2f));
-                using (var fb = new SolidBrush(capTop))
+                p.AddPolygon(new[]
+                {
+                    new PointF(c.X - a, c.Y - b), new PointF(c.X + a, c.Y - b),
+                    new PointF(c.X + a, c.Y - a), new PointF(c.X + b, c.Y - a),
+                    new PointF(c.X + b, c.Y + a), new PointF(c.X + a, c.Y + a),
+                    new PointF(c.X + a, c.Y + b), new PointF(c.X - a, c.Y + b),
+                    new PointF(c.X - a, c.Y + a), new PointF(c.X - b, c.Y + a),
+                    new PointF(c.X - b, c.Y - a), new PointF(c.X - a, c.Y - a),
+                });
+                using (var fb = new SolidBrush(fill))
                 using (var sp = new Pen(stroke, 1.0f * scale))
                 {
                     g.FillPath(fb, p);
@@ -437,38 +746,37 @@ namespace Psylaunch.Shell
             }
         }
 
-        static void DrawSplitDPad(Graphics g, PointF c, float scale, Color well, Color capTop, Color stroke)
+        static void DrawSplitDPad(Graphics g, PointF c, float scale, Color fill, Color stroke)
         {
-            float rw = 17f * scale;
-            using (var wb = new SolidBrush(well))
-                g.FillEllipse(wb, c.X - rw, c.Y - rw, rw * 2f, rw * 2f);
-            float d = 8.5f * scale;
-            float sz = 4.2f * scale;
-            using (var fb = new SolidBrush(capTop))
+            using (var fb = new SolidBrush(fill))
             using (var sp = new Pen(stroke, 1.0f * scale))
             {
-                var rects = new[]
+                PointF[][] arrows =
                 {
-                    new RectangleF(c.X - sz, c.Y - d - sz, sz * 2f, sz * 2f),
-                    new RectangleF(c.X - sz, c.Y + d - sz, sz * 2f, sz * 2f),
-                    new RectangleF(c.X - d - sz, c.Y - sz, sz * 2f, sz * 2f),
-                    new RectangleF(c.X + d - sz, c.Y - sz, sz * 2f, sz * 2f),
+                    new[] { new PointF(c.X - 4.5f * scale, c.Y - 14f * scale), new PointF(c.X + 4.5f * scale, c.Y - 14f * scale), new PointF(c.X + 4.5f * scale, c.Y - 6.5f * scale), new PointF(c.X, c.Y - 2.5f * scale), new PointF(c.X - 4.5f * scale, c.Y - 6.5f * scale) },
+                    new[] { new PointF(c.X - 4.5f * scale, c.Y + 14f * scale), new PointF(c.X + 4.5f * scale, c.Y + 14f * scale), new PointF(c.X + 4.5f * scale, c.Y + 6.5f * scale), new PointF(c.X, c.Y + 2.5f * scale), new PointF(c.X - 4.5f * scale, c.Y + 6.5f * scale) },
+                    new[] { new PointF(c.X - 14f * scale, c.Y - 4.5f * scale), new PointF(c.X - 14f * scale, c.Y + 4.5f * scale), new PointF(c.X - 6.5f * scale, c.Y + 4.5f * scale), new PointF(c.X - 2.5f * scale, c.Y), new PointF(c.X - 6.5f * scale, c.Y - 4.5f * scale) },
+                    new[] { new PointF(c.X + 14f * scale, c.Y - 4.5f * scale), new PointF(c.X + 14f * scale, c.Y + 4.5f * scale), new PointF(c.X + 6.5f * scale, c.Y + 4.5f * scale), new PointF(c.X + 2.5f * scale, c.Y), new PointF(c.X + 6.5f * scale, c.Y - 4.5f * scale) },
                 };
-                foreach (var r in rects)
+                foreach (var poly in arrows)
                 {
-                    g.FillRectangle(fb, r);
-                    g.DrawRectangle(sp, r.X, r.Y, r.Width, r.Height);
+                    using (var p = new GraphicsPath())
+                    {
+                        p.AddPolygon(poly);
+                        g.FillPath(fb, p);
+                        g.DrawPath(sp, p);
+                    }
                 }
             }
         }
 
         static void DrawFaceButton(Graphics g, float x, float y, float scale, string glyph, Color fill, Color ring)
         {
-            float r = 7.4f * scale;
+            float r = 7.2f * scale;
             using (var fb = new SolidBrush(fill))
-            using (var rp = new Pen(ring, 1.6f * scale))
+            using (var rp = new Pen(Color.FromArgb(Theme.Dark ? 215 : 240, ring), 1.4f * scale))
             using (var tb = new SolidBrush(ring))
-            using (var f = new Font(Theme.Caption.FontFamily, Math.Max(8f, 9f * scale), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var f = new Font(Theme.Caption.FontFamily, Math.Max(7.5f, 8.8f * scale), FontStyle.Bold, GraphicsUnit.Pixel))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 g.FillEllipse(fb, x - r, y - r, r * 2f, r * 2f);
@@ -477,18 +785,31 @@ namespace Psylaunch.Shell
             }
         }
 
-        static void DrawPill(Graphics g, PointF c, float w, float h, float angleDeg, Color fill, Color stroke, float scale)
+        static void DrawPill(Graphics g, PointF c, float pw, float ph, float angleDeg, Color fill, Color stroke, float scale)
         {
             GraphicsState st = g.Save();
             g.TranslateTransform(c.X, c.Y);
-            g.RotateTransform(angleDeg);
+            if (angleDeg != 0f) g.RotateTransform(angleDeg);
+            using (var p = RoundRectPath(-pw * 0.5f, -ph * 0.5f, pw, ph, Math.Min(pw, ph) * 0.5f))
             using (var fb = new SolidBrush(fill))
             using (var sp = new Pen(stroke, 1.0f * scale))
             {
-                g.FillRectangle(fb, -w * 0.5f, -h * 0.5f, w, h);
-                g.DrawRectangle(sp, -w * 0.5f, -h * 0.5f, w, h);
+                g.FillPath(fb, p);
+                g.DrawPath(sp, p);
             }
             g.Restore(st);
+        }
+
+        static GraphicsPath RoundRectPath(float x, float y, float w, float h, float r)
+        {
+            var path = new GraphicsPath();
+            float d = Math.Min(r * 2f, Math.Min(w, h));
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         static void DrawCallout(

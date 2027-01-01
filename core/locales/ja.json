@@ -79,29 +79,46 @@
     "ui.display.unavailable_suffix": "{label} (このディスプレイでは利用不可)",
     "ui.controller.hints_home": "十字キー/スティック: 移動   A/✕: 決定   Start/Options: 起動",
     "ui.controller.hints_pages": "十字キー/スティック: 移動/調整   A/✕: 決定   B/○: 戻る   LB/RB: ページ   Start/Options: 起動",
+    "ui.controller.hints_home_nintendo": "十字キー/スティック: 移動   A: 決定   +: 起動",
+    "ui.controller.hints_pages_nintendo": "十字キー/スティック: 移動/調整   A: 決定   B: 戻る   L/R: ページ   +: 起動",
     "ui.controller.diagram_title": "コントローラー配置",
+    "ui.controller.diagram_hint_xbox": "メニュー: 十字キー/スティックで移動、Aで決定、Bで戻る、LB/RBでページ切替",
+    "ui.controller.diagram_hint_ps": "メニュー: 十字キー/スティックで移動、✕で決定、○で戻る、L1/R1でページ切替",
+    "ui.controller.diagram_hint_nintendo": "メニュー: 十字キー/スティックで移動、Aで決定、Bで戻る、L/Rでページ切替",
     "ui.controller.layout_xbox": "Xbox",
     "ui.controller.layout_playstation": "PlayStation",
+    "ui.controller.layout_nintendo": "Nintendo",
     "ui.controller.detected_xbox": "Xbox コントローラー接続済み",
     "ui.controller.detected_playstation": "PlayStation コントローラー接続済み",
+    "ui.controller.detected_nintendo": "Nintendo コントローラー接続済み",
     "ui.controller.detected_none": "コントローラー未接続",
+    "ui.controller.detected_unsupported_suffix": "{status} (このゲームでは無効)",
     "ui.controller.slot_l2_xbox": "LT",
     "ui.controller.slot_l2_ps": "L2",
+    "ui.controller.slot_l2_nintendo": "ZL",
     "ui.controller.slot_l1_xbox": "LB",
     "ui.controller.slot_l1_ps": "L1",
+    "ui.controller.slot_l1_nintendo": "L",
     "ui.controller.slot_view_xbox": "ビュー",
     "ui.controller.slot_view_ps": "シェア / クリエイト",
+    "ui.controller.slot_view_nintendo": "マイナス (-)",
     "ui.controller.slot_left_stick": "左スティック / L3",
+    "ui.controller.slot_left_stick_nintendo": "左スティック / LS",
     "ui.controller.slot_dpad": "方向キー",
     "ui.controller.slot_r2_xbox": "RT",
     "ui.controller.slot_r2_ps": "R2",
+    "ui.controller.slot_r2_nintendo": "ZR",
     "ui.controller.slot_r1_xbox": "RB",
     "ui.controller.slot_r1_ps": "R1",
+    "ui.controller.slot_r1_nintendo": "R",
     "ui.controller.slot_menu_xbox": "メニュー",
     "ui.controller.slot_menu_ps": "オプション",
+    "ui.controller.slot_menu_nintendo": "プラス (+)",
     "ui.controller.slot_face_xbox": "Y X A B",
     "ui.controller.slot_face_ps": "△ □ × ○",
+    "ui.controller.slot_face_nintendo": "X Y B A",
     "ui.controller.slot_right_stick": "右スティック / R3",
+    "ui.controller.slot_right_stick_nintendo": "右スティック / RS",
     "ui.psynet.unsupported_game": "このゲームはリレーサーバーでサポートされていません。",
     "ui.psynet.update_required": "ゲームまたはランチャーの更新が必要です (最小バージョン {min_version})。",
     "ui.psynet.rate_limit": "リレーサーバーのレート制限に達しました。しばらくしてから再試行してください。",
@@ -231,16 +248,44 @@
     },
     "std.controls.controller_enabled.title": {
       "text": "コントローラーを有効化",
-      "keywords": ["ゲームパッド", "コントローラー"]
+      "keywords": ["ゲームパッド", "コントローラー", "nintendo", "switch"]
     },
     "std.controls.prompt_icons.title": {
       "text": "ボタン表示アイコン",
-      "keywords": ["アイコン", "xbox", "playstation"]
+      "keywords": ["アイコン", "xbox", "playstation", "nintendo", "switch"]
     },
     "std.controls.prompt_icons.auto": "自動",
+    "std.controls.prompt_icons.xbox": "Xbox",
+    "std.controls.prompt_icons.playstation": "PlayStation",
+    "std.controls.prompt_icons.nintendo": "Nintendo",
     "std.controls.rebind_table.title": {
       "text": "キー・コントローラー割り当て",
       "keywords": ["キー設定", "割り当て"]
+    },
+    "std.controls.controller_diagram.title": {
+      "text": "コントローラー配置",
+      "keywords": ["コントローラー", "配置", "図", "xbox", "playstation", "nintendo"]
+    },
+    "std.controls.controller_status.title": {
+      "text": "コントローラー状態",
+      "keywords": ["コントローラー", "状態", "接続"]
+    },
+    "std.controls.controller_status.subtitle": "検出されたコントローラーと接続状態。",
+    "std.controls.controller_rumble.title": {
+      "text": "振動",
+      "keywords": ["振動", "ランブル", "ハプティクス"]
+    },
+    "std.controls.stick_deadzone.title": {
+      "text": "スティックのデッドゾーン",
+      "keywords": ["デッドゾーン", "ドリフト", "スティック"]
+    },
+    "std.controls.stick_sensitivity.title": {
+      "text": "スティック感度",
+      "keywords": ["感度", "視点", "スティック"]
+    },
+    "std.controls.stick_curve.title": {
+      "text": "スティック応答カーブ",
+      "keywords": ["カーブ", "応答", "スティック"]
     },
     "std.launcher.appearance.title": {
       "text": "外観",

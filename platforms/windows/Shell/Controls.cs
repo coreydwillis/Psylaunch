@@ -35,6 +35,9 @@ namespace Psylaunch.Shell
         public Dictionary<string, string> Callouts { get; set; }
         public string LinkKey { get; set; }
         public SubtitlePreviewSpec SubtitlePreview { get; set; }
+        public List<string> SupportedTypes { get; set; }
+        public Func<string> DiagramLayoutFn { get; set; }
+        public Func<Dictionary<string, string>> DiagramCalloutsFn { get; set; }
     }
 
     sealed class RowCard : Panel
@@ -222,7 +225,7 @@ namespace Psylaunch.Shell
             {
                 int subTop = topBlockBottom + Theme.S(8);
                 int subPanelH = SubPanel is ControllerDiagramControl
-                    ? Theme.S(316)
+                    ? ((ControllerDiagramControl)SubPanel).LayoutForWidth(innerW)
                     : (SubPanel is SubtitlePreviewControl ? Theme.S(104) : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW));
                 SubPanel.SetBounds(padX, subTop, innerW, subPanelH);
                 totalH = SubPanel.Bottom + padY;
@@ -719,7 +722,7 @@ namespace Psylaunch.Shell
             {
                 var btn = new FluentButton { Text = Ui(ui, "ui.rebind.configure") };
                 btn.Width = btn.IdealWidth(136);
-                btn.Click += (s, e) => ShowRebindDialog(owner, binding, ui, onChanged);
+                btn.Click += (s, e) => ShowRebindDialog(owner, binding, ui, onChanged, () => session.ActivePromptStyle());
                 RowCard cardRef = null;
                 cardRef = new RowCard(binding, btn, new List<Control> { btn }, null, v =>
                 {
@@ -773,17 +776,31 @@ namespace Psylaunch.Shell
 
             if (type == "controller_diagram")
             {
-                Func<object, bool> resolvePs = val =>
+                var supported = (binding.SupportedTypes != null && binding.SupportedTypes.Count > 0)
+                    ? binding.SupportedTypes
+                    : new List<string> { "xbox", "playstation" };
+                Func<object, string> resolveLayout = val =>
                 {
-                    string s = Convert.ToString(val, CultureInfo.InvariantCulture) ?? "";
-                    if (string.Equals(s, "playstation", StringComparison.OrdinalIgnoreCase)) return true;
-                    if (string.Equals(s, "xbox", StringComparison.OrdinalIgnoreCase)) return false;
-                    return GamepadPoller.PollControllerState().Style == "playstation";
+                    if (binding.DiagramLayoutFn != null) return binding.DiagramLayoutFn();
+                    string s = (Convert.ToString(val, CultureInfo.InvariantCulture) ?? "").Trim().ToLowerInvariant();
+                    if (s == "xbox" || s == "playstation" || s == "nintendo") return s;
+                    string polled = (GamepadPoller.PollControllerState().Style ?? "").Trim().ToLowerInvariant();
+                    return supported.Contains(polled) ? polled : supported[0];
                 };
-                var diag = new ControllerDiagramControl(binding.Title, ui, binding.Callouts, resolvePs(binding.Getter()));
+                string initLayout = resolveLayout(binding.Getter());
+                var initCallouts = binding.DiagramCalloutsFn != null ? binding.DiagramCalloutsFn() : binding.Callouts;
+                var diag = new ControllerDiagramControl(binding.Title, ui, initCallouts, supported, initLayout);
+                string lastResolvedLayout = initLayout;
                 return new RowCard(binding, diag.FocusTarget, new List<Control>(), diag, v =>
                 {
-                    diag.PlayStation = resolvePs(v);
+                    string curResolved = resolveLayout(v);
+                    if (!string.Equals(curResolved, lastResolvedLayout, StringComparison.Ordinal))
+                    {
+                        lastResolvedLayout = curResolved;
+                        diag.SetLayout(curResolved);
+                    }
+                    var nextCallouts = binding.DiagramCalloutsFn != null ? binding.DiagramCalloutsFn() : binding.Callouts;
+                    diag.SetCallouts(nextCallouts);
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
@@ -991,24 +1008,6 @@ namespace Psylaunch.Shell
         internal static class GamepadPoller
         {
             public static bool IsCapturingRebind;
-            [StructLayout(LayoutKind.Sequential)]
-            struct XInputGamepad
-            {
-                public ushort wButtons;
-                public byte bLeftTrigger;
-                public byte bRightTrigger;
-                public short sThumbLX;
-                public short sThumbLY;
-                public short sThumbRX;
-                public short sThumbRY;
-            }
-
-            [StructLayout(LayoutKind.Sequential)]
-            struct XInputState
-            {
-                public uint dwPacketNumber;
-                public XInputGamepad Gamepad;
-            }
 
             [StructLayout(LayoutKind.Sequential)]
             struct JoyInfoEx
@@ -1045,9 +1044,6 @@ namespace Psylaunch.Shell
                 public string szOEMVxD;
             }
 
-            [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
-            static extern uint XInputGetState(uint dwUserIndex, out XInputState pState);
-
             [DllImport("winmm.dll", EntryPoint = "joyGetPosEx")]
             static extern uint JoyGetPosEx(uint uJoyID, ref JoyInfoEx pji);
 
@@ -1056,6 +1052,16 @@ namespace Psylaunch.Shell
 
             public static ControllerState PollControllerState()
             {
+                ControllerState xState;
+                List<string> xCanon;
+                if (GamepadHid.TryPollXInput(out xState, out xCanon))
+                    return xState;
+
+                ControllerState hState;
+                List<string> hCanon;
+                if (GamepadHid.TryPollHid(out hState, out hCanon))
+                    return hState;
+
                 var buttons = new HashSet<string>(StringComparer.Ordinal);
                 double lx = 0.0, ly = 0.0;
                 bool connected = false;
@@ -1068,11 +1074,17 @@ namespace Psylaunch.Shell
                         JoyCapsW caps;
                         if (JoyGetDevCaps(id, out caps, (uint)Marshal.SizeOf(typeof(JoyCapsW))) == 0)
                         {
-                            if (caps.wMid == 0x054C || (!string.IsNullOrEmpty(caps.szPname) &&
-                                ControllerNavProcessor.DetectControllerStyle(caps.szPname, caps.wMid) == "playstation"))
+                            string det = ControllerNavProcessor.DetectControllerStyle(caps.szPname ?? "", caps.wMid);
+                            if (caps.wMid == ControllerHid.VendorSony || det == "playstation")
                             {
                                 vendorId = caps.wMid;
                                 devName = caps.szPname ?? "PlayStation Controller";
+                                break;
+                            }
+                            if (caps.wMid == ControllerHid.VendorNintendo || det == "nintendo")
+                            {
+                                vendorId = caps.wMid;
+                                devName = caps.szPname ?? "Nintendo Controller";
                                 break;
                             }
                             if (string.IsNullOrEmpty(devName) && !string.IsNullOrEmpty(caps.szPname))
@@ -1088,34 +1100,6 @@ namespace Psylaunch.Shell
 
                 try
                 {
-                    for (uint i = 0; i < 4; i++)
-                    {
-                        XInputState state;
-                        if (XInputGetState(i, out state) != 0) continue;
-                        connected = true;
-                        ushort b = state.Gamepad.wButtons;
-                        if ((b & 0x0001) != 0) buttons.Add("up");
-                        if ((b & 0x0002) != 0) buttons.Add("down");
-                        if ((b & 0x0004) != 0) buttons.Add("left");
-                        if ((b & 0x0008) != 0) buttons.Add("right");
-                        if ((b & 0x1000) != 0) buttons.Add("a");
-                        if ((b & 0x2000) != 0) buttons.Add("b");
-                        if ((b & 0x0100) != 0) buttons.Add("lb");
-                        if ((b & 0x0200) != 0) buttons.Add("rb");
-                        if ((b & 0x0010) != 0) buttons.Add("start");
-                        double nx = state.Gamepad.sThumbLX / 32768.0;
-                        double ny = -state.Gamepad.sThumbLY / 32768.0;
-                        if (Math.Abs(nx) > Math.Abs(lx)) lx = nx;
-                        if (Math.Abs(ny) > Math.Abs(ly)) ly = ny;
-                    }
-                    if (connected)
-                        return new ControllerState(true, buttons, lx, ly, ControllerNavProcessor.DetectControllerStyle(devName, vendorId), devName);
-                }
-                catch (DllNotFoundException) { }
-                catch (EntryPointNotFoundException) { }
-
-                try
-                {
                     for (uint id = 0; id < 4; id++)
                     {
                         var info = new JoyInfoEx { dwSize = (uint)Marshal.SizeOf(typeof(JoyInfoEx)), dwFlags = 0xFF };
@@ -1125,6 +1109,7 @@ namespace Psylaunch.Shell
                         if ((info.dwButtons & 2u) != 0) buttons.Add("b");
                         if ((info.dwButtons & 16u) != 0) buttons.Add("lb");
                         if ((info.dwButtons & 32u) != 0) buttons.Add("rb");
+                        if ((info.dwButtons & 64u) != 0) buttons.Add("select");
                         if ((info.dwButtons & 128u) != 0) buttons.Add("start");
                         if (info.dwPOV != 0xFFFF && info.dwPOV < 36000)
                         {
@@ -1148,36 +1133,17 @@ namespace Psylaunch.Shell
 
             public static List<string> GetPressedButtons()
             {
-                var pressed = new List<string>();
-                try
-                {
-                    for (uint i = 0; i < 4; i++)
-                    {
-                        XInputState state;
-                        if (XInputGetState(i, out state) != 0) continue;
-                        ushort b = state.Gamepad.wButtons;
-                        if ((b & 0x1000) != 0) pressed.Add("PadA");
-                        if ((b & 0x2000) != 0) pressed.Add("PadB");
-                        if ((b & 0x4000) != 0) pressed.Add("PadX");
-                        if ((b & 0x8000) != 0) pressed.Add("PadY");
-                        if ((b & 0x0100) != 0) pressed.Add("PadLB");
-                        if ((b & 0x0200) != 0) pressed.Add("PadRB");
-                        if ((b & 0x0020) != 0) pressed.Add("PadBack");
-                        if ((b & 0x0010) != 0) pressed.Add("PadStart");
-                        if ((b & 0x0040) != 0) pressed.Add("PadLStick");
-                        if ((b & 0x0080) != 0) pressed.Add("PadRStick");
-                        if ((b & 0x0001) != 0) pressed.Add("PadDPadUp");
-                        if ((b & 0x0002) != 0) pressed.Add("PadDPadDown");
-                        if ((b & 0x0004) != 0) pressed.Add("PadDPadLeft");
-                        if ((b & 0x0008) != 0) pressed.Add("PadDPadRight");
-                        if (state.Gamepad.bLeftTrigger > 140) pressed.Add("PadLT");
-                        if (state.Gamepad.bRightTrigger > 140) pressed.Add("PadRT");
-                    }
-                    if (pressed.Count > 0) return pressed;
-                }
-                catch (DllNotFoundException) { }
-                catch (EntryPointNotFoundException) { }
+                ControllerState xState;
+                List<string> xCanon;
+                if (GamepadHid.TryPollXInput(out xState, out xCanon) && xCanon.Count > 0)
+                    return xCanon;
 
+                ControllerState hState;
+                List<string> hCanon;
+                if (GamepadHid.TryPollHid(out hState, out hCanon) && hCanon.Count > 0)
+                    return hCanon;
+
+                var pressed = new List<string>();
                 try
                 {
                     for (uint id = 0; id < 4; id++)
@@ -1235,7 +1201,7 @@ namespace Psylaunch.Shell
             }
         }
 
-        static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged)
+        static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged, Func<string> styleFn = null)
         {
             using (var dlg = new Form
             {
@@ -1306,13 +1272,14 @@ namespace Psylaunch.Shell
                 string capturingAct = null;
                 string capturingSlot = null;
                 var initialPadPressed = new HashSet<string>(StringComparer.Ordinal);
+                Func<string> activeStyle = () => styleFn != null ? (styleFn() ?? "") : "";
 
                 Func<string, string, string> slotText = (aid, slot) =>
                 {
                     Dictionary<string, string> slots;
                     string val = null;
                     if (working.TryGetValue(aid, out slots)) slots.TryGetValue(slot, out val);
-                    return string.IsNullOrEmpty(val) ? Ui(ui, "ui.rebind.unbound") : InputNames.DisplayLabel(val);
+                    return string.IsNullOrEmpty(val) ? Ui(ui, "ui.rebind.unbound") : InputNames.DisplayLabel(val, slot == "gamepad" ? activeStyle() : "");
                 };
 
                 Action saveWorking = () =>
@@ -1356,12 +1323,13 @@ namespace Psylaunch.Shell
                 {
                     string swappedWith, err;
                     var updated = InputNames.ApplyBinding(working, actions, act, canonical, out swappedWith, out err);
+                    string padStyle = activeStyle();
                     if (err == "disallowed")
                     {
                         string actLabel = act;
                         foreach (var a in actions) if (a.Id == act) { actLabel = a.Label; break; }
                         statusLabel.Text = Ui(ui, "ui.rebind.disallowed_device")
-                            .Replace("{input}", InputNames.DisplayLabel(canonical))
+                            .Replace("{input}", InputNames.DisplayLabel(canonical, padStyle))
                             .Replace("{action}", actLabel);
                         statusLabel.Visible = true;
                         stopCapture();
@@ -1375,7 +1343,7 @@ namespace Psylaunch.Shell
                         string otherLabel = swappedWith;
                         foreach (var a in actions) if (a.Id == swappedWith) { otherLabel = a.Label; break; }
                         statusLabel.Text = Ui(ui, "ui.rebind.swapped")
-                            .Replace("{input}", InputNames.DisplayLabel(canonical))
+                            .Replace("{input}", InputNames.DisplayLabel(canonical, padStyle))
                             .Replace("{action}", otherLabel);
                         statusLabel.Visible = true;
                     }

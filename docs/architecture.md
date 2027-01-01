@@ -95,7 +95,7 @@ Planned `std.*` families:
 - `std.graphics.*`: `anti_aliasing`, `anisotropic_filtering`
 - `std.audio.*`: master volume and headphone/spatial audio modes
 - `std.accessibility.*`: subtitles, subtitle size, subtitle color, camera shake, flashes
-- `std.controls.*`: mouse sensitivity, invert look, controller enabled, prompt icon style, `rebind_table`
+- `std.controls.*`: mouse sensitivity, invert look, controller enabled, prompt icon style, `rebind_table`, `controller_diagram`, `controller_status`, `controller_rumble`, `stick_deadzone`, `stick_sensitivity`, `stick_curve` (see [controller-support.md](controller-support.md))
 - `std.launcher.*`: `appearance` (system/light/dark), `update_channel`, `problem_report`
 - `std.game.*`: `install_location`, `saves_folder`
 
@@ -119,7 +119,7 @@ Psylaunch defines a fixed catalog of 15 semantic control primitives so every OS 
 | `action_row` | Card row + `FluentButton`(s) & status pill | `LabeledContent` + `.bordered` buttons | `Adw.ActionRow` + `Gtk.Button` suffix(es) |
 | `rebind_table` | Conflict-swapping key/pad dialog | Native key/pad capture sheet + presets | Key/pad capture rows with presets |
 | `ordered_list` | Reorderable toggle list with optional subtitle/warning | Reorderable list with subtitle/warning metadata | `Adw.PreferencesGroup` with move/toggle and subtitle/warning |
-| `controller_diagram` | Interactive Xbox / PlayStation SVG diagram | SwiftUI Xbox / PlayStation diagram | Cairo Xbox / PlayStation diagram |
+| `controller_diagram` | Interactive GDI+ Xbox / PlayStation / Nintendo diagram | SwiftUI Canvas Xbox / PlayStation / Nintendo diagram | Cairo Xbox / PlayStation / Nintendo diagram |
 
 ## 5. Control Bindings and Game Adapter Protocol
 

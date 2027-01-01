@@ -1,6 +1,7 @@
 // MIT License - Copyright (c) 2026 Psylaunch contributors
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -44,6 +45,8 @@ namespace Psylaunch
         public List<RebindActionSpec> Actions { get; set; }
         public List<RebindPresetSpec> Presets { get; set; }
         public string BindingControlId { get; set; }
+        public string RebindControlId { get; set; }
+        public List<string> SupportedTypes { get; set; }
         public Dictionary<string, string> Callouts { get; set; }
         public string LinkKey { get; set; }
         public SubtitlePreviewSpec SubtitlePreview { get; set; }
@@ -216,9 +219,18 @@ namespace Psylaunch
         public Dictionary<string, string> ProductTheme { get; set; }
         public string Locale { get; set; }
         public List<ChoiceOption> AvailableLocales { get; set; }
+        public List<string> SupportedControllerTypes { get; set; }
+        public string ControllerDefaultLayout { get; set; }
+        public bool NintendoConfirmEast { get; set; }
 
         public bool CapabilityEnabled(string name)
         {
+            if (name == "controller_xbox")
+                return CapabilityEnabled("controller") && SupportedControllerTypes != null && SupportedControllerTypes.Contains("xbox");
+            if (name == "controller_playstation")
+                return CapabilityEnabled("controller") && SupportedControllerTypes != null && SupportedControllerTypes.Contains("playstation");
+            if (name == "controller_nintendo")
+                return CapabilityEnabled("controller") && SupportedControllerTypes != null && SupportedControllerTypes.Contains("nintendo");
             object raw;
             if (Capabilities == null || !Capabilities.TryGetValue(name, out raw)) return false;
             var d = raw as IDictionary<string, object>;
@@ -1058,6 +1070,8 @@ namespace Psylaunch
                                 Actions = rebindActions,
                                 Presets = rebindPresets,
                                 BindingControlId = GetString(merged, "bindingControlId", null),
+                                RebindControlId = GetString(merged, "rebindControlId", null),
+                                SupportedTypes = ParseControllerTypeList(GetList(merged, "supportedTypes")),
                                 Callouts = callouts,
                                 LinkKey = linkKey,
                                 SubtitlePreview = subPreview,
@@ -1114,6 +1128,27 @@ namespace Psylaunch
                 }
             }
 
+            var controllerCap = GetDict(capabilities, "controller");
+            var supportedControllerTypes = controllerCap != null ? ParseControllerTypeList(GetList(controllerCap, "supportedTypes")) : new List<string>();
+            if (supportedControllerTypes.Count == 0)
+            {
+                foreach (var opt in controllerPrompts)
+                {
+                    string s = Convert.ToString(opt.Value, CultureInfo.InvariantCulture) ?? "";
+                    s = s.Trim().ToLowerInvariant();
+                    if ((s == "xbox" || s == "playstation" || s == "nintendo") && !supportedControllerTypes.Contains(s))
+                        supportedControllerTypes.Add(s);
+                }
+            }
+            if (supportedControllerTypes.Count == 0)
+            {
+                supportedControllerTypes.Add("xbox");
+                supportedControllerTypes.Add("playstation");
+            }
+            string rawDefLayout = (GetString(controllerCap, "defaultLayout", "auto") ?? "auto").Trim().ToLowerInvariant();
+            string controllerDefaultLayout = (rawDefLayout == "xbox" || rawDefLayout == "playstation" || rawDefLayout == "nintendo") ? rawDefLayout : "auto";
+            bool nintendoConfirmEast = !string.Equals((GetString(controllerCap, "nintendoConfirmStyle", "east") ?? "east").Trim(), "south", StringComparison.OrdinalIgnoreCase);
+
             var productTheme = new Dictionary<string, string>(StringComparer.Ordinal);
             var rawTheme = GetDict(product, "theme");
             if (rawTheme != null)
@@ -1147,7 +1182,23 @@ namespace Psylaunch
                 ProductTheme = productTheme,
                 Locale = resolvedLocale,
                 AvailableLocales = availableLocales,
+                SupportedControllerTypes = supportedControllerTypes,
+                ControllerDefaultLayout = controllerDefaultLayout,
+                NintendoConfirmEast = nintendoConfirmEast,
             };
+        }
+
+        static List<string> ParseControllerTypeList(IList<object> raw)
+        {
+            var result = new List<string>();
+            if (raw == null) return result;
+            foreach (var item in raw)
+            {
+                string s = (Convert.ToString(item, CultureInfo.InvariantCulture) ?? "").Trim().ToLowerInvariant();
+                if ((s == "xbox" || s == "playstation" || s == "nintendo") && !result.Contains(s))
+                    result.Add(s);
+            }
+            return result;
         }
 
         public static string UiText(IDictionary<string, string> uiStrings, string key, params KeyValuePair<string, string>[] args)

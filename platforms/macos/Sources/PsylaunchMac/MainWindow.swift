@@ -308,8 +308,19 @@ struct MainLauncherView: View {
             }
 
             if vm.controllerConnected {
-                let hintKey = vm.activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages"
-                let detKey = vm.controllerStyle == "playstation" ? "ui.controller.detected_playstation" : "ui.controller.detected_xbox"
+                let isNintendo = vm.controllerStyle == "nintendo"
+                let hintKey: String
+                let detKey: String
+                if isNintendo {
+                    hintKey = vm.activePage == "home" ? "ui.controller.hints_home_nintendo" : "ui.controller.hints_pages_nintendo"
+                    detKey = "ui.controller.detected_nintendo"
+                } else if vm.controllerStyle == "playstation" {
+                    hintKey = vm.activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages"
+                    detKey = "ui.controller.detected_playstation"
+                } else {
+                    hintKey = vm.activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages"
+                    detKey = "ui.controller.detected_xbox"
+                }
                 let hintText = "\(vm.ui(detKey))   \(vm.ui(hintKey))"
                 if !vm.ui(hintKey).isEmpty {
                     Divider()
@@ -592,7 +603,10 @@ struct MainLauncherView: View {
                             presets: ctrl.presets,
                             callouts: ctrl.callouts,
                             linkKey: ctrl.linkKey,
-                            subtitlePreview: ctrl.subtitlePreview
+                            subtitlePreview: ctrl.subtitlePreview,
+                            supportedTypes: ctrl.type == "controller_diagram" ? vm.session.resolveDiagramSupportedTypes(ctrl) : [],
+                            diagramLayout: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramLayout(ctrl) } : nil,
+                            diagramCallouts: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramCallouts(ctrl) } : nil
                         )
                         GenericControlRow(desc: desc, vm: vm)
                     }

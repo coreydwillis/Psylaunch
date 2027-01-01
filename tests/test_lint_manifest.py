@@ -401,6 +401,63 @@ class LintManifestTests(unittest.TestCase):
             errors, _, _ = lint_manifest.lint_game_dir(game)
             self.assertTrue(any("bindByPlatform.windows" in e and "secret control cannot bind" in e for e in errors), errors)
 
+    def test_controller_capability_and_diagram_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "supportedTypes": ["xbox", "nintendo"],
+                "defaultLayout": "nintendo",
+                "nintendoConfirmStyle": "east",
+                "recomp": {"xbox": "xinput", "nintendo": "sdl_gamepad"},
+            }
+            controls = m["tabs"][0]["sections"][0]["controls"]
+            controls.append(
+                {
+                    "id": "nintendo_only_note",
+                    "type": "toggle",
+                    "titleKey": "control.profile_name.title",
+                    "default": True,
+                    "visibleWhen": {"capability": "controller_nintendo", "equals": True},
+                    "bind": {"driver": "launcher_json", "key": "controller.ninFlag"},
+                }
+            )
+            rebind_id = ""
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "rebind_table":
+                            rebind_id = ctrl["id"]
+                        if ctrl.get("type") == "controller_diagram":
+                            ctrl["supportedTypes"] = ["xbox", "nintendo"]
+                            if rebind_id:
+                                ctrl["rebindControlId"] = rebind_id
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertEqual(errors, [], errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "supportedTypes": ["xbox", "sega"],
+                "defaultLayout": "sega",
+                "recomp": {"xbox": "xinput", "sega": "bad_backend"},
+            }
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "controller_diagram":
+                            ctrl["rebindControlId"] = "vsync"
+                            ctrl["supportedTypes"] = ["playstation"]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("sega" in e for e in errors), errors)
+            self.assertTrue(any("rebind_table" in e or "rebindControlId" in e for e in errors), errors)
+            self.assertTrue(any("playstation" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

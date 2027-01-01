@@ -1119,4 +1119,103 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertEqual(winSession.getValue("controller_status") as? String, "Ready (Synthetic XInput)")
         }
     }
+
+    func testNintendoAndControllerFramework() throws {
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Nintendo Switch Pro Controller"), "nintendo")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Joy-Con (L/R)"), "nintendo")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Generic Pad", vendorId: 0x057E), "nintendo")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Xbox Pro Controller"), "xbox")
+
+        let ninEast = ControllerNavProcessor()
+        XCTAssertEqual(
+            ninEast.poll(state: ControllerState(connected: true, buttons: ["b"], style: "nintendo"), nowMs: 100, nintendoConfirmEast: true),
+            [.select]
+        )
+        XCTAssertEqual(
+            ninEast.poll(state: ControllerState(connected: true, buttons: ["a"], style: "nintendo"), nowMs: 150, nintendoConfirmEast: true),
+            [.back]
+        )
+
+        let ninSouth = ControllerNavProcessor()
+        XCTAssertEqual(
+            ninSouth.poll(state: ControllerState(connected: true, buttons: ["a"], style: "nintendo"), nowMs: 100, nintendoConfirmEast: false),
+            [.select]
+        )
+        XCTAssertEqual(
+            ninSouth.poll(state: ControllerState(connected: true, buttons: ["b"], style: "nintendo"), nowMs: 150, nintendoConfirmEast: false),
+            [.back]
+        )
+
+        XCTAssertEqual(InputNames.displayLabel("GamepadEast", style: "nintendo"), "A")
+        XCTAssertEqual(InputNames.displayLabel("GamepadSouth", style: "nintendo"), "B")
+        XCTAssertEqual(InputNames.displayLabel("GamepadL2", style: "nintendo"), "ZL")
+        XCTAssertEqual(InputNames.displayLabel("GamepadR2", style: "nintendo"), "ZR")
+        XCTAssertEqual(InputNames.displayLabel("GamepadSouth", style: "playstation"), "Cross")
+        XCTAssertEqual(InputNames.displayLabel("GamepadEast", style: "xbox"), "B")
+        XCTAssertEqual(InputNames.fromGamepadButton("nintendo_a"), "GamepadEast")
+        XCTAssertEqual(InputNames.fromGamepadButton("nintendo_b"), "GamepadSouth")
+        XCTAssertEqual(InputNames.fromGamepadButton("zl"), "GamepadL2")
+        XCTAssertEqual(InputNames.fromGamepadButton("zr"), "GamepadR2")
+        XCTAssertEqual(InputNames.fromGamepadButton("padplus"), "GamepadStart")
+        XCTAssertEqual(InputNames.fromGamepadButton("padminus"), "GamepadSelect")
+
+        let mockDcoteDir = repoRoot.appendingPathComponent("tests/fixtures/mock-dcote")
+        try withTempDir { td in
+            let copyDir = td.appendingPathComponent("mock_copy")
+            try FileManager.default.copyItem(at: mockDcoteDir, to: copyDir)
+            let lp = copyDir.appendingPathComponent("launcher.json")
+            var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: lp)) as! [String: Any]
+            var caps = doc["capabilities"] as! [String: Any]
+            var cc = caps["controller"] as! [String: Any]
+            cc["supportedTypes"] = ["xbox", "nintendo"]
+            caps["controller"] = cc
+            doc["capabilities"] = caps
+            var tabs = doc["tabs"] as! [[String: Any]]
+            for ti in 0..<tabs.count {
+                guard var sections = tabs[ti]["sections"] as? [[String: Any]] else { continue }
+                for si in 0..<sections.count {
+                    var controls = sections[si]["controls"] as! [[String: Any]]
+                    for ci in 0..<controls.count {
+                        if (controls[ci]["id"] as? String) == "controller_status" {
+                            controls[ci].removeValue(forKey: "bind")
+                            controls[ci].removeValue(forKey: "default")
+                        }
+                    }
+                    sections[si]["controls"] = controls
+                }
+                tabs[ti]["sections"] = sections
+            }
+            doc["tabs"] = tabs
+            let outData = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted])
+            try outData.write(to: lp)
+
+            let cm = try ManifestLoader.load(manifestDir: copyDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            XCTAssertEqual(cm.supportedControllerTypes, ["xbox", "nintendo"])
+            XCTAssertTrue(cm.capabilityEnabled("controller_xbox"))
+            XCTAssertTrue(cm.capabilityEnabled("controller_nintendo"))
+            XCTAssertFalse(cm.capabilityEnabled("controller_playstation"))
+
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let cs = try RuntimeSession(manifest: cm, dataDir: dataDir, gameDir: gameDir)
+            let promptOpts = cs.resolveChoices(cm.controlsById["prompt_icons"]!).compactMap { $0.value as? String }
+            XCTAssertEqual(promptOpts, ["auto", "xbox", "nintendo"])
+            XCTAssertEqual(cs.getValue("controller_status") as? String, cm.uiStrings["ui.controller.detected_none"])
+            XCTAssertTrue(cs.setDetectedController(connected: true, style: "nintendo", deviceName: "Switch Pro"))
+            XCTAssertEqual(cs.getValue("controller_status") as? String, "Switch Pro")
+            XCTAssertTrue(cs.setDetectedController(connected: true, style: "playstation", deviceName: "DualSense"))
+            XCTAssertTrue((cs.getValue("controller_status") as? String ?? "").contains("not enabled"))
+
+            let diag = try XCTUnwrap(cm.controlsById["controller_diagram"])
+            let before = cs.resolveDiagramCallouts(diag)
+            XCTAssertTrue((before["L2"] ?? "").contains("Aim"))
+            XCTAssertTrue((before["LeftStick"] ?? "").contains("Move"))
+            try cs.setValue("rebind_table", value: ["reload": ["keyboard": "R", "gamepad": "GamepadL2"]])
+            XCTAssertTrue((cs.resolveDiagramCallouts(diag)["L2"] ?? "").contains("Reload"))
+            _ = try cs.restoreTabDefaults("mouse_keyboard")
+            XCTAssertTrue((cs.resolveDiagramCallouts(diag)["L2"] ?? "").contains("Aim"))
+        }
+    }
 }

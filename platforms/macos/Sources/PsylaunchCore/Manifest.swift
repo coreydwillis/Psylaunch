@@ -95,6 +95,8 @@ public struct ControlSpec {
     public let actions: [RebindActionSpec]
     public let presets: [RebindPresetSpec]
     public let bindingControlId: String?
+    public let rebindControlId: String?
+    public let supportedTypes: [String]
     public let callouts: [String: String]
     public let linkKey: String?
     public let subtitlePreview: SubtitlePreviewSpec?
@@ -300,8 +302,20 @@ public struct ResolvedManifest {
     public let productTheme: [String: String]
     public let locale: String
     public let availableLocales: [ChoiceOption]
+    public let supportedControllerTypes: [String]
+    public let controllerDefaultLayout: String
+    public let nintendoConfirmEast: Bool
 
     public func capabilityEnabled(_ name: String) -> Bool {
+        if name == "controller_xbox" {
+            return capabilityEnabled("controller") && supportedControllerTypes.contains("xbox")
+        }
+        if name == "controller_playstation" {
+            return capabilityEnabled("controller") && supportedControllerTypes.contains("playstation")
+        }
+        if name == "controller_nintendo" {
+            return capabilityEnabled("controller") && supportedControllerTypes.contains("nintendo")
+        }
         guard let entry = capabilities[name] as? [String: Any] else { return false }
         return JsonValues.asBool(entry["enabled"]) == true
     }
@@ -812,6 +826,11 @@ public enum ManifestLoader {
                         actions: rebindActions,
                         presets: rebindPresets,
                         bindingControlId: merged["bindingControlId"] as? String,
+                        rebindControlId: merged["rebindControlId"] as? String,
+                        supportedTypes: ((merged["supportedTypes"] as? [Any]) ?? []).compactMap {
+                            let s = String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            return ["xbox", "playstation", "nintendo"].contains(s) ? s : nil
+                        },
                         callouts: callouts,
                         linkKey: linkKey,
                         subtitlePreview: subPreview
@@ -854,6 +873,30 @@ public enum ManifestLoader {
             }
         }
 
+        let controllerCap = (capabilities["controller"] as? [String: Any]) ?? [:]
+        var supportedControllerTypes: [String] = []
+        if let rawSupported = controllerCap["supportedTypes"] as? [Any], !rawSupported.isEmpty {
+            for item in rawSupported {
+                let s = String(describing: item).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["xbox", "playstation", "nintendo"].contains(s) && !supportedControllerTypes.contains(s) {
+                    supportedControllerTypes.append(s)
+                }
+            }
+        } else {
+            for opt in controllerPrompts {
+                let s = String(describing: opt.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["xbox", "playstation", "nintendo"].contains(s) && !supportedControllerTypes.contains(s) {
+                    supportedControllerTypes.append(s)
+                }
+            }
+        }
+        if supportedControllerTypes.isEmpty {
+            supportedControllerTypes = ["xbox", "playstation"]
+        }
+        let rawDefLayout = ((controllerCap["defaultLayout"] as? String) ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let controllerDefaultLayout = ["auto", "xbox", "playstation", "nintendo"].contains(rawDefLayout) ? rawDefLayout : "auto"
+        let nintendoConfirmEast = ((controllerCap["nintendoConfirmStyle"] as? String) ?? "east").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "south"
+
         var productTheme: [String: String] = [:]
         if let rawTheme = product["theme"] as? [String: String] {
             productTheme = rawTheme
@@ -882,7 +925,10 @@ public enum ManifestLoader {
             controllerPrompts: controllerPrompts,
             productTheme: productTheme,
             locale: resolvedLocale,
-            availableLocales: availableLocales
+            availableLocales: availableLocales,
+            supportedControllerTypes: supportedControllerTypes,
+            controllerDefaultLayout: controllerDefaultLayout,
+            nintendoConfirmEast: nintendoConfirmEast
         )
     }
 

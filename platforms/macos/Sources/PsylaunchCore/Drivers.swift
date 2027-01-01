@@ -604,6 +604,122 @@ public final class RuntimeSession {
         self.systemMonitors = monitors
     }
 
+    private var detectedControllerConnected = false
+    private var detectedControllerStyle = "none"
+    private var detectedControllerName = ""
+
+    @discardableResult
+    public func setDetectedController(connected: Bool, style: String = "none", deviceName: String = "") -> Bool {
+        let normStyle = connected ? (style.isEmpty ? "none" : style.lowercased()) : "none"
+        let normName = connected ? deviceName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let changed = detectedControllerConnected != connected
+            || detectedControllerStyle != normStyle
+            || detectedControllerName != normName
+        detectedControllerConnected = connected
+        detectedControllerStyle = normStyle
+        detectedControllerName = normName
+        return changed
+    }
+
+    public func controllerStatusText() -> String {
+        let ui = manifest.uiStrings
+        guard detectedControllerConnected else {
+            return ManifestLoader.uiText(ui, "ui.controller.detected_none")
+        }
+        let style = detectedControllerStyle
+        let base: String
+        if !detectedControllerName.isEmpty {
+            base = detectedControllerName
+        } else if style == "nintendo" {
+            base = ManifestLoader.uiText(ui, "ui.controller.detected_nintendo")
+        } else if style == "playstation" {
+            base = ManifestLoader.uiText(ui, "ui.controller.detected_playstation")
+        } else {
+            base = ManifestLoader.uiText(ui, "ui.controller.detected_xbox")
+        }
+        let supported = manifest.supportedControllerTypes
+        if ["xbox", "playstation", "nintendo"].contains(style) && !supported.contains(style) {
+            return ManifestLoader.uiText(ui, "ui.controller.detected_unsupported_suffix", ["status": base])
+        }
+        return base
+    }
+
+    public func resolveDiagramSupportedTypes(_ ctrl: ControlSpec) -> [String] {
+        if !ctrl.supportedTypes.isEmpty { return ctrl.supportedTypes }
+        if !manifest.supportedControllerTypes.isEmpty { return manifest.supportedControllerTypes }
+        return ["xbox", "playstation"]
+    }
+
+    public func resolveDiagramLayout(_ ctrl: ControlSpec, detectedStyle: String? = nil) -> String {
+        let supported = resolveDiagramSupportedTypes(ctrl)
+        if let bid = ctrl.bindingControlId, !bid.isEmpty {
+            let sv = String(describing: getValue(bid) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if supported.contains(sv) { return sv }
+        }
+        let det = (detectedStyle ?? detectedControllerStyle).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if supported.contains(det) { return det }
+        if supported.contains(manifest.controllerDefaultLayout) { return manifest.controllerDefaultLayout }
+        return supported.first ?? "xbox"
+    }
+
+    public func activePromptStyle(promptControlId: String? = nil) -> String {
+        let ctrl = promptControlId.flatMap { manifest.controlsById[$0] } ?? manifest.controlsById["prompt_icons"]
+        if let ctrl = ctrl {
+            let sv = String(describing: getValue(ctrl.id) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if ["xbox", "playstation", "nintendo"].contains(sv) { return sv }
+        }
+        if ["xbox", "playstation", "nintendo"].contains(detectedControllerStyle) {
+            return detectedControllerStyle
+        }
+        if ["xbox", "playstation", "nintendo"].contains(manifest.controllerDefaultLayout) {
+            return manifest.controllerDefaultLayout
+        }
+        return manifest.supportedControllerTypes.first ?? "xbox"
+    }
+
+    public func resolveDiagramCallouts(_ ctrl: ControlSpec) -> [String: String] {
+        var out = ctrl.callouts
+        guard let rbid = ctrl.rebindControlId,
+              !rbid.isEmpty,
+              let rbCtrl = manifest.controlsById[rbid],
+              rbCtrl.type == "rebind_table" else {
+            return out
+        }
+        let bindings = InputNames.normalizeBindingsMap(getValue(rbCtrl.id), actions: rbCtrl.actions)
+        var byBtn: [String: [String]] = [:]
+        for act in rbCtrl.actions {
+            if let padInput = bindings[act.id]?["gamepad"], !padInput.isEmpty {
+                byBtn[padInput, default: []].append(act.label)
+            }
+        }
+        func joined(_ btn: String) -> String {
+            (byBtn[btn] ?? []).joined(separator: " / ")
+        }
+        for (slotKey, btn) in [
+            ("L2", "GamepadL2"), ("L1", "GamepadL1"), ("View", "GamepadSelect"),
+            ("R2", "GamepadR2"), ("R1", "GamepadR1"), ("Menu", "GamepadStart"),
+        ] {
+            let val = joined(btn)
+            if !val.isEmpty { out[slotKey] = val }
+        }
+        for (slotKey, btn) in [("LeftStick", "GamepadL3"), ("RightStick", "GamepadR3")] {
+            let val = joined(btn)
+            if !val.isEmpty {
+                let existing = (out[slotKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !existing.isEmpty && !existing.contains(val) {
+                    out[slotKey] = "\(existing) · \(val)"
+                } else if existing.isEmpty {
+                    out[slotKey] = val
+                }
+            }
+        }
+        let faceParts = ["GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast"].map(joined).filter { !$0.isEmpty }
+        if !faceParts.isEmpty { out["Face"] = faceParts.joined(separator: " · ") }
+        let dpadParts = ["GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight"].map(joined).filter { !$0.isEmpty }
+        if !dpadParts.isEmpty { out["Dpad"] = dpadParts.joined(separator: " / ") }
+        return out
+    }
+
     public func resolveChoices(_ ctrl: ControlSpec) -> [ChoiceOption] {
         if ctrl.dynamicSource == "display_modes" && useSystemDynamicChoices {
             let mons = systemMonitors ?? DisplayModes.detectSystemMonitors()
@@ -639,6 +755,20 @@ public final class RuntimeSession {
             for opt in manifest.controllerPrompts {
                 if let val = opt.value as? String, !val.isEmpty, seen.insert(val).inserted {
                     out.append(opt)
+                }
+            }
+            let ctrlCap = manifest.capabilities["controller"] as? [String: Any]
+            let hasCtrlCap = ctrlCap != nil && (JsonValues.asBool(ctrlCap?["enabled"]) == true || ctrlCap?["supportedTypes"] != nil)
+            if manifest.controllerPrompts.isEmpty && hasCtrlCap {
+                let labelKeys = [
+                    "xbox": "ui.controller.layout_xbox",
+                    "playstation": "ui.controller.layout_playstation",
+                    "nintendo": "ui.controller.layout_nintendo",
+                ]
+                for ct in manifest.supportedControllerTypes {
+                    if let lk = labelKeys[ct], seen.insert(ct).inserted {
+                        out.append(ChoiceOption(value: ct, label: ManifestLoader.uiText(manifest.uiStrings, lk)))
+                    }
                 }
             }
             if let runner = adapterRunner, JsonValues.asBool(manifest.capabilities["controllerPromptsFromAdapter"]) == true {
@@ -788,6 +918,7 @@ public final class RuntimeSession {
             if controlId == "language" { return launcherState.language }
             if controlId == "update_channel" { return launcherState.updateChannel }
             if controlId == "check_updates_on_start" { return launcherState.checkUpdatesOnStart }
+            if ctrl.type == "info_row" && controlId == "controller_status" { return controllerStatusText() }
             return memory[controlId] ?? ctrl.defaultValue
         }
         let driver = (bind["driver"] as? String) ?? ""

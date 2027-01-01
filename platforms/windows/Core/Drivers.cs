@@ -878,6 +878,20 @@ namespace Psylaunch
                         if (!string.IsNullOrEmpty(val) && seen.Add(val)) outList.Add(opt);
                     }
                 }
+                object ctrlCapObj;
+                var ctrlCap = Manifest.Capabilities != null && Manifest.Capabilities.TryGetValue("controller", out ctrlCapObj)
+                    ? ctrlCapObj as IDictionary<string, object> : null;
+                bool hasCtrlCap = ctrlCap != null && (BoolProp(ctrlCap, "enabled") || ctrlCap.ContainsKey("supportedTypes"));
+                if ((Manifest.ControllerPrompts == null || Manifest.ControllerPrompts.Count == 0) && hasCtrlCap && Manifest.SupportedControllerTypes != null)
+                {
+                    foreach (var ct in Manifest.SupportedControllerTypes)
+                    {
+                        string lblKey = ct == "nintendo" ? "ui.controller.layout_nintendo"
+                            : (ct == "playstation" ? "ui.controller.layout_playstation" : "ui.controller.layout_xbox");
+                        if (seen.Add(ct))
+                            outList.Add(new ChoiceOption { Value = ct, Label = ManifestLoader.UiText(Manifest.UiStrings, lblKey) });
+                    }
+                }
                 object adapterFlagObj;
                 bool fromAdapter = Manifest.Capabilities != null
                     && Manifest.Capabilities.TryGetValue("controllerPromptsFromAdapter", out adapterFlagObj)
@@ -1054,6 +1068,170 @@ namespace Psylaunch
                 ? Convert.ToDouble(v, CultureInfo.InvariantCulture) : 1.0;
         }
 
+        bool _detectedControllerConnected;
+        string _detectedControllerStyle = "none";
+        string _detectedControllerName = "";
+
+        public bool SetDetectedController(bool connected, string style = "none", string deviceName = "")
+        {
+            string normStyle = connected ? (string.IsNullOrEmpty(style) ? "none" : style.Trim().ToLowerInvariant()) : "none";
+            string normName = connected ? (deviceName ?? "").Trim() : "";
+            bool changed = _detectedControllerConnected != connected
+                || !string.Equals(_detectedControllerStyle, normStyle, StringComparison.Ordinal)
+                || !string.Equals(_detectedControllerName, normName, StringComparison.Ordinal);
+            _detectedControllerConnected = connected;
+            _detectedControllerStyle = normStyle;
+            _detectedControllerName = normName;
+            return changed;
+        }
+
+        public string ControllerStatusText()
+        {
+            if (!_detectedControllerConnected)
+                return ManifestLoader.UiText(Manifest.UiStrings, "ui.controller.detected_none");
+            string baseText;
+            if (!string.IsNullOrEmpty(_detectedControllerName))
+                baseText = _detectedControllerName;
+            else if (_detectedControllerStyle == "nintendo")
+                baseText = ManifestLoader.UiText(Manifest.UiStrings, "ui.controller.detected_nintendo");
+            else if (_detectedControllerStyle == "playstation")
+                baseText = ManifestLoader.UiText(Manifest.UiStrings, "ui.controller.detected_playstation");
+            else
+                baseText = ManifestLoader.UiText(Manifest.UiStrings, "ui.controller.detected_xbox");
+            var supported = Manifest.SupportedControllerTypes;
+            if ((_detectedControllerStyle == "xbox" || _detectedControllerStyle == "playstation" || _detectedControllerStyle == "nintendo")
+                && supported != null && !supported.Contains(_detectedControllerStyle))
+            {
+                return ManifestLoader.UiText(
+                    Manifest.UiStrings,
+                    "ui.controller.detected_unsupported_suffix",
+                    new KeyValuePair<string, string>("status", baseText));
+            }
+            return baseText;
+        }
+
+        public List<string> ResolveDiagramSupportedTypes(ControlSpec ctrl)
+        {
+            if (ctrl != null && ctrl.SupportedTypes != null && ctrl.SupportedTypes.Count > 0)
+                return ctrl.SupportedTypes;
+            if (Manifest.SupportedControllerTypes != null && Manifest.SupportedControllerTypes.Count > 0)
+                return Manifest.SupportedControllerTypes;
+            return new List<string> { "xbox", "playstation" };
+        }
+
+        public string ResolveDiagramLayout(ControlSpec ctrl, string detectedStyle = null)
+        {
+            var supported = ResolveDiagramSupportedTypes(ctrl);
+            if (ctrl != null && !string.IsNullOrEmpty(ctrl.BindingControlId))
+            {
+                string sv = (Convert.ToString(GetValue(ctrl.BindingControlId), CultureInfo.InvariantCulture) ?? "").Trim().ToLowerInvariant();
+                if (supported.Contains(sv)) return sv;
+            }
+            string det = (detectedStyle ?? _detectedControllerStyle ?? "").Trim().ToLowerInvariant();
+            if (supported.Contains(det)) return det;
+            if (!string.IsNullOrEmpty(Manifest.ControllerDefaultLayout) && supported.Contains(Manifest.ControllerDefaultLayout))
+                return Manifest.ControllerDefaultLayout;
+            return supported.Count > 0 ? supported[0] : "xbox";
+        }
+
+        public string ActivePromptStyle(string promptControlId = null)
+        {
+            ControlSpec ctrl = null;
+            if (!string.IsNullOrEmpty(promptControlId))
+                Manifest.ControlsById.TryGetValue(promptControlId, out ctrl);
+            if (ctrl == null)
+                Manifest.ControlsById.TryGetValue("prompt_icons", out ctrl);
+            if (ctrl != null)
+            {
+                string sv = (Convert.ToString(GetValue(ctrl.Id), CultureInfo.InvariantCulture) ?? "").Trim().ToLowerInvariant();
+                if (sv == "xbox" || sv == "playstation" || sv == "nintendo") return sv;
+            }
+            if (_detectedControllerStyle == "xbox" || _detectedControllerStyle == "playstation" || _detectedControllerStyle == "nintendo")
+                return _detectedControllerStyle;
+            if (Manifest.ControllerDefaultLayout == "xbox" || Manifest.ControllerDefaultLayout == "playstation" || Manifest.ControllerDefaultLayout == "nintendo")
+                return Manifest.ControllerDefaultLayout;
+            return Manifest.SupportedControllerTypes != null && Manifest.SupportedControllerTypes.Count > 0
+                ? Manifest.SupportedControllerTypes[0] : "xbox";
+        }
+
+        public Dictionary<string, string> ResolveDiagramCallouts(ControlSpec ctrl)
+        {
+            var output = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (ctrl != null && ctrl.Callouts != null)
+            {
+                foreach (var kv in ctrl.Callouts)
+                    output[kv.Key] = kv.Value;
+            }
+            if (ctrl == null || string.IsNullOrEmpty(ctrl.RebindControlId)) return output;
+            ControlSpec rbCtrl;
+            if (!Manifest.ControlsById.TryGetValue(ctrl.RebindControlId, out rbCtrl) || rbCtrl.Type != "rebind_table")
+                return output;
+            var bindings = InputNames.NormalizeBindingsMap(GetValue(rbCtrl.Id), rbCtrl.Actions);
+            var byBtn = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            if (rbCtrl.Actions != null)
+            {
+                foreach (var act in rbCtrl.Actions)
+                {
+                    Dictionary<string, string> slots;
+                    string padInput;
+                    if (bindings.TryGetValue(act.Id, out slots) && slots.TryGetValue("gamepad", out padInput) && !string.IsNullOrEmpty(padInput))
+                    {
+                        List<string> labels;
+                        if (!byBtn.TryGetValue(padInput, out labels))
+                        {
+                            labels = new List<string>();
+                            byBtn[padInput] = labels;
+                        }
+                        labels.Add(act.Label);
+                    }
+                }
+            }
+            Func<string, string> joined = btn =>
+            {
+                List<string> ls;
+                return byBtn.TryGetValue(btn, out ls) && ls.Count > 0 ? string.Join(" / ", ls.ToArray()) : "";
+            };
+            var direct = new[]
+            {
+                new[] { "L2", "GamepadL2" }, new[] { "L1", "GamepadL1" }, new[] { "View", "GamepadSelect" },
+                new[] { "R2", "GamepadR2" }, new[] { "R1", "GamepadR1" }, new[] { "Menu", "GamepadStart" },
+            };
+            foreach (var pair in direct)
+            {
+                string val = joined(pair[1]);
+                if (!string.IsNullOrEmpty(val)) output[pair[0]] = val;
+            }
+            foreach (var pair in new[] { new[] { "LeftStick", "GamepadL3" }, new[] { "RightStick", "GamepadR3" } })
+            {
+                string val = joined(pair[1]);
+                if (!string.IsNullOrEmpty(val))
+                {
+                    string existing;
+                    output.TryGetValue(pair[0], out existing);
+                    existing = (existing ?? "").Trim();
+                    if (!string.IsNullOrEmpty(existing) && existing.IndexOf(val, StringComparison.Ordinal) < 0)
+                        output[pair[0]] = existing + " \u00b7 " + val;
+                    else if (string.IsNullOrEmpty(existing))
+                        output[pair[0]] = val;
+                }
+            }
+            var faceParts = new List<string>();
+            foreach (var b in new[] { "GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast" })
+            {
+                string v = joined(b);
+                if (!string.IsNullOrEmpty(v)) faceParts.Add(v);
+            }
+            if (faceParts.Count > 0) output["Face"] = string.Join(" \u00b7 ", faceParts.ToArray());
+            var dpadParts = new List<string>();
+            foreach (var b in new[] { "GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight" })
+            {
+                string v = joined(b);
+                if (!string.IsNullOrEmpty(v)) dpadParts.Add(v);
+            }
+            if (dpadParts.Count > 0) output["Dpad"] = string.Join(" / ", dpadParts.ToArray());
+            return output;
+        }
+
         public object GetValue(string controlId)
         {
             ControlSpec ctrl;
@@ -1064,6 +1242,7 @@ namespace Psylaunch
                 if (controlId == "language") return State.Language;
                 if (controlId == "update_channel") return State.UpdateChannel;
                 if (controlId == "check_updates_on_start") return State.CheckUpdatesOnStart;
+                if (ctrl.Type == "info_row" && controlId == "controller_status") return ControllerStatusText();
                 object mv;
                 return _memory.TryGetValue(controlId, out mv) ? MiniJson.DeepClone(mv) : MiniJson.DeepClone(ctrl.DefaultValue);
             }

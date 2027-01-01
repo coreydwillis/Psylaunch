@@ -185,6 +185,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         *,
         is_demo: bool = False,
         install_path: Path | None = None,
+        enable_pad_poll: bool = True,
     ) -> None:
         self.session = session
         self.manifest = session.manifest
@@ -229,7 +230,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.connect("notify::is-active", self._on_active_changed)
         self.connect("close-request", self._on_close_request)
         self._refresh_all()
-        self._pad_source = GLib.timeout_add(30, self._poll_controller)
+        if enable_pad_poll:
+            self._pad_source = GLib.timeout_add(30, self._poll_controller)
 
     def _game_ready(self) -> bool:
         ready, _, _ = detect_game_edition_status(self.session)
@@ -306,7 +308,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._status_bar_label.set_visible(False)
         right_box.append(self._status_bar_label)
 
-        self._controller_hints_label = Gtk.Label(xalign=0.0, wrap=True, margin_start=16, margin_end=16, margin_bottom=8)
+        self._controller_hints_label = Gtk.Label(xalign=0.0, wrap=True, margin_top=4, margin_start=16, margin_end=16, margin_bottom=8)
         self._controller_hints_label.add_css_class("caption")
         self._controller_hints_label.add_css_class("dim-label")
         self._controller_hints_label.set_visible(False)
@@ -629,6 +631,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 rc.refresh()
                 group.add(rc.widget)
                 self._hosting_controls[cid] = rc
+            group.set_visible(any(bool(c["visible"]) for c in sec["controls"]))
             self._hosting_page.add(group)
             self._hosting_groups.append(group)
 
@@ -2176,13 +2179,39 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _build_dialog_for_snapshot(self, dlg_name: str) -> Gtk.Window:
         if dlg_name == "rebind":
+            from psylaunch_core.input_names import default_bindings_map
             from psylaunch_core.manifest import RebindActionSpec
             from .controls import ControlBinding, _open_rebind_dialog
 
-            snap_actions = (
-                RebindActionSpec(id="jump", label="Jump", group="movement", allowed_devices=("keyboard", "mouse", "wheel", "gamepad"), default_bindings={"keyboard": "Space", "gamepad": "GamepadSouth"}),
-                RebindActionSpec(id="interact", label="Interact", group="movement", allowed_devices=("keyboard", "mouse"), default_bindings={"keyboard": "KeyE"}),
-            )
+            snap_actions: tuple[RebindActionSpec, ...] = ()
+            for tab in self.manifest.tabs:
+                for sec in tab.sections:
+                    for ctrl in sec.controls:
+                        if ctrl.type == "rebind_table" and ctrl.actions:
+                            snap_actions = tuple(ctrl.actions[:4])
+                            break
+                    if snap_actions:
+                        break
+                if snap_actions:
+                    break
+            if not snap_actions:
+                snap_actions = (
+                    RebindActionSpec(
+                        id="primary",
+                        label=self.ui["ui.rebind.keyboard_slot"],
+                        group="movement",
+                        allowed_devices=("keyboard", "mouse", "wheel", "gamepad"),
+                        default_bindings={"keyboard": "Space", "gamepad": "GamepadSouth"},
+                    ),
+                    RebindActionSpec(
+                        id="secondary",
+                        label=self.ui["ui.rebind.gamepad_slot"],
+                        group="movement",
+                        allowed_devices=("keyboard", "mouse"),
+                        default_bindings={"keyboard": "KeyE"},
+                    ),
+                )
+            defaults_map = default_bindings_map(snap_actions)
             binding = ControlBinding(
                 id="snapshot_rebind",
                 type="rebind_table",
@@ -2199,7 +2228,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 builtin_action=None,
                 action_id=None,
                 actions=snap_actions,
-                getter=lambda: {"jump": {"keyboard": "Space", "gamepad": "GamepadSouth"}, "interact": {"keyboard": "KeyE"}},
+                getter=lambda: defaults_map,
                 setter=lambda _v: None,
                 is_visible=lambda: True,
                 is_enabled=lambda: True,
@@ -2389,6 +2418,7 @@ class PsylaunchApp(Adw.Application):
             self.theme,
             is_demo=self.is_demo,
             install_path=self.install_path,
+            enable_pad_poll=not bool(self.dump_ui_tree or self.snapshot_dir),
         )
         self._main_window = win
         win.present()

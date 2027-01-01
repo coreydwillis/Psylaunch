@@ -120,37 +120,53 @@ struct MainLauncherView: View {
         .frame(width: 440)
     }
 
+    private func snapshotRebindDescriptor() -> GenericControlDescriptor {
+        var snapActions: [RebindActionSpec] = []
+        outer: for tab in vm.manifest.tabs {
+            for sec in tab.sections {
+                for ctrl in sec.controls {
+                    if ctrl.type == "rebind_table" && !ctrl.actions.isEmpty {
+                        snapActions = Array(ctrl.actions.prefix(4))
+                        break outer
+                    }
+                }
+            }
+        }
+        if snapActions.isEmpty {
+            snapActions = [
+                RebindActionSpec(id: "primary", label: vm.ui("ui.rebind.keyboard_slot"), group: "movement", allowedDevices: ["keyboard", "mouse", "wheel", "gamepad"], defaultBindings: ["keyboard": "Space", "gamepad": "GamepadSouth"], allowEmpty: true),
+                RebindActionSpec(id: "secondary", label: vm.ui("ui.rebind.gamepad_slot"), group: "movement", allowedDevices: ["keyboard", "mouse"], defaultBindings: ["keyboard": "KeyE"], allowEmpty: true),
+            ]
+        }
+        let defaults = InputNames.defaultBindingsMap(snapActions)
+        return GenericControlDescriptor(
+            id: "snapshot_rebind",
+            type: "rebind_table",
+            title: vm.ui("ui.rebind.configure"),
+            subtitle: "",
+            choices: [],
+            unit: "",
+            buttonLabel: vm.ui("ui.rebind.configure"),
+            placeholder: "",
+            pickerMode: "",
+            minValue: nil,
+            maxValue: nil,
+            step: nil,
+            builtinAction: nil,
+            actionId: nil,
+            visible: true,
+            enabled: true,
+            getValue: { defaults },
+            setValue: { _ in },
+            actions: snapActions
+        )
+    }
+
     @ViewBuilder
     func snapshotDialogView(kind: String) -> some View {
         switch kind {
         case "rebind":
-            RebindSheetView(
-                desc: GenericControlDescriptor(
-                    id: "snapshot_rebind",
-                    type: "rebind_table",
-                    title: vm.ui("ui.rebind.configure"),
-                    subtitle: "",
-                    choices: [],
-                    unit: "",
-                    buttonLabel: vm.ui("ui.rebind.configure"),
-                    placeholder: "",
-                    pickerMode: "",
-                    minValue: nil,
-                    maxValue: nil,
-                    step: nil,
-                    builtinAction: nil,
-                    actionId: nil,
-                    visible: true,
-                    enabled: true,
-                    getValue: { ["jump": ["keyboard": "Space", "gamepad": "GamepadSouth"], "interact": ["keyboard": "KeyE"]] },
-                    setValue: { _ in },
-                    actions: [
-                        RebindActionSpec(id: "jump", label: "Jump", group: "movement", allowedDevices: ["keyboard", "mouse", "wheel", "gamepad"], defaultBindings: ["keyboard": "Space", "gamepad": "GamepadSouth"], allowEmpty: true),
-                        RebindActionSpec(id: "interact", label: "Interact", group: "movement", allowedDevices: ["keyboard", "mouse"], defaultBindings: ["keyboard": "KeyE"], allowEmpty: true),
-                    ]
-                ),
-                vm: vm
-            )
+            RebindSheetView(desc: snapshotRebindDescriptor(), vm: vm)
         case "choose-game":
             VStack(alignment: .leading, spacing: 12) {
                 Text(vm.ui("ui.home.choose_game"))
@@ -616,6 +632,7 @@ struct MainLauncherView: View {
 
     private var hostingTabView: some View {
         let sections = UITreeBuilder.synthesizeHostingSections(session: vm.session)
+            .filter { sec in sec.controls.contains { $0.visible } }
         return Form {
             ForEach(sections, id: \.id) { sec in
                 Section {

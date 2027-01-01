@@ -162,6 +162,17 @@ namespace Psylaunch.Shell
             bool stackVertically = rightW > innerW * 55 / 100 && RightControls.Count > 0;
             int labelW = stackVertically ? innerW : Math.Max(Theme.S(80), innerW - rightW - (rightW > 0 ? gap : 0));
 
+            if (SubPanel is ControllerDiagramControl)
+            {
+                TitleLabel.Visible = false;
+                SubtitleLabel.Visible = false;
+                int subPanelH = ((ControllerDiagramControl)SubPanel).LayoutForWidth(innerW);
+                SubPanel.SetBounds(padX, padY, innerW, subPanelH);
+                Height = Math.Max(Theme.S(52), SubPanel.Bottom + padY);
+                return Height;
+            }
+            TitleLabel.Visible = true;
+
             int titleH = MeasureTextHeight(TitleLabel.Text, TitleLabel.Font, labelW);
             int subH = string.IsNullOrEmpty(SubtitleLabel.Text) ? 0 : MeasureTextHeight(SubtitleLabel.Text, SubtitleLabel.Font, labelW);
             TitleLabel.SetBounds(padX, padY, labelW, Math.Max(Theme.S(20), titleH));
@@ -224,9 +235,7 @@ namespace Psylaunch.Shell
             if (SubPanel != null)
             {
                 int subTop = topBlockBottom + Theme.S(8);
-                int subPanelH = SubPanel is ControllerDiagramControl
-                    ? ((ControllerDiagramControl)SubPanel).LayoutForWidth(innerW)
-                    : (SubPanel is SubtitlePreviewControl ? Theme.S(104) : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW));
+                int subPanelH = SubPanel is SubtitlePreviewControl ? Theme.S(104) : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW);
                 SubPanel.SetBounds(padX, subTop, innerW, subPanelH);
                 totalH = SubPanel.Bottom + padY;
             }
@@ -388,10 +397,11 @@ namespace Psylaunch.Shell
             using (var regFont = new Font(FontFamily.GenericSansSerif, fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var boldFont = new Font(FontFamily.GenericSansSerif, fontPx, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var fg = new SolidBrush(textColor))
+            using (var measFmt = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormat.GenericTypographic.FormatFlags | StringFormatFlags.MeasureTrailingSpaces })
             using (var sf = new StringFormat(StringFormatFlags.NoClip) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
-                SizeF prefixSz = string.IsNullOrEmpty(prefix) ? SizeF.Empty : g.MeasureString(prefix, boldFont, PointF.Empty, StringFormat.GenericTypographic);
-                SizeF sampleSz = g.MeasureString(sample, regFont, PointF.Empty, StringFormat.GenericTypographic);
+                SizeF prefixSz = string.IsNullOrEmpty(prefix) ? SizeF.Empty : g.MeasureString(prefix, boldFont, PointF.Empty, measFmt);
+                SizeF sampleSz = g.MeasureString(sample, regFont, PointF.Empty, measFmt);
                 bool singleLine = !string.IsNullOrEmpty(prefix) && (prefixSz.Width + sampleSz.Width <= maxTextW);
                 SizeF measured = singleLine
                     ? new SizeF(prefixSz.Width + sampleSz.Width + Theme.S(4), Math.Max(prefixSz.Height, sampleSz.Height))
@@ -419,8 +429,8 @@ namespace Psylaunch.Shell
                 {
                     float startX = (ClientSize.Width - (prefixSz.Width + sampleSz.Width)) * 0.5f;
                     float drawY = (ClientSize.Height - Math.Max(prefixSz.Height, sampleSz.Height)) * 0.5f;
-                    g.DrawString(prefix, boldFont, fg, new PointF(startX, drawY), StringFormat.GenericTypographic);
-                    g.DrawString(sample, regFont, fg, new PointF(startX + prefixSz.Width, drawY), StringFormat.GenericTypographic);
+                    g.DrawString(prefix, boldFont, fg, new PointF(startX, drawY), measFmt);
+                    g.DrawString(sample, regFont, fg, new PointF(startX + prefixSz.Width, drawY), measFmt);
                 }
                 else
                 {
@@ -489,9 +499,8 @@ namespace Psylaunch.Shell
 
             if (type == "choice")
             {
-                var combo = new ComboBox
+                var combo = new FluentComboBox
                 {
-                    DropDownStyle = ComboBoxStyle.DropDownList,
                     Font = Theme.Body,
                 };
                 int maxW = Theme.S(160);
@@ -1008,6 +1017,7 @@ namespace Psylaunch.Shell
         internal static class GamepadPoller
         {
             public static bool IsCapturingRebind;
+            public static bool Disabled;
 
             [StructLayout(LayoutKind.Sequential)]
             struct JoyInfoEx
@@ -1052,6 +1062,8 @@ namespace Psylaunch.Shell
 
             public static ControllerState PollControllerState()
             {
+                if (Disabled)
+                    return new ControllerState(false, new HashSet<string>(StringComparer.Ordinal), 0.0, 0.0, "none", "");
                 ControllerState xState;
                 List<string> xCanon;
                 if (GamepadHid.TryPollXInput(out xState, out xCanon))
@@ -1133,6 +1145,8 @@ namespace Psylaunch.Shell
 
             public static List<string> GetPressedButtons()
             {
+                if (Disabled)
+                    return new List<string>();
                 ControllerState xState;
                 List<string> xCanon;
                 if (GamepadHid.TryPollXInput(out xState, out xCanon) && xCanon.Count > 0)
@@ -1203,7 +1217,15 @@ namespace Psylaunch.Shell
 
         static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged, Func<string> styleFn = null)
         {
-            using (var dlg = new Form
+            using (var dlg = BuildRebindDialog(owner, binding, ui, onChanged, styleFn))
+            {
+                dlg.ShowDialog(owner);
+            }
+        }
+
+        internal static Form BuildRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged, Func<string> styleFn = null)
+        {
+            var dlg = new Form
             {
                 Text = binding.Title,
                 StartPosition = FormStartPosition.CenterParent,
@@ -1212,8 +1234,8 @@ namespace Psylaunch.Shell
                 MinimizeBox = false,
                 MaximizeBox = false,
                 KeyPreview = true,
-            })
-            using (var padTimer = new Timer { Interval = 30 })
+            };
+            var padTimer = new Timer { Interval = 30 };
             {
                 var scanFilter = new ScanCodeMessageFilter();
                 Application.AddMessageFilter(scanFilter);
@@ -1562,17 +1584,23 @@ namespace Psylaunch.Shell
                     }
                 };
 
-                dlg.FormClosed += (s, e) =>
+                bool cleanedUp = false;
+                Action cleanup = () =>
                 {
+                    if (cleanedUp) return;
+                    cleanedUp = true;
                     stopCapture();
                     Application.RemoveMessageFilter(scanFilter);
+                    padTimer.Dispose();
                 };
+                dlg.FormClosed += (s, e) => cleanup();
+                dlg.Disposed += (s, e) => cleanup();
                 rebuildRows();
                 dlg.Controls.Add(panel);
                 if (presetBar != null) dlg.Controls.Add(presetBar);
                 dlg.Controls.Add(statusLabel);
                 dlg.Controls.Add(footerBar);
-                dlg.ShowDialog(owner);
+                return dlg;
             }
         }
     }

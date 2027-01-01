@@ -75,9 +75,11 @@ final class LauncherViewModel: ObservableObject {
                 }
             }
         }
-        padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.pollController()
+        if !CommandLine.arguments.contains("--snapshot") && !CommandLine.arguments.contains("--dump-ui-tree") {
+            padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.pollController()
+                }
             }
         }
     }

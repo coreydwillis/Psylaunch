@@ -207,7 +207,7 @@ namespace Psylaunch.Shell
                     canvasTop = by + rowMaxH + Theme.S(8);
                 }
 
-                int canvasH = Theme.S(272);
+                int canvasH = Theme.S(248);
                 _canvas.SetBounds(pad, canvasTop, availW, canvasH);
                 int totalH = _canvas.Bottom + Theme.S(8);
                 return totalH;
@@ -357,8 +357,8 @@ namespace Psylaunch.Shell
             float hintH = Theme.S(26);
             float drawH = Math.Max(80f, h - hintH);
             float cx = w * 0.5f;
-            float cy = drawH * 0.50f;
-            float scale = Math.Min(w / 650f, drawH / 225f);
+            float cy = drawH * 0.46f;
+            float scale = Math.Min(w / 650f, drawH / 230f);
             if (scale < 0.5f) scale = 0.5f;
 
             Func<float, float, PointF> P = (x, y) => new PointF(cx + x * scale, cy + y * scale);
@@ -590,36 +590,36 @@ namespace Psylaunch.Shell
             }
 
             var sk = SlotKeys(lay);
-            float leftTextRight = cx - 138f * scale;
-            float rightTextLeft = cx + 138f * scale;
+            float leftTextRight = cx - 124f * scale;
+            float rightTextLeft = cx + 124f * scale;
             using (var linePen = new Pen(lineCol, 1f))
             using (var dotBrush = new SolidBrush(Theme.Accent))
             using (var titleFont = new Font(Theme.Caption.FontFamily, Math.Max(10f, 11.2f * scale), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var subFont = new Font(Theme.Caption.FontFamily, Math.Max(9.2f, 10.0f * scale), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var subFont = new Font(Theme.Caption.FontFamily, Math.Max(9.0f, 9.8f * scale), FontStyle.Regular, GraphicsUnit.Pixel))
             using (var titleBrush = new SolidBrush(Theme.Text))
             using (var subBrush = new SolidBrush(Theme.TextSecondary))
             {
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    ltPt, leftTextRight, cy - 64f * scale, true, Ui(sk["L2"]), CalloutText("L2"));
+                    ltPt, leftTextRight, cy - 68f * scale, true, Ui(sk["L2"]), CalloutText("L2"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    lbPt, leftTextRight, cy - 32f * scale, true, Ui(sk["L1"]), CalloutText("L1"));
+                    lbPt, leftTextRight, cy - 34f * scale, true, Ui(sk["L1"]), CalloutText("L1"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    viewPt, leftTextRight, cy + 2f * scale, true, Ui(sk["View"]), CalloutText("View"));
+                    viewPt, leftTextRight, cy, true, Ui(sk["View"]), CalloutText("View"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    lsPt, leftTextRight, cy + 36f * scale, true, Ui(sk["LeftStick"]), CalloutText("LeftStick"));
+                    lsPt, leftTextRight, cy + 35f * scale, true, Ui(sk["LeftStick"]), CalloutText("LeftStick"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    dpadPt, leftTextRight, cy + 70f * scale, true, Ui(sk["Dpad"]), CalloutText("Dpad"));
+                    dpadPt, leftTextRight, cy + 72f * scale, true, Ui(sk["Dpad"]), CalloutText("Dpad"));
 
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    rtPt, rightTextLeft, cy - 64f * scale, false, Ui(sk["R2"]), CalloutText("R2"));
+                    rtPt, rightTextLeft, cy - 68f * scale, false, Ui(sk["R2"]), CalloutText("R2"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    rbPt, rightTextLeft, cy - 32f * scale, false, Ui(sk["R1"]), CalloutText("R1"));
+                    rbPt, rightTextLeft, cy - 34f * scale, false, Ui(sk["R1"]), CalloutText("R1"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    menuPt, rightTextLeft, cy + 2f * scale, false, Ui(sk["Menu"]), CalloutText("Menu"));
+                    menuPt, rightTextLeft, cy, false, Ui(sk["Menu"]), CalloutText("Menu"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    facePt, rightTextLeft, cy + 36f * scale, false, Ui(sk["Face"]), CalloutText("Face"));
+                    facePt, rightTextLeft, cy + 35f * scale, false, Ui(sk["Face"]), CalloutText("Face"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
-                    rsPt, rightTextLeft, cy + 70f * scale, false, Ui(sk["RightStick"]), CalloutText("RightStick"));
+                    rsPt, rightTextLeft, cy + 72f * scale, false, Ui(sk["RightStick"]), CalloutText("RightStick"));
             }
 
             string hint = Ui(HintKey(lay));
@@ -831,29 +831,35 @@ namespace Psylaunch.Shell
             g.FillEllipse(dotBrush, anchor.X - dr, anchor.Y - dr, dr * 2f, dr * 2f);
 
             float pad = 6f * scale;
-            RectangleF rect = alignRight
-                ? new RectangleF(4f, labelY - 14f * scale, Math.Max(40f, textEdgeX - pad - 4f), 28f * scale)
-                : new RectangleF(textEdgeX + pad, labelY - 14f * scale, Math.Max(40f, totalW - (textEdgeX + pad) - 4f), 28f * scale);
+            float colW = Math.Max(40f, alignRight ? (textEdgeX - pad - 4f) : (totalW - (textEdgeX + pad) - 4f));
+            float colX = alignRight ? 4f : (textEdgeX + pad);
+            var hAlign = alignRight ? StringAlignment.Far : StringAlignment.Near;
 
-            using (var sf = new StringFormat
+            using (var titleSf = new StringFormat
             {
-                Alignment = alignRight ? StringAlignment.Far : StringAlignment.Near,
-                LineAlignment = StringAlignment.Near,
+                Alignment = hAlign,
+                LineAlignment = string.IsNullOrEmpty(sub) ? StringAlignment.Center : StringAlignment.Far,
                 Trimming = StringTrimming.EllipsisCharacter,
                 FormatFlags = StringFormatFlags.NoWrap,
+            })
+            using (var subSf = new StringFormat
+            {
+                Alignment = hAlign,
+                LineAlignment = StringAlignment.Near,
+                Trimming = StringTrimming.EllipsisCharacter,
             })
             {
                 if (string.IsNullOrEmpty(sub))
                 {
-                    sf.LineAlignment = StringAlignment.Center;
-                    g.DrawString(title, titleFont, titleBrush, rect, sf);
+                    var rect = new RectangleF(colX, labelY - 12f * scale, colW, 24f * scale);
+                    g.DrawString(title, titleFont, titleBrush, rect, titleSf);
                 }
                 else
                 {
-                    var r1 = new RectangleF(rect.X, rect.Y, rect.Width, rect.Height * 0.52f);
-                    var r2 = new RectangleF(rect.X, rect.Y + rect.Height * 0.48f, rect.Width, rect.Height * 0.52f);
-                    g.DrawString(title, titleFont, titleBrush, r1, sf);
-                    g.DrawString(sub, subFont, subBrush, r2, sf);
+                    var r1 = new RectangleF(colX, labelY - 15f * scale, colW, 14f * scale);
+                    var r2 = new RectangleF(colX, labelY - 1f * scale, colW, 24f * scale);
+                    g.DrawString(title, titleFont, titleBrush, r1, titleSf);
+                    g.DrawString(sub, subFont, subBrush, r2, subSf);
                 }
             }
         }

@@ -24,6 +24,15 @@ struct ControllerDiagramView: View {
     let activeLayoutBinding: String
     @State private var selectedLayout: String
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.self) private var environment
+
+    private var selectedPillForeground: Color {
+        let resolved = Color.accentColor.resolve(in: environment)
+        let luminance = 0.2126 * Double(resolved.linearRed)
+            + 0.7152 * Double(resolved.linearGreen)
+            + 0.0722 * Double(resolved.linearBlue)
+        return luminance > 0.35 ? .black : .white
+    }
 
     init(
         title: String,
@@ -128,12 +137,28 @@ struct ControllerDiagramView: View {
                     .font(.headline)
                 Spacer()
                 if supportedLayouts.count > 1 {
-                    ForEach(supportedLayouts, id: \.self) { opt in
-                        Button(ui(layoutLabelKey(opt))) {
-                            selectedLayout = opt
+                    HStack(spacing: 4) {
+                        ForEach(supportedLayouts, id: \.self) { opt in
+                            Button {
+                                selectedLayout = opt
+                            } label: {
+                                Text(ui(layoutLabelKey(opt)))
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .foregroundStyle(lay == opt ? selectedPillForeground : Color.primary)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(lay == opt ? Color.accentColor : Color.primary.opacity(dark ? 0.14 : 0.08))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(lay == opt ? Color.clear : Color.primary.opacity(dark ? 0.18 : 0.16), lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(lay == opt ? .isSelected : [])
                         }
-                        .buttonStyle(.bordered)
-                        .tint(lay == opt ? .accentColor : .secondary)
                     }
                 }
             }
@@ -142,8 +167,8 @@ struct ControllerDiagramView: View {
                 let w = size.width
                 let h = size.height
                 let cx = w * 0.5
-                let cy = h * 0.5
-                let scale = max(0.5, min(w / 650.0, h / 225.0))
+                let cy = h * 0.46
+                let scale = max(0.5, min(w / 650.0, h / 230.0))
                 let ps = lay == "playstation"
                 let nin = lay == "nintendo"
 
@@ -464,22 +489,85 @@ struct ControllerDiagramView: View {
                 }
 
                 let sk = slotKeys(lay)
-                let leftX = cx - 138 * scale
-                let rightX = cx + 138 * scale
+                let leftX = cx - 124 * scale
+                let rightX = cx + 124 * scale
                 let leftItems: [(CGPoint, CGFloat, String, String)] = [
-                    (ltPt, cy - 64 * scale, ui(sk["L2"] ?? ""), callouts["L2"] ?? ""),
-                    (lbPt, cy - 32 * scale, ui(sk["L1"] ?? ""), callouts["L1"] ?? ""),
-                    (viewPt, cy + 2 * scale, ui(sk["View"] ?? ""), callouts["View"] ?? ""),
-                    (lsPt, cy + 36 * scale, ui(sk["LeftStick"] ?? ""), callouts["LeftStick"] ?? ""),
-                    (dpadPt, cy + 70 * scale, ui(sk["Dpad"] ?? ""), callouts["Dpad"] ?? ""),
+                    (ltPt, cy - 68 * scale, ui(sk["L2"] ?? ""), callouts["L2"] ?? ""),
+                    (lbPt, cy - 34 * scale, ui(sk["L1"] ?? ""), callouts["L1"] ?? ""),
+                    (viewPt, cy, ui(sk["View"] ?? ""), callouts["View"] ?? ""),
+                    (lsPt, cy + 35 * scale, ui(sk["LeftStick"] ?? ""), callouts["LeftStick"] ?? ""),
+                    (dpadPt, cy + 72 * scale, ui(sk["Dpad"] ?? ""), callouts["Dpad"] ?? ""),
                 ]
                 let rightItems: [(CGPoint, CGFloat, String, String)] = [
-                    (rtPt, cy - 64 * scale, ui(sk["R2"] ?? ""), callouts["R2"] ?? ""),
-                    (rbPt, cy - 32 * scale, ui(sk["R1"] ?? ""), callouts["R1"] ?? ""),
-                    (menuPt, cy + 2 * scale, ui(sk["Menu"] ?? ""), callouts["Menu"] ?? ""),
-                    (facePt, cy + 36 * scale, ui(sk["Face"] ?? ""), callouts["Face"] ?? ""),
-                    (rsPt, cy + 70 * scale, ui(sk["RightStick"] ?? ""), callouts["RightStick"] ?? ""),
+                    (rtPt, cy - 68 * scale, ui(sk["R2"] ?? ""), callouts["R2"] ?? ""),
+                    (rbPt, cy - 34 * scale, ui(sk["R1"] ?? ""), callouts["R1"] ?? ""),
+                    (menuPt, cy, ui(sk["Menu"] ?? ""), callouts["Menu"] ?? ""),
+                    (facePt, cy + 35 * scale, ui(sk["Face"] ?? ""), callouts["Face"] ?? ""),
+                    (rsPt, cy + 72 * scale, ui(sk["RightStick"] ?? ""), callouts["RightStick"] ?? ""),
                 ]
+
+                let ellipsis = "..."
+                func measureSub(_ s: String, _ fontSize: CGFloat) -> CGFloat {
+                    ctx.resolve(Text(s).font(.system(size: fontSize))).measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 100)).width
+                }
+                func truncateToWidth(_ s: String, _ fontSize: CGFloat, _ maxW: CGFloat) -> String {
+                    if maxW <= 12 || measureSub(s, fontSize) <= maxW { return s }
+                    let chars = Array(s)
+                    var lo = 0
+                    var hi = chars.count
+                    var best = ellipsis
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2
+                        let cand = String(chars[0..<mid]).trimmingCharacters(in: .whitespaces) + ellipsis
+                        if measureSub(cand, fontSize) <= maxW {
+                            best = cand
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    return best
+                }
+                func wrapCalloutLines(_ text: String, _ fontSize: CGFloat, _ maxW: CGFloat) -> [String] {
+                    if text.isEmpty { return [] }
+                    if maxW <= 12 || measureSub(text, fontSize) <= maxW { return [text] }
+                    var tokens = text.split(separator: " ").map(String.init)
+                    if tokens.count <= 1 {
+                        for sep in ["/", "·"] {
+                            if text.contains(sep) {
+                                let parts = text.components(separatedBy: sep).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                                if parts.count > 1 {
+                                    tokens = parts.dropLast().map { "\($0) \(sep)" } + [parts.last!]
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    var lines: [String] = []
+                    var cur = ""
+                    for i in 0..<tokens.count {
+                        let tok = tokens[i]
+                        let cand = cur.isEmpty ? tok : "\(cur) \(tok)"
+                        if measureSub(cand, fontSize) <= maxW {
+                            cur = cand
+                            continue
+                        }
+                        if cur.isEmpty {
+                            if lines.count >= 1 {
+                                return lines + [truncateToWidth(tokens[i...].joined(separator: " "), fontSize, maxW)]
+                            }
+                            lines.append(truncateToWidth(tok, fontSize, maxW))
+                        } else {
+                            lines.append(cur)
+                            if lines.count >= 1 {
+                                return lines + [truncateToWidth(tokens[i...].joined(separator: " "), fontSize, maxW)]
+                            }
+                            cur = tok
+                        }
+                    }
+                    if !cur.isEmpty { lines.append(truncateToWidth(cur, fontSize, maxW)) }
+                    return Array(lines.prefix(2))
+                }
 
                 func drawCallout(_ anchor: CGPoint, _ edgeX: CGFloat, _ ly: CGFloat, _ alignRight: Bool, _ lbl: String, _ sub: String) {
                     let elbow = edgeX + (alignRight ? 10 * scale : -10 * scale)
@@ -493,14 +581,19 @@ struct ControllerDiagramView: View {
                     let pad = 6 * scale
                     let tx = alignRight ? edgeX - pad : edgeX + pad
                     let maxW = max(40.0, alignRight ? (tx - 4.0) : (w - tx - 4.0))
-                    let titleText = Text(lbl).font(.system(size: max(10, 11.2 * scale), weight: .bold)).foregroundColor(titleCol)
-                    let clipRect = Path(CGRect(x: alignRight ? 4 : tx, y: ly - 16 * scale, width: maxW, height: 32 * scale))
+                    let titleFontSize = max(10, 11.2 * scale)
+                    let subFontSize = max(9.0, 9.8 * scale)
+                    let wrapped = wrapCalloutLines(sub, subFontSize, maxW)
+                    let titleText = Text(lbl).font(.system(size: titleFontSize, weight: .bold)).foregroundColor(titleCol)
+                    let clipRect = Path(CGRect(x: alignRight ? 4 : tx, y: ly - 18 * scale, width: maxW, height: 42 * scale))
                     ctx.drawLayer { layer in
                         layer.clip(to: clipRect)
-                        layer.draw(titleText, at: CGPoint(x: tx, y: sub.isEmpty ? ly : ly - 6 * scale), anchor: alignRight ? .trailing : .leading)
-                        if !sub.isEmpty {
-                            let subText = Text(sub).font(.system(size: max(9.2, 10 * scale))).foregroundColor(subCol)
-                            layer.draw(subText, at: CGPoint(x: tx, y: ly + 6 * scale), anchor: alignRight ? .trailing : .leading)
+                        let titleY = wrapped.isEmpty ? ly : (wrapped.count > 1 ? ly - 8 * scale : ly - 6 * scale)
+                        layer.draw(titleText, at: CGPoint(x: tx, y: titleY), anchor: alignRight ? .trailing : .leading)
+                        for (idx, wline) in wrapped.enumerated() {
+                            let subText = Text(wline).font(.system(size: subFontSize)).foregroundColor(subCol)
+                            let subY = wrapped.count > 1 ? (ly + (idx == 0 ? 3 : 14) * scale) : (ly + 6 * scale)
+                            layer.draw(subText, at: CGPoint(x: tx, y: subY), anchor: alignRight ? .trailing : .leading)
                         }
                     }
                 }
@@ -508,7 +601,7 @@ struct ControllerDiagramView: View {
                 for (a, ly, lbl, sub) in leftItems { drawCallout(a, leftX, ly, true, lbl, sub) }
                 for (a, ly, lbl, sub) in rightItems { drawCallout(a, rightX, ly, false, lbl, sub) }
             }
-            .frame(height: 235)
+            .frame(height: 248)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibleSummary)
 

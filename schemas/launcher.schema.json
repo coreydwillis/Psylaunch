@@ -335,7 +335,8 @@
           "then": {
             "required": [
               "uiMode",
-              "psynetGameId"
+              "psynetGameId",
+              "protocolVersion"
             ]
           }
         },

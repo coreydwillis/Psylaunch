@@ -296,13 +296,15 @@ namespace Psylaunch
             try
             {
 #if NET8_0_OR_GREATER
-                using (var client = new System.Net.Http.HttpClient())
+                using (var handler = new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false })
+                using (var client = new System.Net.Http.HttpClient(handler))
                 {
                     client.Timeout = TimeSpan.FromSeconds(2);
                     client.DefaultRequestHeaders.UserAgent.ParseAdd("Psylaunch");
                     using (var resp = client.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
                     {
-                        if (!resp.IsSuccessStatusCode)
+                        int code = (int)resp.StatusCode;
+                        if (code < 200 || code >= 300)
                         {
                             return null;
                         }
@@ -326,12 +328,14 @@ namespace Psylaunch
 #else
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
+                req.AllowAutoRedirect = false;
                 req.Timeout = 2000;
                 req.ReadWriteTimeout = 2000;
                 req.UserAgent = "Psylaunch";
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
-                    if ((int)resp.StatusCode >= 400)
+                    int code = (int)resp.StatusCode;
+                    if (code < 200 || code >= 300)
                     {
                         return null;
                     }

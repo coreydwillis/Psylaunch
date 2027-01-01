@@ -18,7 +18,8 @@
       "enabled": true,
       "uiMode": "in_game_lobby",
       "psynetGameId": "stress_demo",
-      "defaultServer": "127.0.0.1:27779"
+      "defaultServer": "127.0.0.1:27779",
+      "protocolVersion": 1
     },
     "mods": {
       "enabled": true,

@@ -237,15 +237,30 @@ public enum PsyNetClient {
         return (host, port)
     }
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     private static func defaultHttpsFetch(_ urlStr: String) -> String? {
         guard urlStr.hasPrefix("https://"), let url = URL(string: urlStr) else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.0)
         req.setValue("Psylaunch", forHTTPHeaderField: "User-Agent")
         let sem = DispatchSemaphore(value: 0)
         var result: String? = nil
-        let task = URLSession.shared.dataTask(with: req) { data, resp, _ in
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.dataTask(with: req) { data, resp, _ in
             defer { sem.signal() }
-            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 { return }
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+            guard let finalUrl = http.url?.absoluteString, finalUrl.hasPrefix("https://") else { return }
             guard let d = data else { return }
             let bounded = d.prefix(4096)
             result = String(data: bounded, encoding: .utf8)

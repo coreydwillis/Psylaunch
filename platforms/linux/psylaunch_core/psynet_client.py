@@ -169,13 +169,22 @@ def parse_host_port(raw: str, default_port: int = PSYNET_DEFAULT_PORT) -> tuple[
     return host, port
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
 def _default_https_fetch(url: str, max_bytes: int = 4096, timeout_seconds: float = 2.0) -> str | None:
     if not url.startswith("https://"):
         return None
     req = urllib.request.Request(url, headers={"User-Agent": "Psylaunch"})
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            if getattr(resp, "status", 200) >= 400:
+        with opener.open(req, timeout=timeout_seconds) as resp:
+            status = getattr(resp, "status", 200)
+            if status < 200 or status >= 300:
+                return None
+            if not str(resp.geturl()).startswith("https://"):
                 return None
             raw = resp.read(max_bytes + 1)
             if len(raw) > max_bytes:

@@ -418,6 +418,37 @@ namespace Psylaunch.Shell
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
+            if (type == "number")
+            {
+                double lo = binding.MinValue.HasValue ? binding.MinValue.Value : 0.0;
+                double hi = binding.MaxValue.HasValue ? binding.MaxValue.Value : 2147483647.0;
+                var box = new FluentTextBox
+                {
+                    Font = Theme.Body,
+                    Size = new Size(Theme.S(110), Theme.S(28)),
+                };
+                box.TextChanged += (s, e) =>
+                {
+                    double parsed;
+                    if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                    {
+                        double clamped = Math.Max(lo, Math.Min(hi, parsed));
+                        object outVal = Math.Abs(clamped - Math.Round(clamped)) < 1e-9 ? (object)(long)Math.Round(clamped) : clamped;
+                        apply(outVal);
+                    }
+                };
+                return new RowCard(binding, box, new List<Control> { box }, null, v =>
+                {
+                    updating = true;
+                    try
+                    {
+                        string text = v == null ? "" : Convert.ToString(v, CultureInfo.InvariantCulture);
+                        if (box.Text != text) box.Text = text;
+                    }
+                    finally { updating = false; }
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
             if (type == "color")
             {
                 var hexLbl = new InkLabel

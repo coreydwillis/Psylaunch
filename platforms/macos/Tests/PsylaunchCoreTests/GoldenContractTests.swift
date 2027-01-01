@@ -825,7 +825,7 @@ final class GoldenContractTests: XCTestCase {
         bindAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
         let bound = withUnsafePointer(to: &bindAddr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                Darwin.bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         XCTAssertEqual(bound, 0)

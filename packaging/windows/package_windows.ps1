@@ -45,7 +45,7 @@ using System.Reflection;
 "@ | Set-Content -Path $asmInfo -Encoding UTF8
 
 $cscArgs = @(
-    "/nologo", "/target:winexe", "/langversion:7.3", "/warnaserror+", "/optimize+",
+    "/nologo", "/target:winexe", "/warnaserror+", "/optimize+",
     "/out:$exeOut",
     "/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll"
 )

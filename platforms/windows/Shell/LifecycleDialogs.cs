@@ -86,8 +86,7 @@ namespace Psylaunch.Shell
 
         string Ui(string key)
         {
-            string v;
-            return _ui != null && _ui.TryGetValue(key, out v) && !string.IsNullOrEmpty(v) ? v : fallback;
+            return ManifestLoader.UiText(_ui, key);
         }
 
         public PrepProgressDialog(

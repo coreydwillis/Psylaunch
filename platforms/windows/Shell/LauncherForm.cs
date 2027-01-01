@@ -1297,9 +1297,29 @@ namespace Psylaunch.Shell
             }
             if (name == "prep")
             {
-                var pd = new PreparationDialog(_manifest.UiStrings, () => { });
-                pd.UpdateProgress(0.45, Ui("ui.prep.starting"), "check");
-                return pd;
+                var dlg = new Form
+                {
+                    Text = Ui("ui.prep.title"),
+                    BackColor = Theme.Window,
+                    Font = Theme.Body,
+                    ClientSize = new Size(Theme.S(440), Theme.S(170)),
+                    FormBorderStyle = FormBorderStyle.FixedDialog,
+                    StartPosition = FormStartPosition.CenterParent,
+                    MaximizeBox = false,
+                    MinimizeBox = false,
+                };
+                dlg.Controls.Add(new InkLabel { Text = Ui("ui.prep.starting"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(16), Theme.S(20)), Size = new Size(Theme.S(408), Theme.S(24)) });
+                var pb = new ProgressBar { Location = new Point(Theme.S(16), Theme.S(56)), Size = new Size(Theme.S(408), Theme.S(22)), Value = 45 };
+                var bHide = new FluentButton { Text = Ui("ui.prep.hide") };
+                bHide.Width = bHide.IdealWidth(80);
+                var bCancel = new FluentButton { Text = Ui("ui.prep.cancel"), Accent = true };
+                bCancel.Width = bCancel.IdealWidth(80);
+                bCancel.Location = new Point(Theme.S(424) - bCancel.Width, Theme.S(116));
+                bHide.Location = new Point(bCancel.Left - Theme.S(8) - bHide.Width, Theme.S(116));
+                dlg.Controls.Add(pb);
+                dlg.Controls.Add(bHide);
+                dlg.Controls.Add(bCancel);
+                return dlg;
             }
             var upd = new ReleaseUpdate { Tag = "v0.1.0", Title = "v0.1.0", Notes = _manifest.ProductName + " v0.1.0", HtmlUrl = "https://example.com" };
             return new WhatsNewDialog(upd, _manifest.UiStrings, () => { }, Ui("ui.update.open_release"));

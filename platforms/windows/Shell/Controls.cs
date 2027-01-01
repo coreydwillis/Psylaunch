@@ -230,10 +230,9 @@ namespace Psylaunch.Shell
 
     static class ControlsFactory
     {
-        static string Ui(Dictionary<string, string> ui, string key, string fallback)
+        static string Ui(Dictionary<string, string> ui, string key)
         {
-            string val;
-            return ui != null && ui.TryGetValue(key, out val) && val != null ? val : fallback;
+            return ManifestLoader.UiText(ui, key);
         }
 
         static Color ParseHexColor(string hex)

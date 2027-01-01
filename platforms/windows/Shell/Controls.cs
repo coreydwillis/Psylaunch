@@ -771,6 +771,7 @@ namespace Psylaunch.Shell
         {
             public int LastScanCode;
             public bool LastExtended;
+            public Func<string, bool> OnMouseOrWheel;
 
             public bool PreFilterMessage(ref Message m)
             {
@@ -779,6 +780,26 @@ namespace Psylaunch.Shell
                     long lp = m.LParam.ToInt64();
                     LastScanCode = (int)((lp >> 16) & 0xFF);
                     LastExtended = (lp & 0x01000000) != 0;
+                }
+                else if (OnMouseOrWheel != null)
+                {
+                    string canon = null;
+                    if (m.Msg == 0x0201) canon = "MouseLeft";
+                    else if (m.Msg == 0x0204) canon = "MouseRight";
+                    else if (m.Msg == 0x0207) canon = "MouseMiddle";
+                    else if (m.Msg == 0x020B)
+                    {
+                        int xbtn = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                        if (xbtn == 1) canon = "MouseX1";
+                        else if (xbtn == 2) canon = "MouseX2";
+                    }
+                    else if (m.Msg == 0x020A)
+                    {
+                        short delta = unchecked((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+                        canon = InputNames.FromWinFormsWheel(delta);
+                    }
+                    if (!string.IsNullOrEmpty(canon) && OnMouseOrWheel(canon))
+                        return true;
                 }
                 return false;
             }
@@ -1118,22 +1139,12 @@ namespace Psylaunch.Shell
                     ke.SuppressKeyPress = true;
                 };
 
-                MouseEventHandler onMouse = (s, me) =>
+                scanFilter.OnMouseOrWheel = canon =>
                 {
-                    if (capturingAct == null) return;
-                    string canon = InputNames.FromWinFormsMouseButton(me.Button.ToString());
-                    if (!string.IsNullOrEmpty(canon)) commitBinding(capturingAct, canon);
+                    if (capturingAct == null || !dlg.ContainsFocus) return false;
+                    commitBinding(capturingAct, canon);
+                    return true;
                 };
-                MouseEventHandler onWheel = (s, me) =>
-                {
-                    if (capturingAct == null) return;
-                    string canon = InputNames.FromWinFormsWheel(me.Delta);
-                    if (!string.IsNullOrEmpty(canon)) commitBinding(capturingAct, canon);
-                };
-                dlg.MouseDown += onMouse;
-                panel.MouseDown += onMouse;
-                dlg.MouseWheel += onWheel;
-                panel.MouseWheel += onWheel;
 
                 padTimer.Tick += (s, e) =>
                 {
@@ -1142,7 +1153,8 @@ namespace Psylaunch.Shell
                     {
                         if (!initialPadPressed.Contains(p))
                         {
-                            string canon = InputNames.FromGamepadButton(p) ?? p;
+                            string canon = InputNames.FromGamepadButton(p);
+                            if (string.IsNullOrEmpty(canon)) continue;
                             commitBinding(capturingAct, canon);
                             break;
                         }

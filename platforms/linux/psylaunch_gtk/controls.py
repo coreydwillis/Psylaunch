@@ -678,10 +678,11 @@ def _open_rebind_dialog(
 
     def _on_pad_input(raw_name: str) -> None:
         target = active_slot[0]
+        canon = from_gamepad_button(raw_name)
+        if not target or not canon:
+            return
         _stop_capture()
-        if target:
-            canon = from_gamepad_button(raw_name) or raw_name
-            _commit_binding(target[0], canon)
+        _commit_binding(target[0], canon)
 
     pad_cap = _LinuxPadCapture(_on_pad_input)
 

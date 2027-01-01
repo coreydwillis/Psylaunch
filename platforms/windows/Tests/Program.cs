@@ -1169,6 +1169,147 @@ namespace PsylaunchTests
             Console.WriteLine("PASS controller_nav_processor");
         }
 
+        static void TestPsyNetProtocolAndClient(string root)
+        {
+            string goldenPath = Path.Combine(root, "tests", "golden", "psynet_protocol.json");
+            var golden = MiniJson.Parse(File.ReadAllText(goldenPath, Encoding.UTF8)) as Dictionary<string, object>;
+            Assert(golden != null, "psynet_protocol.json must parse");
+
+            var validLobbies = golden["valid_lobbies"] as List<object>;
+            foreach (object obj in validLobbies)
+            {
+                var item = obj as Dictionary<string, object>;
+                string packet = item["packet"] as string;
+                var exp = item["expected"] as Dictionary<string, object>;
+                var lobby = PsyNetClient.ParseLobbyPacket(packet);
+                Assert(lobby != null, "Valid lobby should parse: " + packet);
+                Assert(lobby.Code == (string)exp["code"], "lobby code");
+                Assert(lobby.HostIp == (string)exp["host_ip"], "lobby host_ip");
+                Assert(lobby.Port == Convert.ToInt32(exp["port"]), "lobby port");
+                Assert(lobby.Players == Convert.ToInt32(exp["players"]), "lobby players");
+                Assert(lobby.MaxPlayers == Convert.ToInt32(exp["max_players"]), "lobby max_players");
+                Assert(lobby.Mode == (string)exp["mode"], "lobby mode");
+                Assert(lobby.Level == (string)exp["level"], "lobby level");
+                Assert(lobby.HostName == (string)exp["host_name"], "lobby host_name");
+                Assert(lobby.HasPassword == Convert.ToBoolean(exp["has_password"]), "lobby has_password");
+                Assert(lobby.ServerName == (string)exp["server_name"], "lobby server_name");
+                Assert(lobby.Version == (string)exp["version"], "lobby version");
+                Assert(lobby.PingMs == Convert.ToInt32(exp["ping_ms"]), "lobby ping_ms");
+            }
+
+            foreach (object rawObj in (golden["invalid_packets"] as List<object>))
+            {
+                var parsed = PsyNetClient.ParseServerPacket((string)rawObj);
+                Assert(parsed.Kind == "INVALID", "Expected INVALID packet");
+            }
+
+            foreach (object errObj in (golden["error_packets"] as List<object>))
+            {
+                var item = errObj as Dictionary<string, object>;
+                var parsed = PsyNetClient.ParseServerPacket((string)item["packet"]);
+                Assert(parsed.Kind == (string)item["kind"], "Expected error kind");
+                if (item.ContainsKey("min_version"))
+                {
+                    Assert(parsed.MinVersion == (string)item["min_version"], "Expected min_version");
+                }
+            }
+
+            foreach (object invObj in (golden["valid_invites"] as List<object>))
+            {
+                var item = invObj as Dictionary<string, object>;
+                var inv = PsyNetClient.ParseInvite((string)item["raw"], PsyNetClient.DefaultPort, new[] { "braintumbler" });
+                Assert(inv != null, "Valid invite should parse: " + item["raw"]);
+                Assert(inv.Code == (string)item["code"], "invite code");
+                Assert(inv.Host == (string)item["host"], "invite host");
+                Assert(inv.Port == Convert.ToInt32(item["port"]), "invite port");
+                Assert(inv.Fingerprint == (item["fingerprint"] as string), "invite fingerprint");
+                Assert(inv.Scheme == (item["scheme"] as string), "invite scheme");
+                Assert(inv.Server == (string)item["server"], "invite server");
+            }
+
+            foreach (object rawObj in (golden["invalid_invites"] as List<object>))
+            {
+                Assert(PsyNetClient.ParseInvite((string)rawObj, PsyNetClient.DefaultPort, new[] { "braintumbler" }) == null, "Invalid invite should fail");
+            }
+            Assert(PsyNetClient.ParseInvite(new string('A', 513)) == null, "Oversized invite should fail");
+            Assert(PsyNetClient.ErrorKeyForCode("rate_limit") == "ui.psynet.rate_limit", "error key mapping");
+
+            string td = Path.Combine(Path.GetTempPath(), "psynet-cs-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(td);
+            try
+            {
+                var caps = new Dictionary<string, object>
+                {
+                    {
+                        "multiplayer", new Dictionary<string, object>
+                        {
+                            { "enabled", true },
+                            { "uiMode", "launcher_room_browser" },
+                            { "psynetGameId", "demo" },
+                            { "defaultServer", "relay.example.com:27779" },
+                            { "serverEnvVar", "DEMO_RELAY" }
+                        }
+                    }
+                };
+                var epDefault = PsyNetClient.DiscoverServer(caps, td, new Dictionary<string, string>());
+                Assert(epDefault != null && epDefault.Source == "default" && !epDefault.IsCustom, "default server");
+
+                File.WriteAllText(Path.Combine(td, "psynet.txt"), "# comment\n127.0.0.1:27780\n", Encoding.UTF8);
+                var epFile = PsyNetClient.DiscoverServer(caps, td, new Dictionary<string, string>());
+                Assert(epFile != null && epFile.Source == "file" && epFile.Formatted == "127.0.0.1:27780" && epFile.IsCustom, "file server");
+
+                var epEnv = PsyNetClient.DiscoverServer(caps, td, new Dictionary<string, string> { { "DEMO_RELAY", "[::1]:27781" } });
+                Assert(epEnv != null && epEnv.Source == "env" && epEnv.Formatted == "[::1]:27781" && epEnv.IsCustom, "env server");
+            }
+            finally
+            {
+                try { Directory.Delete(td, true); } catch { }
+            }
+
+            // Mock UDP server verifying challenge-response + missing-room retry
+            using (var srv = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+            {
+                srv.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                int srvPort = ((System.Net.IPEndPoint)srv.LocalEndPoint).Port;
+                var thread = new System.Threading.Thread(() =>
+                {
+                    byte[] buf = new byte[1024];
+                    int attempt = 0;
+                    while (attempt < 2)
+                    {
+                        System.Net.EndPoint remote = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                        int n = srv.ReceiveFrom(buf, ref remote);
+                        string msg = Encoding.UTF8.GetString(buf, 0, n);
+                        if (msg == "PSYRELAY1|LIST3|demo")
+                        {
+                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_CHALLENGE|12345-67890"), remote);
+                        }
+                        else if (msg == "PSYRELAY1|LIST3|demo|12345-67890")
+                        {
+                            attempt++;
+                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1.0.0|10"), remote);
+                            if (attempt == 1)
+                            {
+                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_END|2"), remote);
+                            }
+                            else
+                            {
+                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1.0.0|20"), remote);
+                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_END|2"), remote);
+                            }
+                        }
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Start();
+
+                var res = PsyNetClient.ListLobbies("127.0.0.1", srvPort, "demo", 1.5);
+                Assert(res.Ok && res.Retried && res.Lobbies.Count == 2, "UDP mock should retry and return 2 lobbies");
+                Assert(res.Lobbies[0].Code == "ROOM1" && res.Lobbies[1].Code == "ROOM2", "UDP lobby order");
+                thread.Join(2000);
+            }
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1208,6 +1349,7 @@ namespace PsylaunchTests
                 TestI18nLocaleFallbackAndSearch(demoDir, stdPath);
                 TestCanonicalInputNamesAndRebindConflicts();
                 TestControllerNavProcessor();
+                TestPsyNetProtocolAndClient(root);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

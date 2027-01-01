@@ -102,6 +102,11 @@
     "ui.controller.slot_face_xbox": "Y X A B",
     "ui.controller.slot_face_ps": "△ □ × ○",
     "ui.controller.slot_right_stick": "Rechter Stick / R3",
+    "ui.psynet.unsupported_game": "Dieses Spiel wird vom Relay-Server nicht unterstützt.",
+    "ui.psynet.update_required": "Spiel- oder Launcher-Update erforderlich (Mindestversion {min_version}).",
+    "ui.psynet.rate_limit": "Rate-Limit des Relay-Servers erreicht. Bitte kurz warten.",
+    "ui.psynet.offline": "Relay-Server ist nicht erreichbar.",
+    "ui.psynet.server_changed": "Benutzerdefinierter Relay-Server {server} wird verwendet.",
     "std.display.resolution.title": {
       "text": "Auflösung",
       "keywords": ["bildschirm", "größe", "breite", "höhe"]

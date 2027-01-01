@@ -417,43 +417,49 @@ namespace Psylaunch.Shell
                         g.FillPath(gb, body);
                 }
 
-                Region oldClip = g.Clip;
-                g.SetClip(body, CombineMode.Intersect);
-                if (ps)
+                GraphicsState clipState = g.Save();
+                try
                 {
-                    using (var trim = new GraphicsPath())
+                    g.SetClip(body, CombineMode.Intersect);
+                    if (ps)
                     {
-                        trim.StartFigure();
-                        trim.AddBezier(P(-44f, -10f), P(-24f, -6f), P(24f, -6f), P(44f, -10f));
-                        trim.AddBezier(P(44f, -10f), P(62f, -4f), P(72f, 20f), P(64f, 38f));
-                        trim.AddBezier(P(64f, 38f), P(48f, 32f), P(24f, 32f), P(0f, 32f));
-                        trim.AddBezier(P(0f, 32f), P(-24f, 32f), P(-48f, 32f), P(-64f, 38f));
-                        trim.AddBezier(P(-64f, 38f), P(-72f, 20f), P(-62f, -4f), P(-44f, -10f));
-                        trim.CloseFigure();
-                        using (var fb = new SolidBrush(trimFill))
-                            g.FillPath(fb, trim);
-                    }
-                }
-                else if (nin)
-                {
-                    using (var gb = new SolidBrush(gripFill))
-                    {
-                        for (int sIdx = 0; sIdx < 2; sIdx++)
+                        using (var trim = new GraphicsPath())
                         {
-                            float side = sIdx == 0 ? -1f : 1f;
-                            using (var grip = new GraphicsPath())
+                            trim.StartFigure();
+                            trim.AddBezier(P(-44f, -10f), P(-24f, -6f), P(24f, -6f), P(44f, -10f));
+                            trim.AddBezier(P(44f, -10f), P(62f, -4f), P(72f, 20f), P(64f, 38f));
+                            trim.AddBezier(P(64f, 38f), P(48f, 32f), P(24f, 32f), P(0f, 32f));
+                            trim.AddBezier(P(0f, 32f), P(-24f, 32f), P(-48f, 32f), P(-64f, 38f));
+                            trim.AddBezier(P(-64f, 38f), P(-72f, 20f), P(-62f, -4f), P(-44f, -10f));
+                            trim.CloseFigure();
+                            using (var fb = new SolidBrush(trimFill))
+                                g.FillPath(fb, trim);
+                        }
+                    }
+                    else if (nin)
+                    {
+                        using (var gb = new SolidBrush(gripFill))
+                        {
+                            for (int sIdx = 0; sIdx < 2; sIdx++)
                             {
-                                grip.StartFigure();
-                                grip.AddBezier(P(side * 76f, -16f), P(side * 96f, -12f), P(side * 116f, 20f), P(side * 114f, 76f));
-                                grip.AddLine(P(side * 114f, 76f), P(side * 66f, 76f));
-                                grip.AddBezier(P(side * 66f, 76f), P(side * 64f, 36f), P(side * 66f, 4f), P(side * 76f, -16f));
-                                grip.CloseFigure();
-                                g.FillPath(gb, grip);
+                                float side = sIdx == 0 ? -1f : 1f;
+                                using (var grip = new GraphicsPath())
+                                {
+                                    grip.StartFigure();
+                                    grip.AddBezier(P(side * 76f, -16f), P(side * 96f, -12f), P(side * 116f, 20f), P(side * 114f, 76f));
+                                    grip.AddLine(P(side * 114f, 76f), P(side * 66f, 76f));
+                                    grip.AddBezier(P(side * 66f, 76f), P(side * 64f, 36f), P(side * 66f, 4f), P(side * 76f, -16f));
+                                    grip.CloseFigure();
+                                    g.FillPath(gb, grip);
+                                }
                             }
                         }
                     }
                 }
-                g.Clip = oldClip;
+                finally
+                {
+                    g.Restore(clipState);
+                }
 
                 using (var sp = new Pen(bodyStroke, 1.6f * scale))
                     g.DrawPath(sp, body);

@@ -103,6 +103,43 @@ public enum HostingIO {
         return doc
     }
 
+    public static func exportSetupData(
+        manifest: ResolvedManifest,
+        hostingState: [String: Any],
+        includeSecrets: Bool = false,
+        roomCode: String = "",
+        password: String = ""
+    ) throws -> Data {
+        let doc = exportSetup(
+            manifest: manifest,
+            hostingState: hostingState,
+            includeSecrets: includeSecrets,
+            roomCode: roomCode,
+            password: password
+        )
+        let data = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
+        if data.count > maxBytes {
+            throw NSError(domain: "HostingIO", code: 1, userInfo: [NSLocalizedDescriptionKey: "exceeds_64kb"])
+        }
+        return data
+    }
+
+    private static func isExactInt(_ val: Any?) -> Int? {
+        guard let val = val, !(val is Bool), let num = val as? NSNumber else { return nil }
+        let d = num.doubleValue
+        guard d.isFinite && floor(d) == d && d >= Double(Int.min) && d <= Double(Int.max) else { return nil }
+        return Int(d)
+    }
+
+    private static func choiceMatches(_ a: Any, _ b: Any) -> Bool {
+        if let sa = a as? String, let sb = b as? String { return sa == sb }
+        if let ba = a as? Bool, let bb = b as? Bool { return ba == bb }
+        if !(a is Bool), !(b is Bool), let na = a as? NSNumber, let nb = b as? NSNumber {
+            return na.doubleValue == nb.doubleValue
+        }
+        return false
+    }
+
     public static func importSetup(manifest: ResolvedManifest, rawData: Data) -> HostingImportResult {
         if rawData.count > maxBytes {
             return HostingImportResult(ok: false, error: "exceeds_64kb")
@@ -111,7 +148,7 @@ public enum HostingIO {
             return HostingImportResult(ok: false, error: "invalid_json")
         }
         let (expectedFmt, expectedVer) = exportMeta(manifest: manifest)
-        guard (doc["format"] as? String) == expectedFmt, JsonValues.asInt(doc["version"]) == expectedVer else {
+        guard (doc["format"] as? String) == expectedFmt, isExactInt(doc["version"]) == expectedVer else {
             return HostingImportResult(ok: false, error: "format_mismatch")
         }
 
@@ -147,7 +184,7 @@ public enum HostingIO {
 
         var port: Int? = nil
         if let pv = doc["port"] {
-            if let p = JsonValues.asInt(pv), p >= 1 && p <= 65535 { port = p }
+            if let p = isExactInt(pv), p >= 1 && p <= 65535 { port = p }
             else { skipped.append("port") }
         }
 
@@ -182,13 +219,15 @@ public enum HostingIO {
                         if let b = v as? Bool { rulesOut[k] = b }
                         else { skipped.append("rules.\(k)") }
                     case "choice":
-                        let allowedVals = Set(spec.choices.map { String(describing: $0.value) })
-                        if let s = v as? String, (allowedVals.isEmpty || allowedVals.contains(s)) { rulesOut[k] = s }
+                        let isScalar = (v is String) || (!(v is Bool) && (v is NSNumber))
+                        let ok = isScalar && (spec.choices.isEmpty || spec.choices.contains { choiceMatches($0.value, v) })
+                        if ok { rulesOut[k] = v }
                         else { skipped.append("rules.\(k)") }
                     case "number":
                         if !(v is Bool), let num = v as? NSNumber {
                             let d = num.doubleValue
-                            var ok = true
+                            var ok = d.isFinite
+                            if spec.whole && floor(d) != d { ok = false }
                             if let minV = spec.minValue, d < minV { ok = false }
                             if let maxV = spec.maxValue, d > maxV { ok = false }
                             if ok { rulesOut[k] = spec.whole ? Int(d) : d }

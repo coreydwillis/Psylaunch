@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 import re
 from typing import Any, Mapping, Sequence
 
@@ -81,7 +82,28 @@ def export_hosting_setup(
             doc["roomCode"] = str(room_code)[:32]
         if password:
             doc["password"] = str(password)[:64]
+    raw = json.dumps(doc, indent=2, ensure_ascii=False).encode("utf-8")
+    if len(raw) > HOSTING_SETUP_MAX_BYTES:
+        raise ValueError("exceeds_64kb")
     return doc
+
+
+def export_hosting_setup_bytes(
+    manifest: ResolvedManifest,
+    hosting_state: Mapping[str, Any],
+    *,
+    include_secrets: bool = False,
+    room_code: str = "",
+    password: str = "",
+) -> bytes:
+    doc = export_hosting_setup(
+        manifest,
+        hosting_state,
+        include_secrets=include_secrets,
+        room_code=room_code,
+        password=password,
+    )
+    return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def import_hosting_setup(manifest: ResolvedManifest, raw_bytes: bytes) -> HostingImportResult:
@@ -95,7 +117,13 @@ def import_hosting_setup(manifest: ResolvedManifest, raw_bytes: bytes) -> Hostin
         return HostingImportResult(ok=False, error="invalid_object")
 
     expected_fmt, expected_ver = _export_meta(manifest)
-    if doc.get("format") != expected_fmt or doc.get("version") != expected_ver:
+    ver_val = doc.get("version")
+    if (
+        doc.get("format") != expected_fmt
+        or isinstance(ver_val, bool)
+        or not isinstance(ver_val, int)
+        or ver_val != expected_ver
+    ):
         return HostingImportResult(ok=False, error="format_mismatch")
 
     skipped: list[str] = []
@@ -185,14 +213,21 @@ def import_hosting_setup(manifest: ResolvedManifest, raw_bytes: bytes) -> Hostin
                     else:
                         skipped.append(f"rules.{ks}")
                 elif spec.type == "choice":
-                    allowed_vals = {c.value for c in spec.choices}
-                    if isinstance(v, str) and (not allowed_vals or v in allowed_vals):
+                    is_scalar = isinstance(v, str) or (isinstance(v, (int, float)) and not isinstance(v, bool))
+                    allowed = [c.value for c in spec.choices]
+                    if is_scalar and (not allowed or any(
+                        (isinstance(a, str) and isinstance(v, str) and a == v)
+                        or (isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(v, (int, float)) and not isinstance(v, bool) and float(a) == float(v))
+                        for a in allowed
+                    )):
                         rules_out[ks] = v
                     else:
                         skipped.append(f"rules.{ks}")
                 elif spec.type == "number":
-                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
                         ok = True
+                        if spec.whole and not (isinstance(v, int) or float(v).is_integer()):
+                            ok = False
                         if spec.min_value is not None and float(v) < spec.min_value:
                             ok = False
                         if spec.max_value is not None and float(v) > spec.max_value:

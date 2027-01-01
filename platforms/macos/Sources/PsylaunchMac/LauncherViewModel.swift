@@ -829,14 +829,23 @@ final class LauncherViewModel: ObservableObject {
             scheduleNextPsyNetPoll()
             return
         }
-        guard let ep = PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: session.dataDir),
-              let gameId = mp["psynetGameId"] as? String, !gameId.isEmpty else {
+        guard let gameId = mp["psynetGameId"] as? String, !gameId.isEmpty else {
+            playersOnlineText = nil
             scheduleNextPsyNetPoll()
             return
         }
         let pv = (mp["protocolVersion"] as? Int) ?? 1
         let manifestCopy = manifest
+        let dataDir = session.dataDir
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let ep = PsyNetClient.discoverServer(capabilities: manifestCopy.capabilities, dataDir: dataDir) else {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.playersOnlineText = nil
+                    self.scheduleNextPsyNetPoll()
+                }
+                return
+            }
             let res = PsyNetClient.listLobbies(host: ep.host, port: ep.port, gameId: gameId, timeoutSeconds: 1.5, protocolVersion: pv)
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -866,14 +875,13 @@ final class LauncherViewModel: ObservableObject {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "hosting-setup.json"
         if panel.runModal() == .OK, let url = panel.url {
-            let doc = HostingIO.exportSetup(
+            if let data = try? HostingIO.exportSetupData(
                 manifest: manifest,
                 hostingState: ctx,
                 includeSecrets: includeSecrets,
                 roomCode: session.getHostingRoomCode(),
                 password: session.getHostingPassword()
-            )
-            if let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) {
+            ) {
                 try? data.write(to: url)
             }
         }
@@ -883,7 +891,11 @@ final class LauncherViewModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url, let raw = try? Data(contentsOf: url) {
+        if panel.runModal() == .OK, let url = panel.url,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let fsize = attrs[.size] as? NSNumber,
+           fsize.intValue <= HostingIO.maxBytes,
+           let raw = try? Data(contentsOf: url) {
             let imp = HostingIO.importSetup(manifest: manifest, rawData: raw)
             guard imp.ok else { return }
             if let m = imp.mode { try? session.setHostingMode(m, save: false) }

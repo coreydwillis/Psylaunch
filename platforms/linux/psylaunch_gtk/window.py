@@ -1527,14 +1527,25 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if (self._game_proc is not None and self._game_proc.poll() is None) or not self.get_visible():
             self._schedule_next_psynet_poll()
             return
-        ep = discover_psynet_server(self.session.manifest.capabilities, data_dir=self.session.data_dir)
         game_id = str(mp.get("psynetGameId") or "").strip()
-        if ep is None or not game_id:
+        if not game_id:
+            self._players_online_lbl.set_visible(False)
             self._schedule_next_psynet_poll()
             return
         pv = int(mp.get("protocolVersion") or 1)
+        caps = self.session.manifest.capabilities
+        data_dir = self.session.data_dir
 
         def _worker() -> None:
+            ep = discover_psynet_server(caps, data_dir=data_dir)
+            if ep is None:
+                def _clear() -> bool:
+                    self._players_online_lbl.set_visible(False)
+                    self._schedule_next_psynet_poll()
+                    return False
+
+                GLib.idle_add(_clear)
+                return
             res = PsyNetClient.list_lobbies(ep.host, ep.port, game_id, timeout_seconds=1.5, protocol_version=pv)
 
             def _apply() -> bool:
@@ -1572,11 +1583,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                         room_code=extras.get("hosting_room_code", ""),
                         password=extras.get("hosting_password", ""),
                     )
+                    payload = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+                    if len(payload) > HOSTING_SETUP_MAX_BYTES:
+                        return
                     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                     try:
                         os.chmod(path, 0o600)
-                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                            fh.write(json.dumps(doc, indent=2) + "\n")
+                        with os.fdopen(fd, "wb") as fh:
+                            fh.write(payload)
                     except Exception:
                         try:
                             os.close(fd)
@@ -1614,7 +1628,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 path = gfile.get_path() if gfile else None
                 if not path:
                     return
-                raw = Path(path).read_bytes()
+                with open(path, "rb") as fh:
+                    raw = fh.read(HOSTING_SETUP_MAX_BYTES + 1)
                 imp = import_hosting_setup(self.manifest, raw)
                 if not imp.ok:
                     return

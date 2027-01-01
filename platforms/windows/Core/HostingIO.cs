@@ -136,6 +136,27 @@ namespace Psylaunch
             return doc;
         }
 
+        public static byte[] ExportSetupBytes(ResolvedManifest manifest, IDictionary<string, object> hostingState, bool includeSecrets = false, string roomCode = "", string password = "")
+        {
+            var doc = ExportSetup(manifest, hostingState, includeSecrets, roomCode, password);
+            string json = MiniJson.Write(doc, true) + "\n";
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+            if (bytes.Length > MaxBytes)
+                throw new InvalidOperationException("exceeds_64kb");
+            return bytes;
+        }
+
+        private static bool TryGetExactInt(object obj, out long result)
+        {
+            result = 0;
+            if (obj == null || obj is bool || !MiniJson.IsNumber(obj)) return false;
+            double d = Convert.ToDouble(obj, CultureInfo.InvariantCulture);
+            if (double.IsNaN(d) || double.IsInfinity(d) || Math.Floor(d) != d) return false;
+            if (d < long.MinValue || d > long.MaxValue) return false;
+            result = (long)d;
+            return true;
+        }
+
         public static HostingImportResult ImportSetup(ResolvedManifest manifest, byte[] rawBytes)
         {
             if (rawBytes == null || rawBytes.Length > MaxBytes)
@@ -157,9 +178,10 @@ namespace Psylaunch
             int expectedVer;
             GetExportMeta(manifest, out expectedFmt, out expectedVer);
             object fObj, vObj;
+            long verVal;
             if (!doc.TryGetValue("format", out fObj) || !string.Equals(fObj as string, expectedFmt, StringComparison.Ordinal)
-                || !doc.TryGetValue("version", out vObj) || !MiniJson.IsNumber(vObj)
-                || Convert.ToInt32(vObj, CultureInfo.InvariantCulture) != expectedVer)
+                || !doc.TryGetValue("version", out vObj) || !TryGetExactInt(vObj, out verVal)
+                || verVal != expectedVer)
             {
                 return new HostingImportResult { Ok = false, Error = "format_mismatch" };
             }
@@ -249,20 +271,33 @@ namespace Psylaunch
                         }
                         else if (spec.Type == "choice")
                         {
-                            var s = kv.Value as string;
-                            bool ok = s != null && (spec.Choices.Count == 0 || spec.Choices.Exists(c => string.Equals(Convert.ToString(c.Value, CultureInfo.InvariantCulture), s, StringComparison.Ordinal)));
-                            if (ok) res.Rules[kv.Key] = s;
+                            bool isScalar = kv.Value is string || (MiniJson.IsNumber(kv.Value) && !(kv.Value is bool));
+                            bool ok = isScalar && (spec.Choices.Count == 0 || spec.Choices.Exists(c => MiniJson.ValuesEqual(c.Value, kv.Value)));
+                            if (ok) res.Rules[kv.Key] = kv.Value;
                             else res.SkippedFields.Add("rules." + kv.Key);
                         }
                         else if (spec.Type == "number")
                         {
-                            if (MiniJson.IsNumber(kv.Value))
+                            if (MiniJson.IsNumber(kv.Value) && !(kv.Value is bool))
                             {
                                 double d = Convert.ToDouble(kv.Value, CultureInfo.InvariantCulture);
-                                bool ok = (!spec.MinValue.HasValue || d >= spec.MinValue.Value)
+                                bool ok = !double.IsNaN(d) && !double.IsInfinity(d)
+                                    && (!spec.MinValue.HasValue || d >= spec.MinValue.Value)
                                     && (!spec.MaxValue.HasValue || d <= spec.MaxValue.Value);
-                                if (ok) res.Rules[kv.Key] = spec.Whole ? (object)Convert.ToInt64(d, CultureInfo.InvariantCulture) : d;
-                                else res.SkippedFields.Add("rules." + kv.Key);
+                                if (spec.Whole)
+                                {
+                                    long wholeVal;
+                                    if (ok && TryGetExactInt(kv.Value, out wholeVal)) res.Rules[kv.Key] = wholeVal;
+                                    else res.SkippedFields.Add("rules." + kv.Key);
+                                }
+                                else if (ok)
+                                {
+                                    res.Rules[kv.Key] = d;
+                                }
+                                else
+                                {
+                                    res.SkippedFields.Add("rules." + kv.Key);
+                                }
                             }
                             else res.SkippedFields.Add("rules." + kv.Key);
                         }

@@ -1722,11 +1722,11 @@ namespace Psylaunch.Shell
                 ScheduleNextPsyNetPoll();
                 return;
             }
-            var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir);
             object gidObj;
             string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
-            if (ep == null || string.IsNullOrEmpty(gameId))
+            if (string.IsNullOrEmpty(gameId))
             {
+                _homePanel.SetPlayersOnline("");
                 ScheduleNextPsyNetPoll();
                 return;
             }
@@ -1735,8 +1735,27 @@ namespace Psylaunch.Shell
             if (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
                 pv = Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture));
 
+            var caps = _manifest.Capabilities;
+            string dataDir = _session.DataDir;
             var t = new System.Threading.Thread(() =>
             {
+                var ep = PsyNetClient.DiscoverServer(caps, dataDir);
+                if (ep == null)
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                _homePanel.SetPlayersOnline("");
+                                ScheduleNextPsyNetPoll();
+                            }));
+                        }
+                    }
+                    catch (Exception) { }
+                    return;
+                }
                 var res = PsyNetClient.ListLobbies(ep.Host, ep.Port, gameId, 1.5, pv);
                 try
                 {
@@ -1776,8 +1795,12 @@ namespace Psylaunch.Shell
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
-                    var doc = HostingIO.ExportSetup(_manifest, ctx, includeSecrets, _session.GetHostingRoomCode(), _session.GetHostingPassword());
-                    AtomicFiles.WriteText(dlg.FileName, MiniJson.Write(doc, true));
+                    try
+                    {
+                        byte[] bytes = HostingIO.ExportSetupBytes(_manifest, ctx, includeSecrets, _session.GetHostingRoomCode(), _session.GetHostingPassword());
+                        AtomicFiles.WriteText(dlg.FileName, Encoding.UTF8.GetString(bytes));
+                    }
+                    catch (InvalidOperationException) { }
                 }
             }
         }
@@ -1788,6 +1811,8 @@ namespace Psylaunch.Shell
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
+                    var fi = new FileInfo(dlg.FileName);
+                    if (!fi.Exists || fi.Length > HostingIO.MaxBytes) return;
                     byte[] raw = File.ReadAllBytes(dlg.FileName);
                     var imp = HostingIO.ImportSetup(_manifest, raw);
                     if (!imp.Ok) return;

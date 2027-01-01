@@ -619,7 +619,131 @@ class RuntimeSession:
         )
         self._ini_drivers: dict[Path, IniDriver] = {}
         self._memory: dict[str, Any] = {}
+        self._detected_controller_connected = False
+        self._detected_controller_style = "none"
+        self._detected_controller_name = ""
         self.reload_adapter_managed_settings()
+
+    def set_detected_controller(self, connected: bool, style: str = "none", device_name: str = "") -> bool:
+        norm_style = (style or "none").strip().lower() if connected else "none"
+        norm_name = (device_name or "").strip() if connected else ""
+        changed = (
+            self._detected_controller_connected != bool(connected)
+            or self._detected_controller_style != norm_style
+            or self._detected_controller_name != norm_name
+        )
+        self._detected_controller_connected = bool(connected)
+        self._detected_controller_style = norm_style
+        self._detected_controller_name = norm_name
+        return changed
+
+    def controller_status_text(self) -> str:
+        ui = self.manifest.ui_strings
+        if not self._detected_controller_connected:
+            return ui_text(ui, "ui.controller.detected_none")
+        style = self._detected_controller_style
+        if self._detected_controller_name:
+            base = self._detected_controller_name
+        elif style == "nintendo":
+            base = ui_text(ui, "ui.controller.detected_nintendo")
+        elif style == "playstation":
+            base = ui_text(ui, "ui.controller.detected_playstation")
+        else:
+            base = ui_text(ui, "ui.controller.detected_xbox")
+        supported = self.manifest.supported_controller_types
+        if style in ("xbox", "playstation", "nintendo") and style not in supported:
+            return ui_text(ui, "ui.controller.detected_unsupported_suffix", status=base)
+        return base
+
+    def resolve_diagram_supported_types(self, ctrl: ControlSpec) -> tuple[str, ...]:
+        if ctrl.supported_types:
+            return ctrl.supported_types
+        if self.manifest.supported_controller_types:
+            return self.manifest.supported_controller_types
+        return ("xbox", "playstation")
+
+    def resolve_diagram_layout(self, ctrl: ControlSpec, detected_style: str | None = None) -> str:
+        supported = self.resolve_diagram_supported_types(ctrl)
+        if ctrl.binding_control_id:
+            raw_val = self.get_value(ctrl.binding_control_id)
+            sv = str(raw_val or "").strip().lower()
+            if sv in supported:
+                return sv
+        det = (self._detected_controller_style if detected_style is None else detected_style).strip().lower()
+        if det in supported:
+            return det
+        def_layout = self.manifest.controller_default_layout
+        if def_layout in supported:
+            return def_layout
+        return supported[0] if supported else "xbox"
+
+    def active_prompt_style(self, prompt_control_id: str | None = None) -> str:
+        ctrl: ControlSpec | None = None
+        if prompt_control_id:
+            ctrl = self.manifest.controls_by_id.get(prompt_control_id)
+        if ctrl is None:
+            ctrl = self.manifest.controls_by_id.get("prompt_icons")
+        if ctrl is not None:
+            sv = str(self.get_value(ctrl.id) or "").strip().lower()
+            if sv in ("xbox", "playstation", "nintendo"):
+                return sv
+        if self._detected_controller_style in ("xbox", "playstation", "nintendo"):
+            return self._detected_controller_style
+        if self.manifest.controller_default_layout in ("xbox", "playstation", "nintendo"):
+            return self.manifest.controller_default_layout
+        return self.manifest.supported_controller_types[0] if self.manifest.supported_controller_types else "xbox"
+
+    def resolve_diagram_callouts(self, ctrl: ControlSpec) -> dict[str, str]:
+        from .input_names import normalize_bindings_map
+
+        out = dict(ctrl.callouts)
+        if not ctrl.rebind_control_id:
+            return out
+        rb_ctrl = self.manifest.controls_by_id.get(ctrl.rebind_control_id)
+        if rb_ctrl is None or rb_ctrl.type != "rebind_table":
+            return out
+        bindings = normalize_bindings_map(self.get_value(rb_ctrl.id), rb_ctrl.actions)
+        by_btn: dict[str, list[str]] = {}
+        for act in rb_ctrl.actions:
+            pad_input = (bindings.get(act.id) or {}).get("gamepad", "")
+            if pad_input:
+                by_btn.setdefault(pad_input, []).append(act.label)
+
+        def _joined(btn: str) -> str:
+            return " / ".join(by_btn.get(btn, ()))
+
+        for slot_key, btn in (
+            ("L2", "GamepadL2"),
+            ("L1", "GamepadL1"),
+            ("View", "GamepadSelect"),
+            ("R2", "GamepadR2"),
+            ("R1", "GamepadR1"),
+            ("Menu", "GamepadStart"),
+        ):
+            val = _joined(btn)
+            if val:
+                out[slot_key] = val
+
+        for slot_key, btn in (("LeftStick", "GamepadL3"), ("RightStick", "GamepadR3")):
+            val = _joined(btn)
+            if val:
+                existing = out.get(slot_key, "").strip()
+                if existing and val not in existing:
+                    out[slot_key] = f"{existing} · {val}"
+                elif not existing:
+                    out[slot_key] = val
+
+        face_parts = [_joined(b) for b in ("GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast")]
+        face_parts = [p for p in face_parts if p]
+        if face_parts:
+            out["Face"] = " · ".join(face_parts)
+
+        dpad_parts = [_joined(b) for b in ("GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight")]
+        dpad_parts = [p for p in dpad_parts if p]
+        if dpad_parts:
+            out["Dpad"] = " / ".join(dpad_parts)
+
+        return out
 
     def enable_system_dynamic_choices(self, monitors: list[MonitorInfo] | None = None) -> None:
         self.use_system_dynamic_choices = True
@@ -662,6 +786,19 @@ class RuntimeSession:
                 if val and val not in seen:
                     seen.add(val)
                     out.append(opt)
+            controller_cap = self.manifest.capabilities.get("controller")
+            if not self.manifest.controller_prompts and isinstance(controller_cap, dict) and (
+                bool(controller_cap.get("enabled")) or controller_cap.get("supportedTypes")
+            ):
+                label_keys = {
+                    "xbox": "ui.controller.layout_xbox",
+                    "playstation": "ui.controller.layout_playstation",
+                    "nintendo": "ui.controller.layout_nintendo",
+                }
+                for ct in self.manifest.supported_controller_types:
+                    if ct not in seen and ct in label_keys:
+                        seen.add(ct)
+                        out.append(ChoiceOption(value=ct, label=ui_text(self.manifest.ui_strings, label_keys[ct])))
             if self.adapter_runner is not None and self.manifest.capabilities.get("controllerPromptsFromAdapter"):
                 if self._adapter_prompt_packs is None:
                     self._adapter_prompt_packs = []
@@ -779,6 +916,8 @@ class RuntimeSession:
                 return self.launcher_state.update_channel
             if control_id == "check_updates_on_start":
                 return self.launcher_state.check_updates_on_start
+            if ctrl.type == "info_row" and control_id == "controller_status":
+                return self.controller_status_text()
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         driver = bind.get("driver")
         if driver == "adapter":

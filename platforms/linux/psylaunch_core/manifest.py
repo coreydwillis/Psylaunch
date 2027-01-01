@@ -86,6 +86,8 @@ class ControlSpec:
     actions: tuple[RebindActionSpec, ...] = ()
     presets: tuple[RebindPresetSpec, ...] = ()
     binding_control_id: str | None = None
+    rebind_control_id: str | None = None
+    supported_types: tuple[str, ...] = ()
     callouts: dict[str, str] = field(default_factory=dict)
     link_key: str | None = None
     subtitle_preview: dict[str, str] | None = None
@@ -236,8 +238,17 @@ class ResolvedManifest:
     product_theme: dict[str, str] = field(default_factory=dict)
     locale: str = "en"
     available_locales: tuple[ChoiceOption, ...] = ()
+    supported_controller_types: tuple[str, ...] = ("xbox", "playstation")
+    controller_default_layout: str = "auto"
+    nintendo_confirm_east: bool = True
 
     def capability_enabled(self, name: str) -> bool:
+        if name == "controller_xbox":
+            return self.capability_enabled("controller") and "xbox" in self.supported_controller_types
+        if name == "controller_playstation":
+            return self.capability_enabled("controller") and "playstation" in self.supported_controller_types
+        if name == "controller_nintendo":
+            return self.capability_enabled("controller") and "nintendo" in self.supported_controller_types
         entry = self.capabilities.get(name)
         return isinstance(entry, dict) and bool(entry.get("enabled"))
 
@@ -753,6 +764,12 @@ def load_manifest(
                     actions=tuple(rebind_actions),
                     presets=tuple(rebind_presets),
                     binding_control_id=merged.get("bindingControlId"),
+                    rebind_control_id=merged.get("rebindControlId"),
+                    supported_types=tuple(
+                        str(ct).strip().lower()
+                        for ct in (merged.get("supportedTypes") or ())
+                        if isinstance(ct, str) and ct.strip().lower() in ("xbox", "playstation", "nintendo")
+                    ),
                     callouts=callouts,
                     link_key=str(merged["linkKey"]) if merged.get("linkKey") else None,
                     subtitle_preview=sub_preview,
@@ -790,6 +807,25 @@ def load_manifest(
             lbl = str(opt.get("label") or opt.get("value") or "")
         controller_prompts.append(ChoiceOption(value=opt.get("value"), label=lbl))
 
+    controller_cap = capabilities.get("controller") if isinstance(capabilities.get("controller"), dict) else {}
+    raw_supported_ct = controller_cap.get("supportedTypes")
+    if isinstance(raw_supported_ct, list) and raw_supported_ct:
+        supported_ct = tuple(
+            str(ct).strip().lower()
+            for ct in raw_supported_ct
+            if isinstance(ct, str) and ct.strip().lower() in ("xbox", "playstation", "nintendo")
+        )
+    else:
+        derived_ct = [
+            str(opt.value).strip().lower()
+            for opt in controller_prompts
+            if str(opt.value or "").strip().lower() in ("xbox", "playstation", "nintendo")
+        ]
+        supported_ct = tuple(dict.fromkeys(derived_ct)) if derived_ct else ("xbox", "playstation")
+    raw_def_layout = str(controller_cap.get("defaultLayout") or "auto").strip().lower()
+    controller_default_layout = raw_def_layout if raw_def_layout in ("auto", "xbox", "playstation", "nintendo") else "auto"
+    nintendo_confirm_east = str(controller_cap.get("nintendoConfirmStyle") or "east").strip().lower() != "south"
+
     product_theme = {
         str(k): str(v)
         for k, v in (product.get("theme") or {}).items()
@@ -820,6 +856,9 @@ def load_manifest(
         product_theme=product_theme,
         locale=resolved_locale,
         available_locales=available_locales,
+        supported_controller_types=supported_ct or ("xbox", "playstation"),
+        controller_default_layout=controller_default_layout,
+        nintendo_confirm_east=nintendo_confirm_east,
     )
 
 

@@ -137,6 +137,27 @@ class JsonSchemaTests(unittest.TestCase):
         self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_incomplete.json").read_text(encoding="utf-8"))))
         self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_unknown_version.json").read_text(encoding="utf-8"))))
 
+        launcher_schema = json.loads((SCHEMAS_DIR / "launcher.schema.json").read_text(encoding="utf-8"))
+        launcher_validator = Draft202012Validator(launcher_schema)
+        base_launcher = json.loads((DEMO_DIR / "launcher.json").read_text(encoding="utf-8"))
+        base_launcher["capabilities"]["controller"] = {
+            "enabled": True,
+            "supportedTypes": ["xbox", "playstation", "nintendo"],
+            "defaultLayout": "auto",
+            "nintendoConfirmStyle": "east",
+            "recomp": {"xbox": "xinput", "playstation": "hid_sony", "nintendo": "sdl_gamepad"},
+        }
+        launcher_validator.validate(base_launcher)
+        bad_type = json.loads(json.dumps(base_launcher))
+        bad_type["capabilities"]["controller"]["supportedTypes"] = ["xbox", "invalid_pad"]
+        self.assertFalse(launcher_validator.is_valid(bad_type))
+        bad_backend = json.loads(json.dumps(base_launcher))
+        bad_backend["capabilities"]["controller"]["recomp"]["nintendo"] = "unknown_backend"
+        self.assertFalse(launcher_validator.is_valid(bad_backend))
+        bad_confirm = json.loads(json.dumps(base_launcher))
+        bad_confirm["capabilities"]["controller"]["nintendoConfirmStyle"] = "west"
+        self.assertFalse(launcher_validator.is_valid(bad_confirm))
+
 
 if __name__ == "__main__":
     unittest.main()

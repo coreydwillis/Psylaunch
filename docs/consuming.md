@@ -89,3 +89,7 @@ Examples:
 The templates under `packaging/` work unsigned out of the box for local testing. For public distribution:
 - **Windows:** Sign the output `.exe` with `signtool.exe` using your Authenticode certificate.
 - **macOS:** Set `CODESIGN_IDENTITY` and `APPLE_NOTARY_PROFILE` before running `packaging/macos/package_macos.sh` to sign with hardened runtime and notarize the `.dmg`.
+
+## 9. Controller Support
+
+Consumers configure supported controller families (`xbox`, `playstation`, `nintendo`), recomp input backends, Nintendo confirm style, and live `rebind_table` diagram syncing declaratively in `launcher.json`. See [docs/controller-support.md](controller-support.md) for the copy-pasteable template and backend matrix.

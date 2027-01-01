@@ -65,6 +65,21 @@
       "redactPatterns": [
         "MOCK_DCOTE_TOKEN=[^\\s]+"
       ]
+    },
+    "controller": {
+      "enabled": true,
+      "supportedTypes": [
+        "xbox",
+        "playstation",
+        "nintendo"
+      ],
+      "defaultLayout": "auto",
+      "nintendoConfirmStyle": "east",
+      "recomp": {
+        "xbox": "xinput",
+        "playstation": "hid_sony",
+        "nintendo": "sdl_gamepad"
+      }
     }
   },
   "settingsSchema": {
@@ -594,7 +609,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "LeftShift"
+                    "keyboard": "LeftShift",
+                    "gamepad": "GamepadL3"
                   },
                   "allowEmpty": false
                 },
@@ -609,7 +625,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "C"
+                    "keyboard": "C",
+                    "gamepad": "GamepadEast"
                   },
                   "allowEmpty": false
                 },
@@ -624,7 +641,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "Space"
+                    "keyboard": "Space",
+                    "gamepad": "GamepadNorth"
                   },
                   "allowEmpty": false
                 },
@@ -639,7 +657,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "Q"
+                    "keyboard": "Q",
+                    "gamepad": "GamepadDpadLeft"
                   },
                   "allowEmpty": false
                 },
@@ -654,7 +673,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "E"
+                    "keyboard": "E",
+                    "gamepad": "GamepadDpadRight"
                   },
                   "allowEmpty": false
                 },
@@ -669,7 +689,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "F"
+                    "keyboard": "F",
+                    "gamepad": "GamepadSouth"
                   },
                   "allowEmpty": false
                 },
@@ -684,7 +705,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "mouse": "MouseLeft"
+                    "mouse": "MouseLeft",
+                    "gamepad": "GamepadR2"
                   },
                   "allowEmpty": false
                 },
@@ -699,7 +721,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "mouse": "MouseRight"
+                    "mouse": "MouseRight",
+                    "gamepad": "GamepadL2"
                   },
                   "allowEmpty": false
                 },
@@ -714,7 +737,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "R"
+                    "keyboard": "R",
+                    "gamepad": "GamepadWest"
                   },
                   "allowEmpty": false
                 },
@@ -729,7 +753,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "H"
+                    "keyboard": "H",
+                    "gamepad": "GamepadDpadDown"
                   },
                   "allowEmpty": false
                 },
@@ -744,7 +769,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "G"
+                    "keyboard": "G",
+                    "gamepad": "GamepadL1"
                   },
                   "allowEmpty": false
                 },
@@ -759,7 +785,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "J"
+                    "keyboard": "J",
+                    "gamepad": "GamepadDpadUp"
                   },
                   "allowEmpty": false
                 },
@@ -774,7 +801,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "I"
+                    "keyboard": "I",
+                    "gamepad": "GamepadSelect"
                   },
                   "allowEmpty": false
                 },
@@ -789,7 +817,8 @@
                     "gamepad"
                   ],
                   "defaultBindings": {
-                    "keyboard": "Escape"
+                    "keyboard": "Escape",
+                    "gamepad": "GamepadStart"
                   },
                   "allowEmpty": false
                 }
@@ -874,19 +903,13 @@
             },
             {
               "id": "controller_diagram",
-              "type": "controller_diagram",
+              "use": "std.controls.controller_diagram",
               "titleKey": "ctrl.controller_diagram.title",
               "bindingControlId": "prompt_icons",
+              "rebindControlId": "rebind_table",
               "callouts": {
-                "L2": "callout.l2",
-                "L1": "callout.l1",
-                "View": "callout.view",
                 "LeftStick": "callout.left_stick",
-                "Dpad": "callout.dpad",
-                "R2": "callout.r2",
                 "R1": "callout.r1",
-                "Menu": "callout.menu",
-                "Face": "callout.face",
                 "RightStick": "callout.right_stick"
               }
             },

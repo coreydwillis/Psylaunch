@@ -75,6 +75,28 @@ _DISPLAY_LABELS: dict[str, str] = {
 }
 
 
+_STYLE_GAMEPAD_LABELS: dict[str, dict[str, str]] = {
+    "xbox": {
+        "GamepadSouth": "A", "GamepadEast": "B", "GamepadWest": "X", "GamepadNorth": "Y",
+        "GamepadL1": "LB", "GamepadR1": "RB", "GamepadL2": "LT", "GamepadR2": "RT",
+        "GamepadSelect": "View", "GamepadStart": "Menu",
+        "GamepadL3": "L3", "GamepadR3": "R3",
+    },
+    "playstation": {
+        "GamepadSouth": "Cross", "GamepadEast": "Circle", "GamepadWest": "Square", "GamepadNorth": "Triangle",
+        "GamepadL1": "L1", "GamepadR1": "R1", "GamepadL2": "L2", "GamepadR2": "R2",
+        "GamepadSelect": "Share / Create", "GamepadStart": "Options",
+        "GamepadL3": "L3", "GamepadR3": "R3",
+    },
+    "nintendo": {
+        "GamepadSouth": "B", "GamepadEast": "A", "GamepadWest": "Y", "GamepadNorth": "X",
+        "GamepadL1": "L", "GamepadR1": "R", "GamepadL2": "ZL", "GamepadR2": "ZR",
+        "GamepadSelect": "Minus (-)", "GamepadStart": "Plus (+)",
+        "GamepadL3": "LS", "GamepadR3": "RS",
+    },
+}
+
+
 def device_for_input(canonical: str) -> str:
     if not canonical:
         return "unknown"
@@ -91,13 +113,17 @@ def slot_for_device(device: str) -> str:
     return "gamepad" if device == "gamepad" else "keyboard"
 
 
-def display_label(canonical: str) -> str:
+def display_label(canonical: str, style: str = "") -> str:
     if not canonical:
         return ""
     if canonical.startswith("Key") and len(canonical) == 4:
         return canonical[3:]
     if canonical.startswith("Digit") and len(canonical) == 6:
         return canonical[5:]
+    if style:
+        smap = _STYLE_GAMEPAD_LABELS.get(style.strip().lower())
+        if smap and canonical in smap:
+            return smap[canonical]
     return _DISPLAY_LABELS.get(canonical, canonical)
 
 
@@ -182,16 +208,16 @@ def to_canonical(raw: str) -> str:
 def from_gamepad_button(name: str) -> str | None:
     low = (name or "").strip().lower()
     mapping = {
-        "a": "GamepadSouth", "south": "GamepadSouth", "cross": "GamepadSouth", "pada": "GamepadSouth",
-        "b": "GamepadEast", "east": "GamepadEast", "circle": "GamepadEast", "padb": "GamepadEast",
-        "x": "GamepadWest", "west": "GamepadWest", "square": "GamepadWest", "padx": "GamepadWest",
-        "y": "GamepadNorth", "north": "GamepadNorth", "triangle": "GamepadNorth", "pady": "GamepadNorth",
-        "lb": "GamepadL1", "l1": "GamepadL1", "leftshoulder": "GamepadL1", "padlb": "GamepadL1",
-        "rb": "GamepadR1", "r1": "GamepadR1", "rightshoulder": "GamepadR1", "padrb": "GamepadR1",
-        "lt": "GamepadL2", "l2": "GamepadL2", "lefttrigger": "GamepadL2", "padlt": "GamepadL2",
-        "rt": "GamepadR2", "r2": "GamepadR2", "righttrigger": "GamepadR2", "padrt": "GamepadR2",
-        "back": "GamepadSelect", "select": "GamepadSelect", "view": "GamepadSelect", "padback": "GamepadSelect",
-        "start": "GamepadStart", "menu": "GamepadStart", "options": "GamepadStart", "padstart": "GamepadStart",
+        "a": "GamepadSouth", "south": "GamepadSouth", "cross": "GamepadSouth", "pada": "GamepadSouth", "nintendo_b": "GamepadSouth",
+        "b": "GamepadEast", "east": "GamepadEast", "circle": "GamepadEast", "padb": "GamepadEast", "nintendo_a": "GamepadEast",
+        "x": "GamepadWest", "west": "GamepadWest", "square": "GamepadWest", "padx": "GamepadWest", "nintendo_y": "GamepadWest",
+        "y": "GamepadNorth", "north": "GamepadNorth", "triangle": "GamepadNorth", "pady": "GamepadNorth", "nintendo_x": "GamepadNorth",
+        "lb": "GamepadL1", "l1": "GamepadL1", "l": "GamepadL1", "leftshoulder": "GamepadL1", "padlb": "GamepadL1", "padl": "GamepadL1",
+        "rb": "GamepadR1", "r1": "GamepadR1", "r": "GamepadR1", "rightshoulder": "GamepadR1", "padrb": "GamepadR1", "padr": "GamepadR1",
+        "lt": "GamepadL2", "l2": "GamepadL2", "zl": "GamepadL2", "lefttrigger": "GamepadL2", "padlt": "GamepadL2", "padzl": "GamepadL2",
+        "rt": "GamepadR2", "r2": "GamepadR2", "zr": "GamepadR2", "righttrigger": "GamepadR2", "padrt": "GamepadR2", "padzr": "GamepadR2",
+        "back": "GamepadSelect", "select": "GamepadSelect", "view": "GamepadSelect", "minus": "GamepadSelect", "share": "GamepadSelect", "create": "GamepadSelect", "padback": "GamepadSelect", "padminus": "GamepadSelect",
+        "start": "GamepadStart", "menu": "GamepadStart", "options": "GamepadStart", "plus": "GamepadStart", "padstart": "GamepadStart", "padplus": "GamepadStart",
         "ls": "GamepadL3", "l3": "GamepadL3", "leftstick": "GamepadL3", "padlstick": "GamepadL3",
         "rs": "GamepadR3", "r3": "GamepadR3", "rightstick": "GamepadR3", "padrstick": "GamepadR3",
         "dpad_up": "GamepadDpadUp", "paddpadup": "GamepadDpadUp",

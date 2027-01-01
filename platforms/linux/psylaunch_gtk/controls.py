@@ -14,7 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from psylaunch_core.drivers import RuntimeSession, format_number  # noqa: E402
-from psylaunch_core.manifest import ChoiceOption, _json_equals  # noqa: E402
+from psylaunch_core.manifest import ChoiceOption, _json_equals, ui_text  # noqa: E402
 from psylaunch_core.ui_tree import format_control_value, normalize_control_value  # noqa: E402
 
 
@@ -43,6 +43,9 @@ class ControlBinding:
     callouts: dict[str, str] | None = None
     link_key: str | None = None
     subtitle_preview: dict[str, str] | None = None
+    supported_types: tuple[str, ...] = ()
+    diagram_layout_fn: Callable[[], str] | None = None
+    diagram_callouts_fn: Callable[[], dict[str, str]] | None = None
 
 
 class RenderedControl:
@@ -454,19 +457,33 @@ def build_control_widget(
     if ctype == "controller_diagram":
         from .controller_diagram import build_controller_diagram_widget
 
+        supported_types = binding.supported_types or ("xbox", "playstation")
         cur_val = str(binding.getter() or "").lower()
-        default_ps = cur_val == "playstation"
-        widget, focus_w, set_ps = build_controller_diagram_widget(binding.title, ui, binding.callouts, default_ps)
-        last_val = [cur_val]
+        init_layout = binding.diagram_layout_fn() if binding.diagram_layout_fn else (cur_val if cur_val in supported_types else supported_types[0])
+        init_callouts = binding.diagram_callouts_fn() if binding.diagram_callouts_fn else (binding.callouts or {})
+        widget, focus_w, update_diag = build_controller_diagram_widget(
+            binding.title,
+            ui,
+            init_callouts,
+            supported_layouts=supported_types,
+            initial_layout=init_layout,
+        )
+        last_resolved_layout = [init_layout]
 
         def _refresh(val: Any) -> None:
             sval = str(val or "").lower()
-            if sval != last_val[0]:
-                last_val[0] = sval
-                if sval == "playstation":
-                    set_ps(True)
-                elif sval == "xbox":
-                    set_ps(False)
+            next_callouts = binding.diagram_callouts_fn() if binding.diagram_callouts_fn else (binding.callouts or {})
+            if binding.diagram_layout_fn:
+                cur_resolved = binding.diagram_layout_fn()
+            elif sval in ("xbox", "playstation", "nintendo"):
+                cur_resolved = sval
+            else:
+                cur_resolved = last_resolved_layout[0]
+            next_layout: str | None = None
+            if cur_resolved != last_resolved_layout[0]:
+                last_resolved_layout[0] = cur_resolved
+                next_layout = cur_resolved
+            update_diag(next_layout, next_callouts)
 
         row = _wrap_in_preferences_row(widget)
         return RenderedControl(binding, row, focus_w, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
@@ -603,15 +620,13 @@ def build_control_widget(
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
         btn = Gtk.Button(label=ui["ui.rebind.configure"], valign=Gtk.Align.CENTER)
-        btn.connect("clicked", lambda _b: _open_rebind_dialog(parent_window, binding, ui, on_changed))
+        btn.connect("clicked", lambda _b: _open_rebind_dialog(parent_window, binding, ui, on_changed, style_fn=session.active_prompt_style))
         row.add_suffix(btn)
 
         def _refresh(val: Any) -> None:
             if not val:
                 row.set_subtitle(binding.subtitle or ui["ui.rebind.default_summary"])
             elif isinstance(val, (dict, list)):
-                from psylaunch_core.manifest import ui_text
-
                 n = len(val)
                 row.set_subtitle(ui_text(ui, "ui.rebind.count_one" if n == 1 else "ui.rebind.count_other", count=n))
 
@@ -767,13 +782,100 @@ _LINUX_PAD_BUTTONS = (
     "PadRStick",
 )
 
+# Linux joystick ioctl constants (verified on Ubuntu 24.04 x86_64)
+_JSIOCGNAME_128 = 0x80806A13
+_JSIOCGAXES = 0x80016A11
+_JSIOCGBUTTONS = 0x80016A12
+_JSIOCGAXMAP = 0x80406A32
+_JSIOCGBTNMAP = 0x84006A34
+
+# Positional evdev mappings (note: Linux BTN_X == BTN_NORTH 0x133, BTN_Y == BTN_WEST 0x134)
+_EVDEV_BTN_TO_CAPTURE = {
+    0x130: "PadA",
+    0x131: "PadB",
+    0x133: "PadY",
+    0x134: "PadX",
+    0x136: "PadLB",
+    0x137: "PadRB",
+    0x138: "PadLT",
+    0x139: "PadRT",
+    0x13A: "PadBack",
+    0x13B: "PadStart",
+    0x13D: "PadLStick",
+    0x13E: "PadRStick",
+    0x220: "PadDpadUp",
+    0x221: "PadDpadDown",
+    0x222: "PadDpadLeft",
+    0x223: "PadDpadRight",
+}
+
+_EVDEV_BTN_TO_NAV = {
+    0x130: "a",
+    0x131: "b",
+    0x136: "lb",
+    0x137: "rb",
+    0x13A: "select",
+    0x13B: "start",
+    0x220: "up",
+    0x221: "down",
+    0x222: "left",
+    0x223: "right",
+}
+
+_ABS_X = 0x00
+_ABS_Y = 0x01
+_ABS_Z = 0x02
+_ABS_RZ = 0x05
+_ABS_HAT0X = 0x10
+_ABS_HAT0Y = 0x11
+
+
+def _read_js_metadata(fd: int, idx: int) -> tuple[str, int, list[int], list[int]]:
+    import fcntl
+
+    name = ""
+    try:
+        buf = bytearray(128)
+        fcntl.ioctl(fd, _JSIOCGNAME_128, buf)
+        name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    vid = 0
+    try:
+        vid_path = Path(f"/sys/class/input/js{idx}/device/id/vendor")
+        if vid_path.is_file():
+            vid = int(vid_path.read_text(encoding="utf-8").strip(), 16)
+    except (OSError, ValueError):
+        vid = 0
+    axes: list[int] = []
+    try:
+        cnt_buf = bytearray(1)
+        fcntl.ioctl(fd, _JSIOCGAXES, cnt_buf)
+        ax_cnt = min(64, cnt_buf[0])
+        ax_buf = bytearray(64)
+        fcntl.ioctl(fd, _JSIOCGAXMAP, ax_buf)
+        axes = list(ax_buf[:ax_cnt])
+    except OSError:
+        axes = []
+    btns: list[int] = []
+    try:
+        cnt_buf = bytearray(1)
+        fcntl.ioctl(fd, _JSIOCGBUTTONS, cnt_buf)
+        btn_cnt = min(512, cnt_buf[0])
+        btn_buf = bytearray(1024)
+        fcntl.ioctl(fd, _JSIOCGBTNMAP, btn_buf)
+        btns = [struct.unpack_from("<H", btn_buf, i * 2)[0] for i in range(btn_cnt)]
+    except OSError:
+        btns = []
+    return name, vid, axes, btns
+
 
 class _LinuxPadCapture:
     """Non-blocking Linux joystick (/dev/input/js*) event poller using Python stdlib only."""
 
     def __init__(self, on_input: Callable[[str], None]) -> None:
         self._on_input = on_input
-        self._fds: list[int] = []
+        self._fds: dict[int, tuple[list[int], list[int]]] = {}
         self._source_id: int | None = None
 
     def start(self) -> None:
@@ -782,7 +884,8 @@ class _LinuxPadCapture:
             dev = f"/dev/input/js{idx}"
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
-                self._fds.append(fd)
+                _name, _vid, axes, btns = _read_js_metadata(fd, idx)
+                self._fds[fd] = (axes, btns)
             except OSError:
                 continue
         if self._fds:
@@ -792,7 +895,8 @@ class _LinuxPadCapture:
         if not self._fds:
             self._source_id = None
             return False
-        for fd in list(self._fds):
+        for fd in list(self._fds.keys()):
+            axes, btns = self._fds[fd]
             while True:
                 try:
                     raw = os.read(fd, 8)
@@ -803,8 +907,7 @@ class _LinuxPadCapture:
                         os.close(fd)
                     except OSError:
                         pass
-                    if fd in self._fds:
-                        self._fds.remove(fd)
+                    self._fds.pop(fd, None)
                     break
                 if len(raw) < 8:
                     break
@@ -812,23 +915,45 @@ class _LinuxPadCapture:
                 if etype & 0x80:
                     continue
                 if etype == 0x01 and value == 1:
-                    name = _LINUX_PAD_BUTTONS[number] if number < len(_LINUX_PAD_BUTTONS) else f"PadButton{number}"
+                    name = ""
+                    if number < len(btns):
+                        name = _EVDEV_BTN_TO_CAPTURE.get(btns[number], "")
+                    if not name:
+                        name = _LINUX_PAD_BUTTONS[number] if number < len(_LINUX_PAD_BUTTONS) else f"PadButton{number}"
                     self.stop()
                     self._on_input(name)
                     return False
-                if etype == 0x02 and abs(value) > 22000:
-                    direction = "+" if value > 0 else "-"
-                    name = f"PadAxis{number}{direction}"
-                    self.stop()
-                    self._on_input(name)
-                    return False
+                if etype == 0x02:
+                    ax_code = axes[number] if number < len(axes) else -1
+                    if ax_code == _ABS_Z and value > 16000:
+                        self.stop()
+                        self._on_input("PadLT")
+                        return False
+                    if ax_code == _ABS_RZ and value > 16000:
+                        self.stop()
+                        self._on_input("PadRT")
+                        return False
+                    if ax_code == _ABS_HAT0X and abs(value) > 16000:
+                        self.stop()
+                        self._on_input("PadDpadRight" if value > 0 else "PadDpadLeft")
+                        return False
+                    if ax_code == _ABS_HAT0Y and abs(value) > 16000:
+                        self.stop()
+                        self._on_input("PadDpadDown" if value > 0 else "PadDpadUp")
+                        return False
+                    if abs(value) > 22000:
+                        direction = "+" if value > 0 else "-"
+                        name = f"PadAxis{number}{direction}"
+                        self.stop()
+                        self._on_input(name)
+                        return False
         return True
 
     def stop(self) -> None:
         if self._source_id is not None:
             GLib.source_remove(self._source_id)
             self._source_id = None
-        for fd in self._fds:
+        for fd in list(self._fds.keys()):
             try:
                 os.close(fd)
             except OSError:
@@ -840,33 +965,18 @@ class LinuxPadPoller:
     """Non-blocking Linux /dev/input/js* state poller for UI controller navigation."""
 
     def __init__(self) -> None:
-        self._fds: dict[int, tuple[set[str], float, float, float, float]] = {}
+        self._fds: dict[int, tuple[set[str], float, float, float, float, str, int, list[int], list[int]]] = {}
         self._scan_ticks = 0
 
     def _scan_devices(self) -> None:
         if self._fds:
             return
-        import fcntl
-
         for idx in range(4):
             dev = f"/dev/input/js{idx}"
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
-                name = ""
-                try:
-                    buf = bytearray(128)
-                    fcntl.ioctl(fd, 0x80806A13, buf)
-                    name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
-                except OSError:
-                    pass
-                vid = 0
-                try:
-                    vid_path = Path(f"/sys/class/input/js{idx}/device/id/vendor")
-                    if vid_path.is_file():
-                        vid = int(vid_path.read_text(encoding="utf-8").strip(), 16)
-                except (OSError, ValueError):
-                    vid = 0
-                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0, name, vid)
+                name, vid, axes, btns = _read_js_metadata(fd, idx)
+                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0, name, vid, axes, btns)
             except OSError:
                 continue
 
@@ -879,14 +989,14 @@ class LinuxPadPoller:
         if not self._fds:
             return ControllerState(connected=False)
 
-        btn_map = {0: "a", 1: "b", 4: "lb", 5: "rb", 7: "start"}
+        fallback_btn_map = {0: "a", 1: "b", 4: "lb", 5: "rb", 6: "select", 7: "start"}
         all_buttons: set[str] = set()
         lx = 0.0
         ly = 0.0
         first_name = ""
         first_vid = 0
         for fd in list(self._fds.keys()):
-            btns, flx, fly, dx, dy, dev_name, dev_vid = self._fds[fd]
+            btns, flx, fly, dx, dy, dev_name, dev_vid, ax_map, btn_map = self._fds[fd]
             if not first_name and dev_name:
                 first_name = dev_name
             if not first_vid and dev_vid:
@@ -909,7 +1019,7 @@ class LinuxPadPoller:
                 _ts, value, etype, number = struct.unpack("<IhBB", raw)
                 base_type = etype & ~0x80
                 if base_type == 0x01:
-                    bname = btn_map.get(number)
+                    bname = _EVDEV_BTN_TO_NAV.get(btn_map[number]) if number < len(btn_map) else fallback_btn_map.get(number)
                     if bname:
                         if value:
                             btns.add(bname)
@@ -917,16 +1027,27 @@ class LinuxPadPoller:
                             btns.discard(bname)
                 elif base_type == 0x02:
                     norm = max(-1.0, min(1.0, value / 32767.0))
-                    if number == 0:
-                        flx = norm
-                    elif number == 1:
-                        fly = norm
-                    elif number == 6:
-                        dx = norm
-                    elif number == 7:
-                        dy = norm
+                    if ax_map and number < len(ax_map):
+                        ax_code = ax_map[number]
+                        if ax_code == _ABS_X:
+                            flx = norm
+                        elif ax_code == _ABS_Y:
+                            fly = norm
+                        elif ax_code == _ABS_HAT0X:
+                            dx = norm
+                        elif ax_code == _ABS_HAT0Y:
+                            dy = norm
+                    else:
+                        if number == 0:
+                            flx = norm
+                        elif number == 1:
+                            fly = norm
+                        elif number == 6:
+                            dx = norm
+                        elif number == 7:
+                            dy = norm
             if fd in self._fds:
-                self._fds[fd] = (btns, flx, fly, dx, dy, dev_name, dev_vid)
+                self._fds[fd] = (btns, flx, fly, dx, dy, dev_name, dev_vid, ax_map, btn_map)
                 all_buttons.update(btns)
                 if dx < -0.5:
                     all_buttons.add("left")
@@ -958,6 +1079,7 @@ def _open_rebind_dialog(
     binding: ControlBinding,
     ui: dict[str, str],
     on_changed: Callable[[], None],
+    style_fn: Callable[[], str] | None = None,
 ) -> None:
     dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=460, default_height=360)
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
@@ -965,8 +1087,6 @@ def _open_rebind_dialog(
     rows_box.add_css_class("boxed-list")
     outer.append(rows_box)
 
-    raw = binding.getter()
-    cur_map: dict[str, str] = {}
     from psylaunch_core.input_names import (
         apply_binding,
         apply_preset,
@@ -1010,9 +1130,12 @@ def _open_rebind_dialog(
     active_ctrls: list[tuple[Gtk.Widget, Any]] = []
     active_slot: list[tuple[str, str] | None] = [None]
 
+    def _active_style() -> str:
+        return style_fn() if style_fn is not None else ""
+
     def _slot_text(aid: str, slot: str) -> str:
         val = (cur_map.get(aid) or {}).get(slot, "")
-        return display_label(val) if val else ui["ui.rebind.unbound"]
+        return display_label(val, style=_active_style() if slot == "gamepad" else "") if val else ui["ui.rebind.unbound"]
 
     def _stop_capture() -> None:
         setattr(parent_window, "_capturing_rebind", False)
@@ -1032,9 +1155,10 @@ def _open_rebind_dialog(
     def _commit_binding(aid: str, canonical: str) -> None:
         nonlocal cur_map
         updated, swapped_id, err = apply_binding(cur_map, actions, aid, canonical)
+        style_hint = _active_style()
         if err == "disallowed":
             act_label = next((a.label for a in actions if a.id == aid), aid)
-            status_lbl.set_text(ui_text(ui, "ui.rebind.disallowed_device", input=display_label(canonical), action=act_label))
+            status_lbl.set_text(ui_text(ui, "ui.rebind.disallowed_device", input=display_label(canonical, style=style_hint), action=act_label))
             status_lbl.set_visible(True)
             return
         if err:
@@ -1043,7 +1167,7 @@ def _open_rebind_dialog(
         binding.setter(dict(cur_map))
         if swapped_id:
             other_label = next((a.label for a in actions if a.id == swapped_id), swapped_id)
-            status_lbl.set_text(ui_text(ui, "ui.rebind.swapped", input=display_label(canonical), action=other_label))
+            status_lbl.set_text(ui_text(ui, "ui.rebind.swapped", input=display_label(canonical, style=style_hint), action=other_label))
             status_lbl.set_visible(True)
         else:
             status_lbl.set_visible(False)

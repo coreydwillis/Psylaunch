@@ -54,8 +54,13 @@ namespace Psylaunch
 
         public static string DetectControllerStyle(string name = "", int vendorId = 0)
         {
+            if (vendorId == 0x057E) return "nintendo";
             if (vendorId == 0x054C) return "playstation";
             string low = (name ?? "").ToLowerInvariant();
+            if (!low.Contains("xbox") && (low.Contains("nintendo") || low.Contains("switch pro")
+                || low.Contains("pro controller") || low.Contains("joy-con")
+                || low.Contains("joycon") || low.Contains("horipad s")))
+                return "nintendo";
             if (low.Contains("dualsense") || low.Contains("dualshock") || low.Contains("playstation")
                 || low.Contains("sony") || low.Contains("ps4") || low.Contains("ps5"))
                 return "playstation";
@@ -81,7 +86,8 @@ namespace Psylaunch
             long nowMs,
             bool isFocused = true,
             bool isGameRunning = false,
-            bool isCapturingBinding = false)
+            bool isCapturingBinding = false,
+            bool nintendoConfirmEast = true)
         {
             var actions = new List<string>();
             var cur = state != null ? new HashSet<string>(state.Buttons, StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
@@ -132,8 +138,16 @@ namespace Psylaunch
             if (pressed.Contains("lb")) actions.Add("page_prev");
             if (pressed.Contains("rb")) actions.Add("page_next");
             if (pressed.Contains("start")) actions.Add("launch");
-            if (pressed.Contains("a")) actions.Add("select");
-            if (pressed.Contains("b")) actions.Add("back");
+            if (string.Equals(state.Style, "nintendo", StringComparison.OrdinalIgnoreCase) && nintendoConfirmEast)
+            {
+                if (pressed.Contains("b")) actions.Add("select");
+                if (pressed.Contains("a")) actions.Add("back");
+            }
+            else
+            {
+                if (pressed.Contains("a")) actions.Add("select");
+                if (pressed.Contains("b")) actions.Add("back");
+            }
             if (navPress == "up") actions.Add("move_up");
             else if (navPress == "down") actions.Add("move_down");
             else if (navPress == "left") actions.Add("move_left");

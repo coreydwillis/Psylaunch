@@ -27,6 +27,9 @@ struct GenericControlDescriptor {
     var callouts: [String: String] = [:]
     var linkKey: String? = nil
     var subtitlePreview: SubtitlePreviewSpec? = nil
+    var supportedTypes: [String] = []
+    var diagramLayout: (() -> String)? = nil
+    var diagramCallouts: (() -> [String: String])? = nil
 }
 
 private let subtitlePresetHex: [String: String] = [
@@ -377,13 +380,17 @@ struct GenericControlRow: View {
         case "ordered_list":
             orderedListBody
         case "controller_diagram":
+            let _ = vm.revision
+            let supported = desc.supportedTypes.isEmpty ? ["xbox", "playstation"] : desc.supportedTypes
             let curStyle = (desc.getValue() as? String)?.lowercased() ?? "auto"
-            let defaultPs = curStyle == "playstation" || (curStyle != "xbox" && vm.controllerStyle == "playstation")
+            let resolvedLayout = desc.diagramLayout?() ?? (supported.contains(curStyle) ? curStyle : (supported.contains(vm.controllerStyle) ? vm.controllerStyle : supported[0]))
+            let liveCallouts = desc.diagramCallouts?() ?? desc.callouts
             ControllerDiagramView(
                 title: desc.title,
                 uiStrings: vm.manifest.uiStrings,
-                callouts: desc.callouts,
-                defaultPlayStation: defaultPs
+                callouts: liveCallouts,
+                supportedLayouts: supported,
+                initialLayout: resolvedLayout
             )
         default:
             LabeledContent {
@@ -558,10 +565,21 @@ private final class RebindCaptureController: ObservableObject {
         var pressed: [String] = []
         for controller in GCController.controllers() {
             guard let pad = controller.extendedGamepad else { continue }
-            if pad.buttonA.isPressed { pressed.append("GamepadSouth") }
-            if pad.buttonB.isPressed { pressed.append("GamepadEast") }
-            if pad.buttonX.isPressed { pressed.append("GamepadWest") }
-            if pad.buttonY.isPressed { pressed.append("GamepadNorth") }
+            let vendor = (controller.vendorName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cat = controller.productCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detectName = "\(vendor) \(cat)".trimmingCharacters(in: .whitespacesAndNewlines)
+            let ctrlStyle = ControllerNavProcessor.detectControllerStyle(name: detectName)
+            if ctrlStyle == "nintendo" {
+                if pad.buttonA.isPressed { pressed.append("GamepadEast") }
+                if pad.buttonB.isPressed { pressed.append("GamepadSouth") }
+                if pad.buttonX.isPressed { pressed.append("GamepadNorth") }
+                if pad.buttonY.isPressed { pressed.append("GamepadWest") }
+            } else {
+                if pad.buttonA.isPressed { pressed.append("GamepadSouth") }
+                if pad.buttonB.isPressed { pressed.append("GamepadEast") }
+                if pad.buttonX.isPressed { pressed.append("GamepadWest") }
+                if pad.buttonY.isPressed { pressed.append("GamepadNorth") }
+            }
             if pad.leftShoulder.isPressed { pressed.append("GamepadL1") }
             if pad.rightShoulder.isPressed { pressed.append("GamepadR1") }
             if pad.leftTrigger.isPressed { pressed.append("GamepadL2") }
@@ -595,9 +613,10 @@ struct RebindSheetView: View {
 
     private func commitBinding(action: String, input: String) {
         let res = InputNames.applyBinding(bindings, actions: desc.actions, actionId: action, canonical: input)
+        let padStyle = vm.session.activePromptStyle()
         if res.error == "disallowed" {
             let actLabel = desc.actions.first(where: { $0.id == action })?.label ?? action
-            statusText = ManifestLoader.uiText(vm.manifest.uiStrings, "ui.rebind.disallowed_device", ["input": InputNames.displayLabel(input), "action": actLabel])
+            statusText = ManifestLoader.uiText(vm.manifest.uiStrings, "ui.rebind.disallowed_device", ["input": InputNames.displayLabel(input, style: padStyle), "action": actLabel])
             stopCapture()
             return
         }
@@ -609,7 +628,7 @@ struct RebindSheetView: View {
         desc.setValue(bindings)
         if let swapped = res.swappedWith {
             let otherLabel = desc.actions.first(where: { $0.id == swapped })?.label ?? swapped
-            statusText = ManifestLoader.uiText(vm.manifest.uiStrings, "ui.rebind.swapped", ["input": InputNames.displayLabel(input), "action": otherLabel])
+            statusText = ManifestLoader.uiText(vm.manifest.uiStrings, "ui.rebind.swapped", ["input": InputNames.displayLabel(input, style: padStyle), "action": otherLabel])
         } else {
             statusText = ""
         }
@@ -694,7 +713,8 @@ struct RebindSheetView: View {
                         if item.allowedDevices.contains("gamepad") {
                             let curPad = bindings[item.id]?["gamepad"] ?? ""
                             let capId = "\(item.id):gamepad"
-                            Button(capturingKey == capId ? "..." : (curPad.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curPad))) {
+                            let padStyle = vm.session.activePromptStyle()
+                            Button(capturingKey == capId ? "..." : (curPad.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curPad, style: padStyle))) {
                                 startCapture(action: item.id, slot: "gamepad")
                             }
                             .font(.callout.monospaced())

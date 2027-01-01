@@ -58,10 +58,34 @@ public enum InputNames {
         return device == "gamepad" ? "gamepad" : "keyboard"
     }
 
-    public static func displayLabel(_ canonical: String) -> String {
+    private static let styleGamepadLabels: [String: [String: String]] = [
+        "xbox": [
+            "GamepadSouth": "A", "GamepadEast": "B", "GamepadWest": "X", "GamepadNorth": "Y",
+            "GamepadL1": "LB", "GamepadR1": "RB", "GamepadL2": "LT", "GamepadR2": "RT",
+            "GamepadSelect": "View", "GamepadStart": "Menu",
+            "GamepadL3": "L3", "GamepadR3": "R3",
+        ],
+        "playstation": [
+            "GamepadSouth": "Cross", "GamepadEast": "Circle", "GamepadWest": "Square", "GamepadNorth": "Triangle",
+            "GamepadL1": "L1", "GamepadR1": "R1", "GamepadL2": "L2", "GamepadR2": "R2",
+            "GamepadSelect": "Share / Create", "GamepadStart": "Options",
+            "GamepadL3": "L3", "GamepadR3": "R3",
+        ],
+        "nintendo": [
+            "GamepadSouth": "B", "GamepadEast": "A", "GamepadWest": "Y", "GamepadNorth": "X",
+            "GamepadL1": "L", "GamepadR1": "R", "GamepadL2": "ZL", "GamepadR2": "ZR",
+            "GamepadSelect": "Minus (-)", "GamepadStart": "Plus (+)",
+            "GamepadL3": "LS", "GamepadR3": "RS",
+        ],
+    ]
+
+    public static func displayLabel(_ canonical: String, style: String = "") -> String {
         if canonical.isEmpty { return "" }
         if canonical.hasPrefix("Key") && canonical.count == 4 { return String(canonical.dropFirst(3)) }
         if canonical.hasPrefix("Digit") && canonical.count == 6 { return String(canonical.dropFirst(5)) }
+        if !style.isEmpty, let smap = styleGamepadLabels[style.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()], let val = smap[canonical] {
+            return val
+        }
         return displayLabels[canonical] ?? canonical
     }
 
@@ -133,16 +157,16 @@ public enum InputNames {
     public static func fromGamepadButton(_ name: String) -> String? {
         let low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch low {
-        case "a", "south", "cross", "pada": return "GamepadSouth"
-        case "b", "east", "circle", "padb": return "GamepadEast"
-        case "x", "west", "square", "padx": return "GamepadWest"
-        case "y", "north", "triangle", "pady": return "GamepadNorth"
-        case "lb", "l1", "leftshoulder", "padlb": return "GamepadL1"
-        case "rb", "r1", "rightshoulder", "padrb": return "GamepadR1"
-        case "lt", "l2", "lefttrigger", "padlt": return "GamepadL2"
-        case "rt", "r2", "righttrigger", "padrt": return "GamepadR2"
-        case "back", "select", "view", "padback": return "GamepadSelect"
-        case "start", "menu", "options", "padstart": return "GamepadStart"
+        case "a", "south", "cross", "pada", "nintendo_b": return "GamepadSouth"
+        case "b", "east", "circle", "padb", "nintendo_a": return "GamepadEast"
+        case "x", "west", "square", "padx", "nintendo_y": return "GamepadWest"
+        case "y", "north", "triangle", "pady", "nintendo_x": return "GamepadNorth"
+        case "lb", "l1", "l", "leftshoulder", "padlb", "padl": return "GamepadL1"
+        case "rb", "r1", "r", "rightshoulder", "padrb", "padr": return "GamepadR1"
+        case "lt", "l2", "zl", "lefttrigger", "padlt", "padzl": return "GamepadL2"
+        case "rt", "r2", "zr", "righttrigger", "padrt", "padzr": return "GamepadR2"
+        case "back", "select", "view", "minus", "share", "create", "padback", "padminus": return "GamepadSelect"
+        case "start", "menu", "options", "plus", "padstart", "padplus": return "GamepadStart"
         case "ls", "l3", "leftstick", "padlstick": return "GamepadL3"
         case "rs", "r3", "rightstick", "padrstick": return "GamepadR3"
         case "dpad_up", "paddpadup": return "GamepadDpadUp"

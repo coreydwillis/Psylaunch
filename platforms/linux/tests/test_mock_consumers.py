@@ -287,9 +287,25 @@ class MockConsumerContractTests(unittest.TestCase):
                     first_row = win.search_results_list.get_first_child()
                     self.assertIsNotNone(first_row)
                     self.assertFalse(first_row.get_sensitive())
-                    # Controller diagram widget updates when prompt_icons changes
+                    # Controller diagram widget updates when prompt_icons changes and supports Nintendo
+                    from psylaunch_core import ControllerState
+
+                    self.assertEqual(manifest.supported_controller_types, ("xbox", "playstation", "nintendo"))
                     session.set_value("prompt_icons", "playstation")
                     win._refresh_all()
+                    session.set_value("prompt_icons", "nintendo")
+                    win._refresh_all()
+                    win.inject_controller_state(
+                        ControllerState(connected=True, buttons=frozenset(), style="nintendo", device_name="Switch Pro"),
+                        now_ms=100,
+                        is_focused=True,
+                    )
+                    self.assertIn(manifest.ui_strings["ui.controller.detected_nintendo"], win._controller_hints_label.get_label())
+                    cdiag = manifest.controls_by_id["controller_diagram"]
+                    self.assertEqual(session.resolve_diagram_layout(cdiag), "nintendo")
+                    session.set_value("rebind_table", {"reload": {"keyboard": "R", "gamepad": "GamepadL2"}})
+                    win._refresh_all()
+                    self.assertIn("Reload", session.resolve_diagram_callouts(cdiag).get("L2", ""))
                     # Confirm info_row, subtitle_preview, and exact visible tabOrder sequences
                     tabs_by_id = {t["id"]: t for t in tree["tabs"]}
                     ctrl_types = {c["type"] for s in tabs_by_id["accessibility"]["sections"] for c in s["controls"]}

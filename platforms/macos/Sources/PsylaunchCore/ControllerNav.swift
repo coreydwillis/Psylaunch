@@ -54,8 +54,14 @@ public final class ControllerNavProcessor {
     }
 
     public static func detectControllerStyle(name: String = "", vendorId: Int = 0) -> String {
+        if vendorId == 0x057E { return "nintendo" }
         if vendorId == 0x054C { return "playstation" }
         let low = name.lowercased()
+        if !low.contains("xbox") && (low.contains("nintendo") || low.contains("switch pro")
+            || low.contains("pro controller") || low.contains("joy-con")
+            || low.contains("joycon") || low.contains("horipad s")) {
+            return "nintendo"
+        }
         if low.contains("dualsense") || low.contains("dualshock") || low.contains("playstation")
             || low.contains("sony") || low.contains("ps4") || low.contains("ps5") {
             return "playstation"
@@ -78,7 +84,8 @@ public final class ControllerNavProcessor {
         nowMs: Int64,
         isFocused: Bool = true,
         isGameRunning: Bool = false,
-        isCapturingBinding: Bool = false
+        isCapturingBinding: Bool = false,
+        nintendoConfirmEast: Bool = true
     ) -> [ControllerNavAction] {
         var cur = state.buttons
         let ax = abs(state.lx)
@@ -116,8 +123,13 @@ public final class ControllerNavProcessor {
         if pressed.contains("lb") { actions.append(.pagePrev) }
         if pressed.contains("rb") { actions.append(.pageNext) }
         if pressed.contains("start") { actions.append(.launch) }
-        if pressed.contains("a") { actions.append(.select) }
-        if pressed.contains("b") { actions.append(.back) }
+        if state.style.lowercased() == "nintendo" && nintendoConfirmEast {
+            if pressed.contains("b") { actions.append(.select) }
+            if pressed.contains("a") { actions.append(.back) }
+        } else {
+            if pressed.contains("a") { actions.append(.select) }
+            if pressed.contains("b") { actions.append(.back) }
+        }
         if navPress == "up" { actions.append(.moveUp) }
         else if navPress == "down" { actions.append(.moveDown) }
         else if navPress == "left" { actions.append(.moveLeft) }

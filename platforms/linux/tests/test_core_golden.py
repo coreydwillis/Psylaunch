@@ -807,12 +807,100 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         self.assertEqual(detect_controller_style("Sony DualSense Wireless Controller"), "playstation")
         self.assertEqual(detect_controller_style("Generic Pad", vendor_id=0x054C), "playstation")
         self.assertEqual(detect_controller_style("Xbox Wireless Controller"), "xbox")
+        self.assertEqual(detect_controller_style("Nintendo Switch Pro Controller"), "nintendo")
+        self.assertEqual(detect_controller_style("Joy-Con (L/R)"), "nintendo")
+        self.assertEqual(detect_controller_style("Generic Pad", vendor_id=0x057E), "nintendo")
+        self.assertEqual(detect_controller_style("Xbox Pro Controller"), "xbox")
+
+        # Nintendo East-confirm (default) vs South-confirm
+        nin_nav = ControllerNavProcessor()
+        self.assertEqual(
+            nin_nav.poll(ControllerState(connected=True, buttons=frozenset({"b"}), style="nintendo"), 100, nintendo_confirm_east=True),
+            ["select"],
+        )
+        self.assertEqual(
+            nin_nav.poll(ControllerState(connected=True, buttons=frozenset({"a"}), style="nintendo"), 150, nintendo_confirm_east=True),
+            ["back"],
+        )
+        nin_south = ControllerNavProcessor()
+        self.assertEqual(
+            nin_south.poll(ControllerState(connected=True, buttons=frozenset({"a"}), style="nintendo"), 100, nintendo_confirm_east=False),
+            ["select"],
+        )
+        self.assertEqual(
+            nin_south.poll(ControllerState(connected=True, buttons=frozenset({"b"}), style="nintendo"), 150, nintendo_confirm_east=False),
+            ["back"],
+        )
+
+        # Style-specific labels and Nintendo aliases
+        from psylaunch_core.input_names import display_label, from_gamepad_button
+
+        self.assertEqual(display_label("GamepadEast", style="nintendo"), "A")
+        self.assertEqual(display_label("GamepadSouth", style="nintendo"), "B")
+        self.assertEqual(display_label("GamepadNorth", style="nintendo"), "X")
+        self.assertEqual(display_label("GamepadWest", style="nintendo"), "Y")
+        self.assertEqual(display_label("GamepadL2", style="nintendo"), "ZL")
+        self.assertEqual(display_label("GamepadR2", style="nintendo"), "ZR")
+        self.assertEqual(display_label("GamepadSelect", style="nintendo"), "Minus (-)")
+        self.assertEqual(display_label("GamepadStart", style="nintendo"), "Plus (+)")
+        self.assertEqual(display_label("GamepadSouth", style="playstation"), "Cross")
+        self.assertEqual(display_label("GamepadEast", style="xbox"), "B")
+        self.assertEqual(from_gamepad_button("nintendo_a"), "GamepadEast")
+        self.assertEqual(from_gamepad_button("nintendo_b"), "GamepadSouth")
+        self.assertEqual(from_gamepad_button("nintendo_x"), "GamepadNorth")
+        self.assertEqual(from_gamepad_button("nintendo_y"), "GamepadWest")
+        self.assertEqual(from_gamepad_button("zl"), "GamepadL2")
+        self.assertEqual(from_gamepad_button("zr"), "GamepadR2")
+        self.assertEqual(from_gamepad_button("padplus"), "GamepadStart")
+        self.assertEqual(from_gamepad_button("padminus"), "GamepadSelect")
 
         manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
         diag = manifest.controls_by_id.get("controller_diagram")
         self.assertIsNotNone(diag)
         self.assertEqual(diag.type, "controller_diagram")
         self.assertEqual(diag.callouts.get("L2"), "Focus / Aim")
+
+        # capabilities.controller auto prompt_icons, unbound controller_status, and live diagram callout sync
+        with tempfile.TemporaryDirectory() as td:
+            import shutil
+
+            game = Path(td) / "game_manifest"
+            shutil.copytree(ROOT / "tests" / "fixtures" / "mock-dcote", game)
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"]["supportedTypes"] = ["xbox", "nintendo"]
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl["id"] == "controller_status":
+                            ctrl.pop("bind", None)
+                            ctrl.pop("default", None)
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            cm = load_manifest(game, platform="linux", environment="native")
+            self.assertEqual(cm.supported_controller_types, ("xbox", "nintendo"))
+            self.assertTrue(cm.capability_enabled("controller_xbox"))
+            self.assertTrue(cm.capability_enabled("controller_nintendo"))
+            self.assertFalse(cm.capability_enabled("controller_playstation"))
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            cs = RuntimeSession(cm, data_dir, game_dir)
+            prompt_opts = [o.value for o in cs.resolve_choices(cm.controls_by_id["prompt_icons"])]
+            self.assertEqual(prompt_opts, ["auto", "xbox", "nintendo"])
+            self.assertEqual(cs.get_value("controller_status"), cm.ui_strings["ui.controller.detected_none"])
+            self.assertTrue(cs.set_detected_controller(True, "nintendo", "Switch Pro"))
+            self.assertEqual(cs.get_value("controller_status"), "Switch Pro")
+            self.assertTrue(cs.set_detected_controller(True, "playstation", "DualSense"))
+            self.assertIn("not enabled", cs.get_value("controller_status"))
+            cdiag = cm.controls_by_id["controller_diagram"]
+            callouts_before = cs.resolve_diagram_callouts(cdiag)
+            self.assertIn("Aim", callouts_before.get("L2", ""))
+            self.assertIn("Move", callouts_before.get("LeftStick", ""))
+            cs.set_value("rebind_table", {"reload": {"keyboard": "R", "gamepad": "GamepadL2"}})
+            callouts_after = cs.resolve_diagram_callouts(cdiag)
+            self.assertIn("Reload", callouts_after.get("L2", ""))
+            cs.restore_tab_defaults("mouse_keyboard") if cm.tab_by_id("mouse_keyboard") else None
+            self.assertIn("Aim", cs.resolve_diagram_callouts(cdiag).get("L2", ""))
 
     def test_psynet_protocol_and_client(self) -> None:
         import socket

@@ -522,6 +522,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     callouts=ctrl.callouts,
                     link_key=ctrl.link_key,
                     subtitle_preview=ctrl.subtitle_preview,
+                    supported_types=self.session.resolve_diagram_supported_types(ctrl) if ctrl.type == "controller_diagram" else (),
+                    diagram_layout_fn=(lambda c=ctrl: self.session.resolve_diagram_layout(c)) if ctrl.type == "controller_diagram" else None,
+                    diagram_callouts_fn=(lambda c=ctrl: self.session.resolve_diagram_callouts(c)) if ctrl.type == "controller_diagram" else None,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
@@ -985,8 +988,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._controller_hints_label.set_visible(False)
             return
         is_home = self.stack.get_visible_child_name() == "home"
-        key = "ui.controller.hints_home" if is_home else "ui.controller.hints_pages"
-        det_key = "ui.controller.detected_playstation" if self._controller_style == "playstation" else "ui.controller.detected_xbox"
+        if self._controller_style == "nintendo":
+            key = "ui.controller.hints_home_nintendo" if is_home else "ui.controller.hints_pages_nintendo"
+            det_key = "ui.controller.detected_nintendo"
+        elif self._controller_style == "playstation":
+            key = "ui.controller.hints_home" if is_home else "ui.controller.hints_pages"
+            det_key = "ui.controller.detected_playstation"
+        else:
+            key = "ui.controller.hints_home" if is_home else "ui.controller.hints_pages"
+            det_key = "ui.controller.detected_xbox"
         hint = self.ui.get(key, "")
         det = self.ui.get(det_key, "")
         self._controller_hints_label.set_label(f"{det}   {hint}" if det and hint else hint)
@@ -1018,10 +1028,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         now_ms: int | None = None,
         is_focused: bool | None = None,
     ) -> list[str]:
+        det_changed = self.session.set_detected_controller(state.connected, state.style, state.device_name)
         if state.connected != self._controller_connected or state.style != self._controller_style:
             self._controller_connected = state.connected
             self._controller_style = state.style
             self._update_controller_hints()
+        if det_changed:
+            for rc in self._rendered_controls.values():
+                if rc.binding.type == "controller_diagram" or (rc.binding.type == "info_row" and rc.binding.id == "controller_status"):
+                    rc.refresh()
         ts = int(time.monotonic() * 1000) if now_ms is None else now_ms
         if is_focused is None:
             active_win = self._active_toplevel()
@@ -1034,6 +1049,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             is_focused=focused,
             is_game_running=(self._launch_state != "idle"),
             is_capturing_binding=self._capturing_rebind,
+            nintendo_confirm_east=self.manifest.nintendo_confirm_east,
         )
         for act in actions:
             self.handle_controller_action(act)

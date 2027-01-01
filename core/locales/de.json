@@ -79,29 +79,46 @@
     "ui.display.unavailable_suffix": "{label} (auf diesem Display nicht verfügbar)",
     "ui.controller.hints_home": "Steuerkreuz/Stick: Bewegen   A/Kreuz: Auswählen   Start/Options: Starten",
     "ui.controller.hints_pages": "Steuerkreuz/Stick: Bewegen/Ändern   A/Kreuz: Auswählen   B/Kreis: Zurück   LB/RB: Seiten   Start/Options: Starten",
+    "ui.controller.hints_home_nintendo": "Steuerkreuz/Stick: Bewegen   A: Auswählen   +: Starten",
+    "ui.controller.hints_pages_nintendo": "Steuerkreuz/Stick: Bewegen/Ändern   A: Auswählen   B: Zurück   L/R: Seiten   +: Starten",
     "ui.controller.diagram_title": "Controller-Layout",
+    "ui.controller.diagram_hint_xbox": "Menüs: Steuerkreuz oder Stick navigiert, A bestätigt, B zurück, LB/RB wechselt Seiten",
+    "ui.controller.diagram_hint_ps": "Menüs: Steuerkreuz oder Stick navigiert, Kreuz bestätigt, Kreis zurück, L1/R1 wechselt Seiten",
+    "ui.controller.diagram_hint_nintendo": "Menüs: Steuerkreuz oder Stick navigiert, A bestätigt, B zurück, L/R wechselt Seiten",
     "ui.controller.layout_xbox": "Xbox",
     "ui.controller.layout_playstation": "PlayStation",
+    "ui.controller.layout_nintendo": "Nintendo",
     "ui.controller.detected_xbox": "Xbox-Controller verbunden",
     "ui.controller.detected_playstation": "PlayStation-Controller verbunden",
+    "ui.controller.detected_nintendo": "Nintendo-Controller verbunden",
     "ui.controller.detected_none": "Kein Controller verbunden",
+    "ui.controller.detected_unsupported_suffix": "{status} (für dieses Spiel nicht aktiviert)",
     "ui.controller.slot_l2_xbox": "LT",
     "ui.controller.slot_l2_ps": "L2",
+    "ui.controller.slot_l2_nintendo": "ZL",
     "ui.controller.slot_l1_xbox": "LB",
     "ui.controller.slot_l1_ps": "L1",
+    "ui.controller.slot_l1_nintendo": "L",
     "ui.controller.slot_view_xbox": "Ansicht",
     "ui.controller.slot_view_ps": "Share / Create",
+    "ui.controller.slot_view_nintendo": "Minus (-)",
     "ui.controller.slot_left_stick": "Linker Stick / L3",
+    "ui.controller.slot_left_stick_nintendo": "Linker Stick / LS",
     "ui.controller.slot_dpad": "Steuerkreuz",
     "ui.controller.slot_r2_xbox": "RT",
     "ui.controller.slot_r2_ps": "R2",
+    "ui.controller.slot_r2_nintendo": "ZR",
     "ui.controller.slot_r1_xbox": "RB",
     "ui.controller.slot_r1_ps": "R1",
+    "ui.controller.slot_r1_nintendo": "R",
     "ui.controller.slot_menu_xbox": "Menü",
     "ui.controller.slot_menu_ps": "Optionen",
+    "ui.controller.slot_menu_nintendo": "Plus (+)",
     "ui.controller.slot_face_xbox": "Y X A B",
     "ui.controller.slot_face_ps": "△ □ × ○",
+    "ui.controller.slot_face_nintendo": "X Y B A",
     "ui.controller.slot_right_stick": "Rechter Stick / R3",
+    "ui.controller.slot_right_stick_nintendo": "Rechter Stick / RS",
     "ui.psynet.unsupported_game": "Dieses Spiel wird vom Relay-Server nicht unterstützt.",
     "ui.psynet.update_required": "Spiel- oder Launcher-Update erforderlich (Mindestversion {min_version}).",
     "ui.psynet.rate_limit": "Rate-Limit des Relay-Servers erreicht. Bitte kurz warten.",
@@ -231,16 +248,44 @@
     },
     "std.controls.controller_enabled.title": {
       "text": "Controller aktivieren",
-      "keywords": ["gamepad", "controller"]
+      "keywords": ["gamepad", "controller", "nintendo", "switch"]
     },
     "std.controls.prompt_icons.title": {
       "text": "Tastensymbole",
-      "keywords": ["symbole", "xbox", "playstation"]
+      "keywords": ["symbole", "xbox", "playstation", "nintendo", "switch"]
     },
     "std.controls.prompt_icons.auto": "Automatisch",
+    "std.controls.prompt_icons.xbox": "Xbox",
+    "std.controls.prompt_icons.playstation": "PlayStation",
+    "std.controls.prompt_icons.nintendo": "Nintendo",
     "std.controls.rebind_table.title": {
       "text": "Tasten- & Controller-Belegung",
       "keywords": ["tastenbelegung", "steuerung"]
+    },
+    "std.controls.controller_diagram.title": {
+      "text": "Controller-Layout",
+      "keywords": ["controller", "layout", "diagramm", "xbox", "playstation", "nintendo"]
+    },
+    "std.controls.controller_status.title": {
+      "text": "Controller-Status",
+      "keywords": ["controller", "status", "verbunden", "gamepad"]
+    },
+    "std.controls.controller_status.subtitle": "Erkannter Controller und Verbindungsstatus.",
+    "std.controls.controller_rumble.title": {
+      "text": "Vibration",
+      "keywords": ["rumble", "haptik", "vibration"]
+    },
+    "std.controls.stick_deadzone.title": {
+      "text": "Stick-Totzone",
+      "keywords": ["totzone", "drift", "stick"]
+    },
+    "std.controls.stick_sensitivity.title": {
+      "text": "Stick-Empfindlichkeit",
+      "keywords": ["empfindlichkeit", "blick", "stick"]
+    },
+    "std.controls.stick_curve.title": {
+      "text": "Stick-Reaktionskurve",
+      "keywords": ["kurve", "stick", "beschleunigung"]
     },
     "std.launcher.appearance.title": {
       "text": "Erscheinungsbild",

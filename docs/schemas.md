@@ -26,6 +26,8 @@ Under `schemaVersion: 1`, games may add optional lifecycle declarations without 
 - `capabilities.installer.locators`: declarative `{ source, platforms?, paths }` rules supporting `~`, `$GAMES`, `$LOCALAPPDATA`, `$APPDATA`, `$PROGRAMFILES`, `$PROGRAMFILES_X86`, and `$DRIVE_C` tokens (no `..` segments).
 - `capabilities.problemReport.logFiles`: safe relative log file paths under the launcher data directory to tail into redacted Problem Reports.
 - `capabilities.problemReport.maxLogLines`: integer cap (`20` to `10000`, default `500`) for tailed log output.
+- `capabilities.controller`: declares `{ enabled, supportedTypes, defaultLayout, nintendoConfirmStyle, recomp }` for Xbox, PlayStation, and Nintendo controller families and runtime/recomp backends. See [controller-support.md](controller-support.md) for the full template and backend guide.
+- `controller_diagram.rebindControlId` and `controller_diagram.supportedTypes`: optional live callout sync reference (validated to target a `rebind_table` control) and optional per-diagram subset of `capabilities.controller.supportedTypes`.
 
 ## Running Gate 1 Offline
 

@@ -193,7 +193,7 @@ namespace Psylaunch.Shell
             _procTimer.Tick += (s, e) => PollGameProcess();
             _padTimer.Tick += (s, e) => InjectControllerState(ControlsFactory.GamepadPoller.PollControllerState());
             _padTimer.Start();
-            FormClosed += (s, e) => _padTimer.Stop();
+            FormClosed += (s, e) => { _padTimer.Stop(); GamepadHid.Stop(); };
             Activated += (s, e) =>
             {
                 try { if (_session.ReloadExternalEdits()) RefreshAll(); }
@@ -376,6 +376,9 @@ namespace Psylaunch.Shell
                         Callouts = ctrl.Callouts,
                         LinkKey = ctrl.LinkKey,
                         SubtitlePreview = ctrl.SubtitlePreview,
+                        SupportedTypes = ctrl.Type == "controller_diagram" ? _session.ResolveDiagramSupportedTypes(ctrl) : null,
+                        DiagramLayoutFn = ctrl.Type == "controller_diagram" ? (Func<string>)(() => _session.ResolveDiagramLayout(capturedCtrl)) : null,
+                        DiagramCalloutsFn = ctrl.Type == "controller_diagram" ? (Func<Dictionary<string, string>>)(() => _session.ResolveDiagramCallouts(capturedCtrl)) : null,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
@@ -1018,8 +1021,23 @@ namespace Psylaunch.Shell
                 _hintsBar.Visible = false;
                 return;
             }
-            string key = _activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages";
-            string detKey = _controllerStyle == "playstation" ? "ui.controller.detected_playstation" : "ui.controller.detected_xbox";
+            string key;
+            string detKey;
+            if (_controllerStyle == "nintendo")
+            {
+                key = _activePage == "home" ? "ui.controller.hints_home_nintendo" : "ui.controller.hints_pages_nintendo";
+                detKey = "ui.controller.detected_nintendo";
+            }
+            else if (_controllerStyle == "playstation")
+            {
+                key = _activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages";
+                detKey = "ui.controller.detected_playstation";
+            }
+            else
+            {
+                key = _activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages";
+                detKey = "ui.controller.detected_xbox";
+            }
             string text = Ui(key);
             string det = Ui(detKey);
             _hintsLabel.Text = (!string.IsNullOrEmpty(det) && !string.IsNullOrEmpty(text)) ? (det + "   " + text) : text;
@@ -1030,11 +1048,26 @@ namespace Psylaunch.Shell
         {
             bool conn = state != null && state.Connected;
             string style = state != null ? (state.Style ?? "none") : "none";
+            string devName = state != null ? (state.DeviceName ?? "") : "";
+            bool detChanged = _session.SetDetectedController(conn, style, devName);
             if (conn != _controllerConnected || style != _controllerStyle)
             {
                 _controllerConnected = conn;
                 _controllerStyle = style;
                 UpdateControllerHints();
+            }
+            if (detChanged)
+            {
+                foreach (var kv in _renderedControls)
+                {
+                    var card = kv.Value;
+                    if (card != null && card.Binding != null &&
+                        (card.Binding.Type == "controller_diagram" ||
+                         (card.Binding.Type == "info_row" && card.Binding.Id == "controller_status")))
+                    {
+                        card.RefreshFromSession();
+                    }
+                }
             }
             long ts = nowMs.HasValue ? nowMs.Value : unchecked((uint)Environment.TickCount);
             Form activeForm = Form.ActiveForm ?? this;
@@ -1044,7 +1077,8 @@ namespace Psylaunch.Shell
                 ts,
                 focused,
                 _launchState != "idle",
-                ControlsFactory.GamepadPoller.IsCapturingRebind);
+                ControlsFactory.GamepadPoller.IsCapturingRebind,
+                _manifest.NintendoConfirmEast);
             foreach (var act in actions)
                 HandleControllerAction(act);
             return actions;

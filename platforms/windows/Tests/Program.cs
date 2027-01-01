@@ -1573,6 +1573,140 @@ namespace PsylaunchTests
             Console.WriteLine("PASS mock_consumer_contracts");
         }
 
+        static void TestNintendoAndControllerHid(string root, string stdPath)
+        {
+            Assert(ControllerNavProcessor.DetectControllerStyle("Nintendo Switch Pro Controller") == "nintendo", "detect switch pro");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Joy-Con (L/R)") == "nintendo", "detect joycon");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Generic Pad", 0x057E) == "nintendo", "detect 0x057E");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Xbox Pro Controller") == "xbox", "xbox guard");
+
+            var ninEast = new ControllerNavProcessor();
+            Assert(string.Join(",", ninEast.Poll(new ControllerState(true, new[] { "b" }, 0, 0, "nintendo"), 100, true, false, false, true)) == "select", "nintendo east select");
+            Assert(string.Join(",", ninEast.Poll(new ControllerState(true, new[] { "a" }, 0, 0, "nintendo"), 150, true, false, false, true)) == "back", "nintendo south back");
+
+            var ninSouth = new ControllerNavProcessor();
+            Assert(string.Join(",", ninSouth.Poll(new ControllerState(true, new[] { "a" }, 0, 0, "nintendo"), 100, true, false, false, false)) == "select", "nintendo south confirm select");
+            Assert(string.Join(",", ninSouth.Poll(new ControllerState(true, new[] { "b" }, 0, 0, "nintendo"), 150, true, false, false, false)) == "back", "nintendo south confirm back");
+
+            Assert(InputNames.DisplayLabel("GamepadEast", "nintendo") == "A", "nin east label");
+            Assert(InputNames.DisplayLabel("GamepadSouth", "nintendo") == "B", "nin south label");
+            Assert(InputNames.DisplayLabel("GamepadL2", "nintendo") == "ZL", "nin zl label");
+            Assert(InputNames.DisplayLabel("GamepadR2", "nintendo") == "ZR", "nin zr label");
+            Assert(InputNames.DisplayLabel("GamepadSouth", "playstation") == "Cross", "ps cross label");
+            Assert(InputNames.DisplayLabel("GamepadEast", "xbox") == "B", "xbox b label");
+            Assert(InputNames.FromGamepadButton("nintendo_a") == "GamepadEast", "alias nintendo_a");
+            Assert(InputNames.FromGamepadButton("nintendo_b") == "GamepadSouth", "alias nintendo_b");
+            Assert(InputNames.FromGamepadButton("zl") == "GamepadL2", "alias zl");
+            Assert(InputNames.FromGamepadButton("zr") == "GamepadR2", "alias zr");
+            Assert(InputNames.FromGamepadButton("padplus") == "GamepadStart", "alias padplus");
+            Assert(InputNames.FromGamepadButton("padminus") == "GamepadSelect", "alias padminus");
+
+            // Sony path matching & names
+            Assert(ControllerHid.IsSonyDevicePath("\\\\?\\hid#vid_054c&pid_0ce6#abc"), "dualsense usb path");
+            Assert(ControllerHid.IsSonyDevicePath("\\\\?\\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&09cc#xyz"), "ds4 bt path");
+            Assert(ControllerHid.SonyDeviceName("\\\\?\\hid#vid_054c&pid_0df2#a").Contains("DualSense Edge"), "ds edge name");
+            Assert(ControllerHid.IsNintendoDevicePath("\\\\?\\hid#vid_057e&pid_2009#a"), "switch pro path");
+            Assert(ControllerHid.IsNintendoDevicePath("\\\\?\\hid#vid&0002057e_pid&2006#a"), "joycon l path");
+            Assert(ControllerHid.NintendoDeviceName("\\\\?\\hid#vid_057e&pid_2009#a").Contains("Switch Pro"), "switch pro name");
+
+            // Binary HID parsers
+            HidPadReport r;
+            var ds4Usb = new byte[] { 0x01, 0x80, 0x80, 0x80, 0x80, 0x20, 0x29, 0x00, 0x00, 0x00 };
+            Assert(ControllerHid.ParseSonyReport(ds4Usb, ds4Usb.Length, false, false, out r) && r.Style == "playstation", "ds4 usb parse");
+            Assert(r.NavButtons.Contains("up") && r.NavButtons.Contains("a") && r.NavButtons.Contains("lb") && r.NavButtons.Contains("start"), "ds4 usb nav");
+            Assert(r.CanonicalButtons.Contains("GamepadR2"), "ds4 usb r2");
+
+            var ds4Bt = new byte[] { 0x11, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x42, 0x14, 0x00, 0x00, 0x00 };
+            Assert(ControllerHid.ParseSonyReport(ds4Bt, ds4Bt.Length, false, true, out r) && r.NavButtons.Contains("right") && r.NavButtons.Contains("b"), "ds4 bt parse");
+            Assert(r.CanonicalButtons.Contains("GamepadL2") && r.CanonicalButtons.Contains("GamepadSelect"), "ds4 bt canon");
+
+            var dsUsb = new byte[12];
+            dsUsb[0] = 0x01; dsUsb[1] = 0x80; dsUsb[2] = 0x80; dsUsb[8] = 0x84; dsUsb[9] = 0x42;
+            Assert(ControllerHid.ParseSonyReport(dsUsb, dsUsb.Length, true, false, out r) && r.NavButtons.Contains("down") && r.NavButtons.Contains("rb"), "ds usb parse");
+            Assert(r.CanonicalButtons.Contains("GamepadNorth") && r.CanonicalButtons.Contains("GamepadL3"), "ds usb canon");
+
+            var dsBtBasic = new byte[] { 0x01, 0x80, 0x80, 0x80, 0x80, 0x16, 0x80, 0x00, 0x00, 0x00 };
+            Assert(ControllerHid.ParseSonyReport(dsBtBasic, dsBtBasic.Length, true, true, out r) && r.NavButtons.Contains("left"), "ds bt basic");
+            Assert(r.CanonicalButtons.Contains("GamepadWest") && r.CanonicalButtons.Contains("GamepadR3"), "ds bt basic canon");
+
+            var dsBtExt = new byte[12];
+            dsBtExt[0] = 0x31; dsBtExt[2] = 0x80; dsBtExt[3] = 0x80; dsBtExt[9] = 0x20; dsBtExt[10] = 0x20;
+            Assert(ControllerHid.ParseSonyReport(dsBtExt, dsBtExt.Length, true, true, out r) && r.NavButtons.Contains("up") && r.NavButtons.Contains("a") && r.NavButtons.Contains("start"), "ds bt ext");
+
+            var sw3F = new byte[] { 0x3F, 0x5A, 0x06, 0x02, 0x00, 0x80, 0x00, 0x80 };
+            Assert(ControllerHid.ParseNintendoReport(sw3F, sw3F.Length, out r) && r.Style == "nintendo", "sw 0x3F parse");
+            Assert(r.NavButtons.Contains("b") && r.NavButtons.Contains("lb") && r.NavButtons.Contains("right") && r.NavButtons.Contains("start"), "sw 0x3F nav");
+            Assert(r.CanonicalButtons.Contains("GamepadEast") && r.CanonicalButtons.Contains("GamepadNorth") && r.CanonicalButtons.Contains("GamepadL2") && r.CanonicalButtons.Contains("GamepadL3"), "sw 0x3F canon");
+
+            var sw30 = new byte[] { 0x30, 0x00, 0x00, 0xC8, 0x0A, 0x82, 0x00, 0x08, 0x80 };
+            Assert(ControllerHid.ParseNintendoReport(sw30, sw30.Length, out r) && r.Style == "nintendo", "sw 0x30 parse");
+            Assert(r.NavButtons.Contains("b") && r.NavButtons.Contains("rb") && r.NavButtons.Contains("up") && r.NavButtons.Contains("start"), "sw 0x30 nav");
+            Assert(r.CanonicalButtons.Contains("GamepadEast") && r.CanonicalButtons.Contains("GamepadR2") && r.CanonicalButtons.Contains("GamepadL2") && r.CanonicalButtons.Contains("GamepadL3"), "sw 0x30 canon");
+
+            // capabilities.controller auto prompt_icons, unbound controller_status, and live rebind callouts
+            WithTempDir(td =>
+            {
+                string src = Path.Combine(root, "tests", "fixtures", "mock-dcote");
+                string dst = Path.Combine(td, "mock_copy");
+                Directory.CreateDirectory(dst);
+                foreach (var f in Directory.GetFiles(src))
+                    File.Copy(f, Path.Combine(dst, Path.GetFileName(f)));
+                string lp = Path.Combine(dst, "launcher.json");
+                var doc = MiniJson.Parse(File.ReadAllText(lp, Encoding.UTF8)) as Dictionary<string, object>;
+                var caps = doc["capabilities"] as Dictionary<string, object>;
+                var cc = caps["controller"] as Dictionary<string, object>;
+                cc["supportedTypes"] = new List<object> { "xbox", "nintendo" };
+                foreach (var tabObj in (IList<object>)doc["tabs"])
+                {
+                    var tab = tabObj as Dictionary<string, object>;
+                    object secListObj;
+                    if (tab == null || !tab.TryGetValue("sections", out secListObj) || !(secListObj is IList<object>))
+                        continue;
+                    foreach (var secObj in (IList<object>)secListObj)
+                    {
+                        var sec = secObj as Dictionary<string, object>;
+                        foreach (var ctrlObj in (IList<object>)sec["controls"])
+                        {
+                            var ctrl = ctrlObj as Dictionary<string, object>;
+                            if (string.Equals(ctrl["id"] as string, "controller_status", StringComparison.Ordinal))
+                            {
+                                ctrl.Remove("bind");
+                                ctrl.Remove("default");
+                            }
+                        }
+                    }
+                }
+                File.WriteAllText(lp, MiniJson.Write(doc, true), Encoding.UTF8);
+
+                var cm = ManifestLoader.Load(dst, "windows", "native", stdPath);
+                Assert(cm.SupportedControllerTypes.Count == 2 && cm.SupportedControllerTypes[1] == "nintendo", "supported types");
+                Assert(cm.CapabilityEnabled("controller_xbox") && cm.CapabilityEnabled("controller_nintendo") && !cm.CapabilityEnabled("controller_playstation"), "controller_* capability");
+
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var cs = new RuntimeSession(cm, dataDir, gameDir);
+                var opts = cs.ResolveChoices(cm.ControlsById["prompt_icons"]);
+                Assert(opts.Count == 3 && (opts[2].Value as string) == "nintendo", "auto prompt_icons");
+                Assert(string.Equals(cs.GetValue("controller_status") as string, cm.UiStrings["ui.controller.detected_none"], StringComparison.Ordinal), "status none");
+                Assert(cs.SetDetectedController(true, "nintendo", "Switch Pro"), "set detected nin");
+                Assert(string.Equals(cs.GetValue("controller_status") as string, "Switch Pro", StringComparison.Ordinal), "status nin");
+                Assert(cs.SetDetectedController(true, "playstation", "DualSense"), "set detected ps");
+                Assert(((string)cs.GetValue("controller_status")).Contains("not enabled"), "status unsupported suffix");
+
+                var diag = cm.ControlsById["controller_diagram"];
+                var before = cs.ResolveDiagramCallouts(diag);
+                Assert(before["L2"].Contains("Aim") && before["LeftStick"].Contains("Move"), "initial callouts");
+                cs.SetValue("rebind_table", new Dictionary<string, object> { { "reload", new Dictionary<string, object> { { "keyboard", "R" }, { "gamepad", "GamepadL2" } } } });
+                Assert(cs.ResolveDiagramCallouts(diag)["L2"].Contains("Reload"), "live rebind callout");
+                cs.RestoreTabDefaults("mouse_keyboard");
+                Assert(cs.ResolveDiagramCallouts(diag)["L2"].Contains("Aim"), "restored callout");
+            });
+
+            Console.WriteLine("PASS nintendo_and_controller_hid");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1617,6 +1751,7 @@ namespace PsylaunchTests
                 TestHostingIOAndPlayerCount(demoDir, stdPath);
                 TestRoomBrowserAndLocalRooms();
                 TestMockConsumerContracts(root, stdPath);
+                TestNintendoAndControllerHid(root, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

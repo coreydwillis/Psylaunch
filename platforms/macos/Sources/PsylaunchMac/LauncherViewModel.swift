@@ -655,28 +655,41 @@ final class LauncherViewModel: ObservableObject {
         var ly = 0.0
         var connected = false
         var devName = ""
+        var style = "none"
         for controller in controllers {
             connected = true
+            let vendor = (controller.vendorName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cat = controller.productCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detectName = "\(vendor) \(cat)".trimmingCharacters(in: .whitespacesAndNewlines)
+            let ctrlStyle = ControllerNavProcessor.detectControllerStyle(name: detectName)
             if devName.isEmpty {
-                devName = controller.vendorName ?? controller.productCategory
+                devName = vendor.isEmpty ? cat : vendor
+                style = ctrlStyle
             }
             guard let gp = controller.extendedGamepad else { continue }
             if gp.dpad.up.isPressed { buttons.insert("up") }
             if gp.dpad.down.isPressed { buttons.insert("down") }
             if gp.dpad.left.isPressed { buttons.insert("left") }
             if gp.dpad.right.isPressed { buttons.insert("right") }
-            if gp.buttonA.isPressed { buttons.insert("a") }
-            if gp.buttonB.isPressed { buttons.insert("b") }
+            if ctrlStyle == "nintendo" {
+                // GCController exposes physical printed Nintendo labels (A=East, B=South);
+                // normalize to positional nav names ("a"=South, "b"=East) for ControllerNavProcessor.
+                if gp.buttonA.isPressed { buttons.insert("b") }
+                if gp.buttonB.isPressed { buttons.insert("a") }
+            } else {
+                if gp.buttonA.isPressed { buttons.insert("a") }
+                if gp.buttonB.isPressed { buttons.insert("b") }
+            }
             if gp.leftShoulder.isPressed { buttons.insert("lb") }
             if gp.rightShoulder.isPressed { buttons.insert("rb") }
-            if gp.buttonMenu.isPressed || gp.buttonOptions?.isPressed == true { buttons.insert("start") }
+            if gp.buttonMenu.isPressed { buttons.insert("start") }
+            if gp.buttonOptions?.isPressed == true { buttons.insert("select") }
             let sx = Double(gp.leftThumbstick.xAxis.value)
             let sy = Double(-gp.leftThumbstick.yAxis.value)
             if abs(sx) > abs(lx) { lx = sx }
             if abs(sy) > abs(ly) { ly = sy }
         }
-        let style = connected ? ControllerNavProcessor.detectControllerStyle(name: devName) : "none"
-        let state = ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: style, deviceName: devName)
+        let state = ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: connected ? style : "none", deviceName: devName)
         _ = injectControllerState(state)
     }
 
@@ -686,11 +699,15 @@ final class LauncherViewModel: ObservableObject {
         nowMs: Int64? = nil,
         isFocused: Bool? = nil
     ) -> [ControllerNavAction] {
+        let detChanged = session.setDetectedController(connected: state.connected, style: state.style, deviceName: state.deviceName)
         if state.connected != controllerConnected {
             controllerConnected = state.connected
         }
         if state.style != controllerStyle {
             controllerStyle = state.style
+        }
+        if detChanged {
+            bump()
         }
         let ts = nowMs ?? Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
         let focused = isFocused ?? NSApp.isActive
@@ -699,7 +716,8 @@ final class LauncherViewModel: ObservableObject {
             nowMs: ts,
             isFocused: focused,
             isGameRunning: launchState != .idle,
-            isCapturingBinding: isCapturingRebind
+            isCapturingBinding: isCapturingRebind,
+            nintendoConfirmEast: manifest.nintendoConfirmEast
         )
         for act in actions {
             handleControllerAction(act)

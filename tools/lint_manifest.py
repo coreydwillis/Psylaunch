@@ -29,7 +29,31 @@ CONTROL_TYPES = (
     "info_row",
     "subtitle_preview",
 )
-VALID_CAPABILITIES = ("multiplayer", "mods", "updater", "installer", "recomp", "problemReport")
+VALID_CAPABILITIES = (
+    "multiplayer",
+    "mods",
+    "updater",
+    "installer",
+    "recomp",
+    "problemReport",
+    "controller",
+    "controller_xbox",
+    "controller_playstation",
+    "controller_nintendo",
+)
+VALID_CONTROLLER_TYPES = ("xbox", "playstation", "nintendo")
+DEFAULT_CONTROLLER_TYPES = ("xbox", "playstation")
+VALID_CONTROLLER_BACKENDS = (
+    "xinput",
+    "directinput",
+    "hid_sony",
+    "hid_nintendo",
+    "sdl_gamepad",
+    "gamecontroller",
+    "native_recomp",
+    "adapter_managed",
+    "none",
+)
 INLINE_COPY_KEYS = frozenset(
     {"name", "label", "help", "title", "subtitle", "text", "placeholder", "buttonLabel", "badge"}
 )
@@ -650,6 +674,45 @@ def lint_game_dir(
             if max_lines is not None and (isinstance(max_lines, bool) or not isinstance(max_lines, int) or not (20 <= max_lines <= 10000)):
                 errors.append(f"capabilities.problemReport.maxLogLines: must be an integer between 20 and 10000 (got {max_lines!r})")
 
+    declared_controller_types: list[str] | None = None
+    controller_cap = capabilities.get("controller") if isinstance(capabilities, dict) else None
+    if isinstance(controller_cap, dict):
+        raw_st = controller_cap.get("supportedTypes")
+        if raw_st is None:
+            declared_controller_types = list(DEFAULT_CONTROLLER_TYPES)
+        elif not isinstance(raw_st, list) or not raw_st:
+            errors.append("capabilities.controller.supportedTypes: must be a non-empty list")
+        else:
+            seen_st: set[str] = set()
+            valid_st: list[str] = []
+            for idx, ct in enumerate(raw_st):
+                if ct not in VALID_CONTROLLER_TYPES:
+                    errors.append(f"capabilities.controller.supportedTypes[{idx}]: unknown controller type {ct!r}")
+                elif ct in seen_st:
+                    errors.append(f"capabilities.controller.supportedTypes[{idx}]: duplicate controller type {ct!r}")
+                else:
+                    seen_st.add(ct)
+                    valid_st.append(ct)
+            declared_controller_types = valid_st
+        def_layout = controller_cap.get("defaultLayout")
+        if def_layout is not None:
+            if def_layout != "auto" and def_layout not in VALID_CONTROLLER_TYPES:
+                errors.append(f"capabilities.controller.defaultLayout: unknown layout {def_layout!r}")
+            elif def_layout != "auto" and declared_controller_types is not None and def_layout not in declared_controller_types:
+                errors.append(f"capabilities.controller.defaultLayout: {def_layout!r} is not in supportedTypes {declared_controller_types!r}")
+        nc_style = controller_cap.get("nintendoConfirmStyle")
+        if nc_style is not None and nc_style not in ("east", "south"):
+            errors.append(f"capabilities.controller.nintendoConfirmStyle: must be 'east' or 'south', got {nc_style!r}")
+        recomp_map = controller_cap.get("recomp")
+        if isinstance(recomp_map, dict):
+            for ctype_key, backend in recomp_map.items():
+                if ctype_key not in VALID_CONTROLLER_TYPES:
+                    errors.append(f"capabilities.controller.recomp: unknown controller type {ctype_key!r}")
+                elif declared_controller_types is not None and ctype_key not in declared_controller_types:
+                    errors.append(f"capabilities.controller.recomp.{ctype_key}: not in supportedTypes {declared_controller_types!r}")
+                if backend not in VALID_CONTROLLER_BACKENDS:
+                    errors.append(f"capabilities.controller.recomp.{ctype_key}: unknown backend {backend!r}")
+
     if "settingsSchema" in launcher and isinstance(launcher["settingsSchema"], dict):
         _check_migrations(launcher["settingsSchema"], errors)
 
@@ -658,8 +721,10 @@ def lint_game_dir(
     tab_ids: set[str] = set()
     section_ids: set[str] = set()
     control_ids: set[str] = set()
+    control_types: dict[str, str] = {}
     deferred_predicates: list[tuple[Any, str]] = []
     deferred_control_refs: list[tuple[str, str]] = []
+    deferred_rebind_refs: list[tuple[str, str]] = []
     product_links: dict[str, Any] = product.get("links") if isinstance(product, dict) and isinstance(product.get("links"), dict) else {}
 
     for tidx, tab in enumerate(tabs):
@@ -782,6 +847,34 @@ def lint_game_dir(
                             if isinstance(ref_id, str) and ref_id:
                                 deferred_control_refs.append((ref_id, f"{cloc}.subtitlePreview.{ref_field}"))
 
+                if ctype == "controller_diagram":
+                    bref = merged.get("bindingControlId")
+                    if isinstance(bref, str) and bref:
+                        deferred_control_refs.append((bref, f"{cloc}.bindingControlId"))
+                    rref = merged.get("rebindControlId")
+                    if isinstance(rref, str) and rref:
+                        deferred_rebind_refs.append((rref, f"{cloc}.rebindControlId"))
+                    c_st = merged.get("supportedTypes")
+                    if c_st is not None:
+                        if not isinstance(c_st, list) or not c_st:
+                            errors.append(f"{cloc}.supportedTypes: must be a non-empty list")
+                        else:
+                            seen_cst: set[str] = set()
+                            for idx, ct in enumerate(c_st):
+                                if ct not in VALID_CONTROLLER_TYPES:
+                                    errors.append(f"{cloc}.supportedTypes[{idx}]: unknown controller type {ct!r}")
+                                elif ct in seen_cst:
+                                    errors.append(f"{cloc}.supportedTypes[{idx}]: duplicate controller type {ct!r}")
+                                else:
+                                    seen_cst.add(ct)
+                                    if declared_controller_types is not None and ct not in declared_controller_types:
+                                        errors.append(
+                                            f"{cloc}.supportedTypes[{idx}]: {ct!r} is not in capabilities.controller.supportedTypes {declared_controller_types!r}"
+                                        )
+
+                if isinstance(cid, str) and cid:
+                    control_types[cid] = ctype
+
                 _check_platform_filter(merged, cloc, ctrl_title, "Control", errors, diffs)
                 _check_envs(merged, cloc, errors)
                 _check_bounds_and_choices(
@@ -867,6 +960,11 @@ def lint_game_dir(
     for ref_id, rloc in deferred_control_refs:
         if ref_id not in control_ids:
             errors.append(f"{rloc}: references unknown control {ref_id!r}")
+    for ref_id, rloc in deferred_rebind_refs:
+        if ref_id not in control_ids:
+            errors.append(f"{rloc}: references unknown control {ref_id!r}")
+        elif control_types.get(ref_id) != "rebind_table":
+            errors.append(f"{rloc}: must reference a rebind_table control (got {control_types.get(ref_id)!r})")
 
     hosting_file = launcher.get("hostingOptionsFile")
     if hosting_file:

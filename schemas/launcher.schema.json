@@ -101,6 +101,28 @@
         ]
       }
     },
+    "controllerType": {
+      "enum": [
+        "xbox",
+        "playstation",
+        "nintendo"
+      ],
+      "description": "Standard controller family supported by Psylaunch."
+    },
+    "controllerBackend": {
+      "enum": [
+        "xinput",
+        "directinput",
+        "hid_sony",
+        "hid_nintendo",
+        "sdl_gamepad",
+        "gamecontroller",
+        "native_recomp",
+        "adapter_managed",
+        "none"
+      ],
+      "description": "Input backend used by the game or recomp for a controller family. Use xinput for standard Windows Xbox pads, hid_sony for direct DualShock 4/DualSense USB+Bluetooth HID, hid_nintendo for direct Switch Pro/Joy-Con HID, sdl_gamepad for cross-OS SDL3 Gamepad API, gamecontroller for Apple GCController, native_recomp when handled inside a static recomp runtime, directinput for legacy DirectInput, adapter_managed when handled by game-adapter hooks, or none when unsupported."
+    },
     "scalar": {
       "type": [
         "boolean",
@@ -351,6 +373,64 @@
         },
         "controllerPromptsFromAdapter": {
           "type": "boolean"
+        },
+        "controller": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "description": "Declares whether this game supports controllers, which controller families are enabled, and which input backend handles each family in the game or recomp.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Enable controller support UI and capability predicates for this game."
+            },
+            "supportedTypes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/controllerType"
+              },
+              "description": "Controller families enabled for this game (defaults to [xbox, playstation] when omitted)."
+            },
+            "defaultLayout": {
+              "enum": [
+                "auto",
+                "xbox",
+                "playstation",
+                "nintendo"
+              ],
+              "default": "auto",
+              "description": "Default diagram and prompt layout when no controller is detected or prompt_icons is set to auto."
+            },
+            "nintendoConfirmStyle": {
+              "enum": [
+                "east",
+                "south"
+              ],
+              "default": "east",
+              "description": "Launcher navigation confirm button for Nintendo controllers: east uses physical A (Switch default), south uses positional bottom B."
+            },
+            "recomp": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Optional per-family backend mapping describing how the game or static recomp handles each controller type.",
+              "properties": {
+                "xbox": {
+                  "$ref": "#/$defs/controllerBackend"
+                },
+                "playstation": {
+                  "$ref": "#/$defs/controllerBackend"
+                },
+                "nintendo": {
+                  "$ref": "#/$defs/controllerBackend"
+                }
+              }
+            }
+          }
         },
         "mods": {
           "type": "object",
@@ -1233,11 +1313,27 @@
           }
         },
         "bindingControlId": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/identifier",
+          "description": "Links a controller_diagram to a prompt/layout choice control (such as prompt_icons) so the active diagram follows the player's selection."
+        },
+        "rebindControlId": {
+          "$ref": "#/$defs/identifier",
+          "description": "Links a controller_diagram to a rebind_table control so callout labels sync live with defaults, presets, and player remappings."
+        },
+        "supportedTypes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/controllerType"
+          },
+          "description": "Optional per-diagram subset of capabilities.controller.supportedTypes."
         },
         "callouts": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/stringKey" }
+          "additionalProperties": { "$ref": "#/$defs/stringKey" },
+          "description": "Static or custom slot label string keys for controller_diagram (merged beneath live rebindControlId labels, except LeftStick/RightStick which append bound click actions)."
         },
         "visibleWhen": {
           "$ref": "#/$defs/predicate"

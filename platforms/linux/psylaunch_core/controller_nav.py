@@ -25,12 +25,16 @@ class ControllerState:
 
 
 def detect_controller_style(name: str = "", vendor_id: int = 0) -> str:
+    if vendor_id == 0x057E:
+        return "nintendo"
     if vendor_id == 0x054C:
         return "playstation"
     low = (name or "").lower()
+    if "xbox" not in low and any(tok in low for tok in ("nintendo", "switch pro", "pro controller", "joy-con", "joycon", "horipad s")):
+        return "nintendo"
     if any(tok in low for tok in ("dualsense", "dualshock", "playstation", "sony", "ps4", "ps5")):
         return "playstation"
-    return "xbox" if low or vendor_id else "xbox"
+    return "xbox"
 
 
 def is_steam_gamepad_ui(env: dict[str, str] | None = None) -> bool:
@@ -65,6 +69,7 @@ class ControllerNavProcessor:
         is_focused: bool = True,
         is_game_running: bool = False,
         is_capturing_binding: bool = False,
+        nintendo_confirm_east: bool = True,
     ) -> list[str]:
         cur = set(state.buttons)
         ax = abs(state.lx)
@@ -101,10 +106,16 @@ class ControllerNavProcessor:
             actions.append("page_next")
         if "start" in pressed:
             actions.append("launch")
-        if "a" in pressed:
-            actions.append("select")
-        if "b" in pressed:
-            actions.append("back")
+        if state.style == "nintendo" and nintendo_confirm_east:
+            if "b" in pressed:
+                actions.append("select")
+            if "a" in pressed:
+                actions.append("back")
+        else:
+            if "a" in pressed:
+                actions.append("select")
+            if "b" in pressed:
+                actions.append("back")
         if nav_press == DIR_UP:
             actions.append("move_up")
         elif nav_press == DIR_DOWN:

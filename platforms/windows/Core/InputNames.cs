@@ -60,13 +60,52 @@ namespace Psylaunch
             return device == "gamepad" ? "gamepad" : "keyboard";
         }
 
-        public static string DisplayLabel(string canonical)
+        static readonly Dictionary<string, Dictionary<string, string>> StyleGamepadLabels =
+            new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                {
+                    "xbox", new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        { "GamepadSouth", "A" }, { "GamepadEast", "B" }, { "GamepadWest", "X" }, { "GamepadNorth", "Y" },
+                        { "GamepadL1", "LB" }, { "GamepadR1", "RB" }, { "GamepadL2", "LT" }, { "GamepadR2", "RT" },
+                        { "GamepadSelect", "View" }, { "GamepadStart", "Menu" },
+                        { "GamepadL3", "L3" }, { "GamepadR3", "R3" },
+                    }
+                },
+                {
+                    "playstation", new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        { "GamepadSouth", "Cross" }, { "GamepadEast", "Circle" }, { "GamepadWest", "Square" }, { "GamepadNorth", "Triangle" },
+                        { "GamepadL1", "L1" }, { "GamepadR1", "R1" }, { "GamepadL2", "L2" }, { "GamepadR2", "R2" },
+                        { "GamepadSelect", "Share / Create" }, { "GamepadStart", "Options" },
+                        { "GamepadL3", "L3" }, { "GamepadR3", "R3" },
+                    }
+                },
+                {
+                    "nintendo", new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        { "GamepadSouth", "B" }, { "GamepadEast", "A" }, { "GamepadWest", "Y" }, { "GamepadNorth", "X" },
+                        { "GamepadL1", "L" }, { "GamepadR1", "R" }, { "GamepadL2", "ZL" }, { "GamepadR2", "ZR" },
+                        { "GamepadSelect", "Minus (-)" }, { "GamepadStart", "Plus (+)" },
+                        { "GamepadL3", "LS" }, { "GamepadR3", "RS" },
+                    }
+                },
+            };
+
+        public static string DisplayLabel(string canonical, string style = "")
         {
             if (string.IsNullOrEmpty(canonical)) return "";
             if (canonical.StartsWith("Key", StringComparison.Ordinal) && canonical.Length == 4)
                 return canonical.Substring(3);
             if (canonical.StartsWith("Digit", StringComparison.Ordinal) && canonical.Length == 6)
                 return canonical.Substring(5);
+            if (!string.IsNullOrEmpty(style))
+            {
+                Dictionary<string, string> smap;
+                string slbl;
+                if (StyleGamepadLabels.TryGetValue(style.Trim(), out smap) && smap.TryGetValue(canonical, out slbl))
+                    return slbl;
+            }
             string label;
             return DisplayLabels.TryGetValue(canonical, out label) ? label : canonical;
         }
@@ -194,16 +233,16 @@ namespace Psylaunch
             string low = (name ?? "").Trim().ToLowerInvariant();
             switch (low)
             {
-                case "a": case "south": case "cross": case "pada": return "GamepadSouth";
-                case "b": case "east": case "circle": case "padb": return "GamepadEast";
-                case "x": case "west": case "square": case "padx": return "GamepadWest";
-                case "y": case "north": case "triangle": case "pady": return "GamepadNorth";
-                case "lb": case "l1": case "leftshoulder": case "padlb": return "GamepadL1";
-                case "rb": case "r1": case "rightshoulder": case "padrb": return "GamepadR1";
-                case "lt": case "l2": case "lefttrigger": case "padlt": return "GamepadL2";
-                case "rt": case "r2": case "righttrigger": case "padrt": return "GamepadR2";
-                case "back": case "select": case "view": case "padback": return "GamepadSelect";
-                case "start": case "menu": case "options": case "padstart": return "GamepadStart";
+                case "a": case "south": case "cross": case "pada": case "nintendo_b": return "GamepadSouth";
+                case "b": case "east": case "circle": case "padb": case "nintendo_a": return "GamepadEast";
+                case "x": case "west": case "square": case "padx": case "nintendo_y": return "GamepadWest";
+                case "y": case "north": case "triangle": case "pady": case "nintendo_x": return "GamepadNorth";
+                case "lb": case "l1": case "l": case "leftshoulder": case "padlb": case "padl": return "GamepadL1";
+                case "rb": case "r1": case "r": case "rightshoulder": case "padrb": case "padr": return "GamepadR1";
+                case "lt": case "l2": case "zl": case "lefttrigger": case "padlt": case "padzl": return "GamepadL2";
+                case "rt": case "r2": case "zr": case "righttrigger": case "padrt": case "padzr": return "GamepadR2";
+                case "back": case "select": case "view": case "minus": case "share": case "create": case "padback": case "padminus": return "GamepadSelect";
+                case "start": case "menu": case "options": case "plus": case "padstart": case "padplus": return "GamepadStart";
                 case "ls": case "l3": case "leftstick": case "padlstick": return "GamepadL3";
                 case "rs": case "r3": case "rightstick": case "padrstick": return "GamepadR3";
                 case "dpad_up": case "paddpadup": return "GamepadDpadUp";

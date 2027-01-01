@@ -1,0 +1,92 @@
+param(
+    [Parameter(Mandatory = $true)][string]$ManifestDir,
+    [Parameter(Mandatory = $false)][string]$PsylaunchDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
+    [Parameter(Mandatory = $false)][string]$OutDir = (Join-Path (Get-Location) "dist-windows"),
+    [Parameter(Mandatory = $false)][string]$Arch = "x64"
+)
+
+$ErrorActionPreference = "Stop"
+
+$manifestPath = Join-Path $ManifestDir "launcher.json"
+if (-not (Test-Path $manifestPath)) { throw "Missing $manifestPath" }
+$manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+$productId = $manifest.product.id
+$version = $manifest.product.version
+$nameKey = $manifest.product.nameKey
+$stringsPath = Join-Path $ManifestDir "uiStrings\strings.json"
+if (-not (Test-Path $stringsPath)) { $stringsPath = Join-Path $ManifestDir "strings.json" }
+$appName = $productId
+if (Test-Path $stringsPath) {
+    $strings = Get-Content $stringsPath -Raw | ConvertFrom-Json
+    if ($strings.$nameKey) { $appName = $strings.$nameKey }
+}
+
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$stageDir = Join-Path $OutDir "$productId-$version-windows-$Arch"
+if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+# Build branded Windows executable with csc.exe (.NET Framework 4)
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
+if (-not (Test-Path $csc)) { throw "csc.exe not found" }
+
+$exeName = "$productId-$version-windows-$Arch.exe"
+$exeOut = Join-Path $stageDir $exeName
+$winDir = Join-Path $PsylaunchDir "platforms\windows"
+$sources = @(Get-ChildItem -Path (Join-Path $winDir "Core"), (Join-Path $winDir "Shell") -Filter *.cs | ForEach-Object { $_.FullName })
+
+$asmInfo = Join-Path $stageDir "_AssemblyInfo.cs"
+@"
+using System.Reflection;
+[assembly: AssemblyTitle("$($appName.Replace('"', '\"'))")]
+[assembly: AssemblyProduct("$($appName.Replace('"', '\"'))")]
+[assembly: AssemblyVersion("$($version.Split('-')[0]).0")]
+"@ | Set-Content -Path $asmInfo -Encoding UTF8
+
+$cscArgs = @(
+    "/nologo", "/target:winexe", "/langversion:7.3", "/warnaserror+", "/optimize+",
+    "/out:$exeOut",
+    "/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll"
+)
+$icoPath = Join-Path $ManifestDir "icon.ico"
+if (Test-Path $icoPath) { $cscArgs += "/win32icon:$icoPath" }
+$cscArgs += $asmInfo
+$cscArgs += $sources
+
+& $csc @cscArgs
+if ($LASTEXITCODE -ne 0) { throw "csc.exe failed ($LASTEXITCODE)" }
+Remove-Item $asmInfo -Force
+
+# Copy manifest, std_controls, LICENSE, and THIRD_PARTY_NOTICES
+Copy-Item -Path (Join-Path $ManifestDir "*") -Destination $stageDir -Recurse -Force
+Copy-Item -Path (Join-Path $PsylaunchDir "core\std_controls.json") -Destination (Join-Path $stageDir "std_controls.json") -Force
+Copy-Item -Path (Join-Path $PsylaunchDir "LICENSE") -Destination (Join-Path $stageDir "LICENSE") -Force
+Copy-Item -Path (Join-Path $PsylaunchDir "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $stageDir "THIRD_PARTY_NOTICES.md") -Force
+
+# URI scheme and Discord join registration helpers
+$uriScheme = $manifest.product.uriScheme
+if ($uriScheme) {
+    $escapedExe = $exeOut.Replace("\", "\\")
+    @"
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Classes\$uriScheme]
+@="URL:$appName Protocol"
+"URL Protocol"=""
+
+[HKEY_CURRENT_USER\Software\Classes\$uriScheme\shell\open\command]
+@="\"$escapedExe\" \"%1\""
+"@ | Set-Content -Path (Join-Path $stageDir "register_uri_scheme.reg") -Encoding UTF8
+
+    @"
+Windows Registry Editor Version 5.00
+
+[-HKEY_CURRENT_USER\Software\Classes\$uriScheme]
+"@ | Set-Content -Path (Join-Path $stageDir "unregister_uri_scheme.reg") -Encoding UTF8
+}
+
+# Optional Authenticode signing placeholder:
+# if ($env:WINDOWS_SIGN_THUMBPRINT) { signtool sign /sha1 $env:WINDOWS_SIGN_THUMBPRINT /tr http://timestamp.digicert.com /td sha256 /fd sha256 $exeOut }
+
+Write-Host "Packaged Windows bundle at $stageDir"

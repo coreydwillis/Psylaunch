@@ -1355,8 +1355,7 @@ class PsylaunchApp(Adw.Application):
                 def _discover_worker() -> None:
                     from psylaunch_core import discover_game_installs
 
-                    found = discover_game_installs(self.session.manifest, runner=self.runner)
-                    verified = [c for c in found if c.verified]
+                    verified = discover_game_installs(self.session.manifest, runner=self.runner)
 
                     def _apply_found() -> bool:
                         if len(verified) == 1:

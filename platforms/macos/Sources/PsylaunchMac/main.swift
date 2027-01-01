@@ -204,8 +204,7 @@ func runCLI() -> Int32 {
             if !state.gameDir.isEmpty {
                 gameDir = URL(fileURLWithPath: state.gameDir, isDirectory: true)
             } else if nonInteractive {
-                let found = GameInstaller.discoverGameInstalls(manifest: manifest)
-                let verified = found.filter { $0.verified }
+                let verified = GameInstaller.discoverGameInstalls(manifest: manifest)
                 if verified.count == 1 {
                     gameDir = verified[0].url
                     state.setGameDir(gameDir.path)

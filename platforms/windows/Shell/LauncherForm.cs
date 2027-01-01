@@ -186,9 +186,7 @@ namespace Psylaunch.Shell
             if (!string.IsNullOrEmpty(_session.State.GameDir) || Directory.Exists(_session.GameDir)) return;
             var t = new System.Threading.Thread(() =>
             {
-                var found = GameInstaller.DiscoverGameInstalls(_manifest);
-                var verified = new List<GameInstallCandidate>();
-                foreach (var c in found) if (c.Verified) verified.Add(c);
+                var verified = GameInstaller.DiscoverGameInstalls(_manifest);
                 if (verified.Count == 0 || IsDisposed || !IsHandleCreated) return;
                 BeginInvoke((Action)(() =>
                 {

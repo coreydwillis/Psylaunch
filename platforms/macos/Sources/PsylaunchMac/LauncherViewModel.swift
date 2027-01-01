@@ -76,7 +76,7 @@ final class LauncherViewModel: ObservableObject {
               !FileManager.default.fileExists(atPath: session.gameDir.path) else { return }
         let m = manifest
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let found = GameInstaller.discoverGameInstalls(manifest: m).filter { $0.verified }
+            let found = GameInstaller.discoverGameInstalls(manifest: m)
             Task { @MainActor in
                 guard let self else { return }
                 if found.count == 1 {

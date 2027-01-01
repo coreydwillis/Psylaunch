@@ -86,8 +86,7 @@ def prepare_runtime_dirs(
         if state.game_dir:
             game_dir = Path(state.game_dir)
         elif non_interactive:
-            found = discover_game_installs(manifest, runner=runner)
-            verified = [c for c in found if c.verified]
+            verified = discover_game_installs(manifest, runner=runner)
             if len(verified) == 1:
                 game_dir = verified[0].path.resolve()
                 state.set_game_dir(str(game_dir))

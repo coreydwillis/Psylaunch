@@ -190,9 +190,7 @@ namespace Psylaunch.Shell
                     }
                     else if (nonInteractive)
                     {
-                        var found = GameInstaller.DiscoverGameInstalls(manifest);
-                        var verified = new List<GameInstallCandidate>();
-                        foreach (var c in found) if (c.Verified) verified.Add(c);
+                        var verified = GameInstaller.DiscoverGameInstalls(manifest);
                         if (verified.Count == 1)
                         {
                             gameDir = verified[0].Path;

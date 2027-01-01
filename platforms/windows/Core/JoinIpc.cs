@@ -349,6 +349,7 @@ namespace Psylaunch
                                 {
                                     { "cmd", "SUBSCRIBE" },
                                     { "evt", "ACTIVITY_JOIN" },
+                                    { "args", new Dictionary<string, object>() },
                                     { "nonce", Guid.NewGuid().ToString("N") }
                                 });
                             pipe.Write(sub, 0, sub.Length);

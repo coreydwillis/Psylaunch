@@ -227,6 +227,7 @@ class DiscordJoinListener:
                                     {
                                         "cmd": "SUBSCRIBE",
                                         "evt": "ACTIVITY_JOIN",
+                                        "args": {},
                                         "nonce": str(uuid.uuid4()),
                                     },
                                 )

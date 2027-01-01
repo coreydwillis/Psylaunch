@@ -1402,7 +1402,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def start_discord_listener_if_needed(self) -> None:
         mp = self.session.manifest.capabilities.get("multiplayer") or {}
-        if mp.get("enabled") is not True or self.is_demo:
+        if mp.get("enabled") is not True or self._is_demo:
             return
         discord_id = str(self.session.manifest.product.get("discordAppId") or "").strip()
         if not discord_id or getattr(self, "_discord_listener", None) is not None:

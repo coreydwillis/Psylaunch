@@ -222,6 +222,9 @@ public final class DiscordJoinListener {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_un()
+        #if canImport(Darwin)
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        #endif
         addr.sun_family = sa_family_t(AF_UNIX)
         let pathBytes = Array(path.utf8)
         let maxSunPath = MemoryLayout.size(ofValue: addr.sun_path)
@@ -279,7 +282,7 @@ public final class DiscordJoinListener {
                         subscribed = true
                         if let sub = try? JoinIpc.encodeDiscordFrame(
                             opcode: JoinIpc.discordOpFrame,
-                            payload: ["cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "nonce": UUID().uuidString]
+                            payload: ["cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "args": [String: Any](), "nonce": UUID().uuidString]
                         ) {
                             if !sendAll(fd: fd, data: sub) { return true }
                         }

@@ -16,6 +16,7 @@ namespace Psylaunch.Shell
     {
         public static readonly bool Win11 = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000;
         public static string Forced = "";
+        static Color? _accentOverride;
         public static bool Dark { get; private set; }
         public static bool HighContrast { get; private set; }
 
@@ -49,11 +50,37 @@ namespace Psylaunch.Shell
             Load();
         }
 
+        public static Color? TryParseHex(string hex)
+        {
+            if (string.IsNullOrEmpty(hex) || hex.Length != 7 || hex[0] != '#') return null;
+            int rgb;
+            if (!int.TryParse(hex.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb)) return null;
+            return Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+
+        public static void SetAccentOverride(string hex)
+        {
+            _accentOverride = TryParseHex(hex);
+            ApplyAccentOverride();
+        }
+
+        static void ApplyAccentOverride()
+        {
+            if (HighContrast || !_accentOverride.HasValue) return;
+            var a = _accentOverride.Value;
+            Accent = a;
+            AccentHover = Blend(a, Dark ? Color.White : Color.Black, 0.10);
+            AccentPressed = Blend(a, Dark ? Color.Black : Color.White, 0.12);
+            AccentText = a;
+            Selection = Blend(a, Card, Dark ? 0.22 : 0.14);
+        }
+
         public static void SetThemeOverride(string theme)
         {
             string t = (theme ?? "").ToLowerInvariant();
             Forced = (t == "light" || t == "dark") ? t : "";
             Load();
+            ApplyAccentOverride();
         }
 
         public static void ApplyScale(float scale, bool lockOverride = true)

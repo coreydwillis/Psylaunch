@@ -14,6 +14,9 @@ EXPECTED_SCHEMAS = (
     "hosting-options.schema.json",
     "psylaunch-lock.schema.json",
     "game-adapter.schema.json",
+    "theme-tokens.schema.json",
+    "psynet-session.schema.json",
+    "psynet-status.schema.json",
 )
 
 
@@ -95,6 +98,22 @@ class JsonSchemaTests(unittest.TestCase):
                 }
             )
         )
+
+        theme_schema = json.loads((SCHEMAS_DIR / "theme-tokens.schema.json").read_text(encoding="utf-8"))
+        theme_doc = json.loads((ROOT / "core" / "theme_tokens.json").read_text(encoding="utf-8"))
+        Draft202012Validator(theme_schema).validate(theme_doc)
+
+        golden_dir = ROOT / "tests" / "golden"
+        sess_schema = json.loads((SCHEMAS_DIR / "psynet-session.schema.json").read_text(encoding="utf-8"))
+        sess_validator = Draft202012Validator(sess_schema)
+        sess_validator.validate(json.loads((golden_dir / "psynet_session_valid.json").read_text(encoding="utf-8")))
+        sess_validator.validate(json.loads((golden_dir / "psynet_session_old.json").read_text(encoding="utf-8")))
+
+        status_schema = json.loads((SCHEMAS_DIR / "psynet-status.schema.json").read_text(encoding="utf-8"))
+        status_validator = Draft202012Validator(status_schema)
+        status_validator.validate(json.loads((golden_dir / "psynet_status_valid.json").read_text(encoding="utf-8")))
+        self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_incomplete.json").read_text(encoding="utf-8"))))
+        self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_unknown_version.json").read_text(encoding="utf-8"))))
 
 
 if __name__ == "__main__":

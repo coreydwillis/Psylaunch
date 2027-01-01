@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "gameId": "skyline",
+  "protocolVersion": 1,
+  "role": "host",
+  "server": {
+    "host": "relay.example.com",
+    "port": 27779
+  },
+  "room": {
+    "code": "SKY42",
+    "name": "Co-op Patrol",
+    "public": true
+  },
+  "hosting": {
+    "mode": "coop",
+    "world": "hub",
+    "rules": {
+      "friendly_fire": false,
+      "round_seconds": 90
+    }
+  },
+  "createdAtUtc": "2027-01-01T05:00:00Z"
+}

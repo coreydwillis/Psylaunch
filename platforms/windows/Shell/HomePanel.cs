@@ -172,6 +172,9 @@ namespace Psylaunch.Shell
         public HomePanel(ResolvedManifest manifest)
         {
             _manifest = manifest;
+            string accentHex;
+            if (manifest.ProductTheme != null && manifest.ProductTheme.TryGetValue("accent", out accentHex))
+                Theme.SetAccentOverride(accentHex);
             if (!string.IsNullOrEmpty(manifest.ProductIconPath))
             {
                 string pngPath = manifest.ProductIconPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
@@ -347,8 +350,14 @@ namespace Psylaunch.Shell
             base.OnPaint(e);
             if (_rectHero.Width <= 0) return;
             var g = e.Graphics;
+            var pt = _manifest.ProductTheme;
+            string hex;
+            Color heroStart = (pt != null && pt.TryGetValue("heroStart", out hex) ? Theme.TryParseHex(hex) : null) ?? Color.FromArgb(0x1B, 0x28, 0x38);
+            Color heroEnd = (pt != null && pt.TryGetValue("heroEnd", out hex) ? Theme.TryParseHex(hex) : null) ?? Color.FromArgb(0x0F, 0x17, 0x2A);
+            Color pillBg = (pt != null && pt.TryGetValue("pillBackground", out hex) ? Theme.TryParseHex(hex) : null) ?? Color.FromArgb(90, 249, 115, 22);
+            Color pillFg = (pt != null && pt.TryGetValue("pillForeground", out hex) ? Theme.TryParseHex(hex) : null) ?? Color.FromArgb(0xFF, 0xED, 0xD5);
             using (var path = Theme.Round(_rectHero, Theme.OverlayRadius))
-            using (var br = new LinearGradientBrush(_rectHero, Color.FromArgb(0x1B, 0x28, 0x38), Color.FromArgb(0x0F, 0x17, 0x2A), LinearGradientMode.ForwardDiagonal))
+            using (var br = new LinearGradientBrush(_rectHero, heroStart, heroEnd, LinearGradientMode.ForwardDiagonal))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.FillPath(br, path);
@@ -382,8 +391,8 @@ namespace Psylaunch.Shell
                 if (vx + vw < _btnMenu.Left - Theme.S(8))
                 {
                     var pill = new Rectangle(vx, hy + Theme.S(4), vw, Theme.S(20));
-                    Theme.DrawSurface(g, pill, Theme.S(10), Color.FromArgb(90, 249, 115, 22), null);
-                    TextRenderer.DrawText(g, ver, Theme.Caption, pill, Color.FromArgb(0xFF, 0xED, 0xD5), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                    Theme.DrawSurface(g, pill, Theme.S(10), pillBg, null);
+                    TextRenderer.DrawText(g, ver, Theme.Caption, pill, pillFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 }
             }
             hy += Theme.S(28);

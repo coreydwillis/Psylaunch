@@ -246,6 +246,17 @@
             "type": "string",
             "pattern": "^https://"
           }
+        },
+        "theme": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "accent": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "heroStart": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "heroEnd": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "pillBackground": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "pillForeground": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+          }
         }
       }
     },

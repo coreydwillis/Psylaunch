@@ -81,15 +81,52 @@ SHELL_CSS = b"""
 """
 
 
-def _load_css() -> None:
+def _is_hex_color(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 7 or value[0] != "#":
+        return False
+    return all(c in "0123456789abcdefABCDEF" for c in value[1:])
+
+
+def _load_css(product_theme: dict[str, str] | None = None) -> None:
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
     provider = Gtk.CssProvider()
     provider.load_from_data(SHELL_CSS)
-    display = Gdk.Display.get_default()
-    if display is not None:
+    Gtk.StyleContext.add_provider_for_display(
+        display,
+        provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+    )
+    if not product_theme:
+        return
+    overrides: list[str] = []
+    hero_start = product_theme.get("heroStart") if _is_hex_color(product_theme.get("heroStart")) else None
+    hero_end = product_theme.get("heroEnd") if _is_hex_color(product_theme.get("heroEnd")) else None
+    if hero_start or hero_end:
+        hs = hero_start or "#1b2838"
+        he = hero_end or "#0f172a"
+        overrides.append(f".psylaunch-hero {{ background-image: linear-gradient(125deg, {hs} 0%, {he} 100%); }}")
+    pill_bg = product_theme.get("pillBackground") if _is_hex_color(product_theme.get("pillBackground")) else None
+    pill_fg = product_theme.get("pillForeground") if _is_hex_color(product_theme.get("pillForeground")) else None
+    if pill_bg or pill_fg:
+        parts = []
+        if pill_bg:
+            parts.append(f"background-color: {pill_bg};")
+        if pill_fg:
+            parts.append(f"color: {pill_fg};")
+        overrides.append(f".psylaunch-pill {{ {' '.join(parts)} }}")
+    accent = product_theme.get("accent") if _is_hex_color(product_theme.get("accent")) else None
+    if accent:
+        overrides.append(f"@define-color accent_bg_color {accent};")
+        overrides.append(f"@define-color accent_color {accent};")
+    if overrides:
+        override_provider = Gtk.CssProvider()
+        override_provider.load_from_data("\n".join(overrides).encode("utf-8"))
         Gtk.StyleContext.add_provider_for_display(
             display,
-            provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            override_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
         )
 
 
@@ -1494,7 +1531,7 @@ class PsylaunchApp(Adw.Application):
         self.exit_code = 0
 
     def do_activate(self) -> None:
-        _load_css()
+        _load_css(self.session.manifest.product_theme)
         sm = Adw.StyleManager.get_default()
         if self.theme == "dark":
             sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)

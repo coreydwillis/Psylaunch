@@ -541,4 +541,75 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertTrue(resChoices.last?.label.contains("unavailable on this display") == true)
         }
     }
+
+    func testPsyNetFilesAndProductTheme() throws {
+        let goldenDir = repoRoot.appendingPathComponent("tests/golden")
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        let now = fmt.date(from: "2027-01-01T05:01:00Z")!
+
+        func loadGolden(_ name: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: goldenDir.appendingPathComponent(name))
+            return try JSONSerialization.jsonObject(with: data, options: []) as! [String: Any]
+        }
+
+        let validSession = try loadGolden("psynet_session_valid.json")
+        let oldSession = try loadGolden("psynet_session_old.json")
+        let validStatus = try loadGolden("psynet_status_valid.json")
+        let incompleteStatus = try loadGolden("psynet_status_incomplete.json")
+        let unknownVerStatus = try loadGolden("psynet_status_unknown_version.json")
+
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+            let written = try PsyNetFiles.writeSession(dataDir: dataDir, session: validSession)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: written.path))
+            let loaded = PsyNetFiles.readSession(dataDir: dataDir, now: now)
+            XCTAssertEqual(loaded?["gameId"] as? String, "skyline")
+            XCTAssertTrue(PsyNetFiles.deleteSession(dataDir: dataDir))
+            XCTAssertFalse(PsyNetFiles.deleteSession(dataDir: dataDir))
+
+            try JSONSerialization.data(withJSONObject: oldSession).write(to: dataDir.appendingPathComponent(PsyNetFiles.sessionFilename))
+            XCTAssertNil(PsyNetFiles.readSession(dataDir: dataDir, now: now))
+
+            var badPw = validSession
+            badPw["room"] = ["name": "Room", "password": "secret"]
+            XCTAssertThrowsError(try PsyNetFiles.writeSession(dataDir: dataDir, session: badPw))
+            try JSONSerialization.data(withJSONObject: badPw).write(to: dataDir.appendingPathComponent(PsyNetFiles.sessionFilename))
+            XCTAssertNil(PsyNetFiles.readSession(dataDir: dataDir, now: now))
+
+            let oversized = "{" + String(repeating: " ", count: PsyNetFiles.maxBytes) + "}"
+            try oversized.data(using: .utf8)!.write(to: dataDir.appendingPathComponent(PsyNetFiles.sessionFilename))
+            XCTAssertNil(PsyNetFiles.readSession(dataDir: dataDir, now: now))
+
+            try JSONSerialization.data(withJSONObject: validStatus).write(to: dataDir.appendingPathComponent(PsyNetFiles.statusFilename))
+            let st = PsyNetFiles.readStatus(dataDir: dataDir, now: now)
+            XCTAssertEqual(st?["state"] as? String, "hosting")
+            XCTAssertNil(PsyNetFiles.readStatus(dataDir: dataDir, now: fmt.date(from: "2027-01-01T05:03:00Z")!))
+
+            for bad in [incompleteStatus, unknownVerStatus] {
+                try JSONSerialization.data(withJSONObject: bad).write(to: dataDir.appendingPathComponent(PsyNetFiles.statusFilename))
+                XCTAssertNil(PsyNetFiles.readStatus(dataDir: dataDir, now: now))
+            }
+
+            let gameDir = td.appendingPathComponent("themed")
+            try FileManager.default.copyItem(at: demoDir, to: gameDir)
+            let launcherURL = gameDir.appendingPathComponent("launcher.json")
+            var launcher = try JSONSerialization.jsonObject(with: Data(contentsOf: launcherURL), options: []) as! [String: Any]
+            var product = launcher["product"] as! [String: Any]
+            product["theme"] = [
+                "accent": "#2563eb",
+                "heroStart": "#1b2838",
+                "heroEnd": "#0f172a",
+                "pillBackground": "#431407",
+                "pillForeground": "#ffedd5"
+            ]
+            launcher["product"] = product
+            try JSONSerialization.data(withJSONObject: launcher, options: [.prettyPrinted]).write(to: launcherURL)
+            let themed = try ManifestLoader.load(manifestDir: gameDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            XCTAssertEqual(themed.productTheme["accent"], "#2563eb")
+            XCTAssertEqual(themed.productTheme["pillForeground"], "#ffedd5")
+        }
+    }
 }

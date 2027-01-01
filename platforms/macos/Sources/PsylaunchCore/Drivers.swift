@@ -1109,3 +1109,136 @@ public final class RuntimeSession {
         return LaunchPlan(executable: executable, args: args, cwd: cwd, env: env, preflightWarnings: warnings)
     }
 }
+
+public enum PsyNetFiles {
+    public static let sessionFilename = "psynet-session.json"
+    public static let statusFilename = "psynet-status.json"
+    public static let maxBytes = 65536
+    public static let sessionTtlSeconds: TimeInterval = 300
+    public static let statusTtlSeconds: TimeInterval = 60
+    public static let validRoles: Set<String> = ["host", "join"]
+    public static let validStates: Set<String> = ["idle", "connecting", "in_room", "hosting", "error", "disconnected"]
+
+    private static let boolType = type(of: NSNumber(value: true))
+
+    private static func strictInt(_ value: Any?) -> Int? {
+        guard let v = value else { return nil }
+        if v is Bool { return nil }
+        if let n = v as? NSNumber {
+            if type(of: n) == boolType { return nil }
+            let d = n.doubleValue
+            if d.rounded() != d { return nil }
+            return n.intValue
+        }
+        return v as? Int
+    }
+
+    private static func hasSensitiveKey(_ obj: Any) -> Bool {
+        if let dict = obj as? [String: Any] {
+            for (k, v) in dict {
+                let kl = k.lowercased()
+                if kl != "haspassword" && (kl.contains("password") || kl.contains("passcode") || kl.contains("secret") || kl.contains("token")) {
+                    return true
+                }
+                if hasSensitiveKey(v) { return true }
+            }
+        } else if let arr = obj as? [Any] {
+            for item in arr {
+                if hasSensitiveKey(item) { return true }
+            }
+        }
+        return false
+    }
+
+    private static func parseUtc(_ raw: Any?) -> Date? {
+        guard let s = raw as? String else { return nil }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let fmtFrac = ISO8601DateFormatter()
+        fmtFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fmtFrac.date(from: trimmed) { return d }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt.date(from: trimmed)
+    }
+
+    public static func validateSession(_ doc: Any?, maxAgeSeconds: TimeInterval = sessionTtlSeconds, now: Date = Date()) -> [String: Any]? {
+        guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
+        guard strictInt(dict["schemaVersion"]) == 1 else { return nil }
+        guard let gameId = dict["gameId"] as? String, !gameId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let pv = strictInt(dict["protocolVersion"]), pv >= 1 else { return nil }
+        guard let role = dict["role"] as? String, validRoles.contains(role) else { return nil }
+        guard let server = dict["server"] as? [String: Any] else { return nil }
+        guard let host = server["host"] as? String, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let port = strictInt(server["port"]), port >= 1 && port <= 65535 else { return nil }
+        guard dict["room"] is [String: Any] else { return nil }
+        guard let created = parseUtc(dict["createdAtUtc"]) else { return nil }
+        if maxAgeSeconds > 0 && now.timeIntervalSince(created) > maxAgeSeconds {
+            return nil
+        }
+        return dict
+    }
+
+    public static func validateStatus(_ doc: Any?, maxAgeSeconds: TimeInterval = statusTtlSeconds, now: Date = Date()) -> [String: Any]? {
+        guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
+        guard strictInt(dict["schemaVersion"]) == 1 else { return nil }
+        guard let state = dict["state"] as? String, validStates.contains(state) else { return nil }
+        guard let players = strictInt(dict["players"]), players >= 0 else { return nil }
+        guard let maxPlayers = strictInt(dict["maxPlayers"]), maxPlayers >= 1 else { return nil }
+        guard let updated = parseUtc(dict["updatedAtUtc"]) else { return nil }
+        if maxAgeSeconds > 0 && now.timeIntervalSince(updated) > maxAgeSeconds {
+            return nil
+        }
+        return dict
+    }
+
+    @discardableResult
+    public static func writeSession(dataDir: URL, session: [String: Any]) throws -> URL {
+        guard validateSession(session, maxAgeSeconds: 0) != nil else {
+            throw NSError(domain: "PsyNetFiles", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid psynet-session.json payload"])
+        }
+        let data = try JSONSerialization.data(withJSONObject: session, options: [.prettyPrinted, .sortedKeys])
+        guard var text = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "PsyNetFiles", code: 2, userInfo: [NSLocalizedDescriptionKey: "UTF-8 encoding failed"])
+        }
+        text += "\n"
+        guard text.utf8.count <= maxBytes else {
+            throw NSError(domain: "PsyNetFiles", code: 3, userInfo: [NSLocalizedDescriptionKey: "psynet-session.json exceeds 65536 byte limit"])
+        }
+        let target = dataDir.appendingPathComponent(sessionFilename)
+        try AtomicFiles.writeText(text, to: target)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        return target
+    }
+
+    private static func readBoundedJson(_ url: URL) -> Any? {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path) else { return nil }
+        if (attrs[.type] as? FileAttributeType) == .typeSymbolicLink { return nil }
+        if let size = attrs[.size] as? NSNumber, size.intValue > maxBytes { return nil }
+        guard let data = try? Data(contentsOf: url), data.count <= maxBytes else { return nil }
+        return try? JSONSerialization.jsonObject(with: data, options: [])
+    }
+
+    public static func readSession(dataDir: URL, maxAgeSeconds: TimeInterval = sessionTtlSeconds, now: Date = Date()) -> [String: Any]? {
+        let raw = readBoundedJson(dataDir.appendingPathComponent(sessionFilename))
+        return validateSession(raw, maxAgeSeconds: maxAgeSeconds, now: now)
+    }
+
+    @discardableResult
+    public static func deleteSession(dataDir: URL) -> Bool {
+        let target = dataDir.appendingPathComponent(sessionFilename)
+        guard FileManager.default.fileExists(atPath: target.path) else { return false }
+        do {
+            try FileManager.default.removeItem(at: target)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public static func readStatus(dataDir: URL, maxAgeSeconds: TimeInterval = statusTtlSeconds, now: Date = Date()) -> [String: Any]? {
+        let raw = readBoundedJson(dataDir.appendingPathComponent(statusFilename))
+        return validateStatus(raw, maxAgeSeconds: maxAgeSeconds, now: now)
+    }
+}

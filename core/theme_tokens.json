@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "colors": {
+    "light": {
+      "window": "#F3F3F3",
+      "surface": "#FFFFFF",
+      "surfaceAlt": "#EAEAEA",
+      "card": "#FFFFFF",
+      "border": "#D1D1D1",
+      "divider": "#E0E0E0",
+      "textPrimary": "#1A1A1A",
+      "textSecondary": "#525252",
+      "onAccent": "#FFFFFF",
+      "accent": "#005FB8",
+      "accentHover": "#0052A0",
+      "accentPressed": "#004485",
+      "heroStart": "#1A2E4C",
+      "heroEnd": "#284B73",
+      "heroText": "#FFFFFF",
+      "heroSubtext": "#D6E4F5",
+      "pillBackground": "#E1EFFA",
+      "pillForeground": "#0A4275",
+      "focusRing": "#005FB8",
+      "good": "#0E6F2D",
+      "warn": "#8A5300",
+      "bad": "#B71C1C"
+    },
+    "dark": {
+      "window": "#1C1C1C",
+      "surface": "#252526",
+      "surfaceAlt": "#2D2D30",
+      "card": "#252526",
+      "border": "#3E3E42",
+      "divider": "#333337",
+      "textPrimary": "#F5F5F5",
+      "textSecondary": "#B8B8B8",
+      "onAccent": "#0A0A0A",
+      "accent": "#60CDFF",
+      "accentHover": "#7AD5FF",
+      "accentPressed": "#42BFEF",
+      "heroStart": "#162438",
+      "heroEnd": "#223A58",
+      "heroText": "#FFFFFF",
+      "heroSubtext": "#C8DDF2",
+      "pillBackground": "#1F3B57",
+      "pillForeground": "#D9EEFF",
+      "focusRing": "#60CDFF",
+      "good": "#57D17E",
+      "warn": "#F4B942",
+      "bad": "#FF8080"
+    },
+    "highContrast": {
+      "window": "#000000",
+      "surface": "#000000",
+      "surfaceAlt": "#0F0F0F",
+      "card": "#000000",
+      "border": "#FFFFFF",
+      "divider": "#FFFFFF",
+      "textPrimary": "#FFFFFF",
+      "textSecondary": "#E5E5E5",
+      "onAccent": "#000000",
+      "accent": "#1AEBFF",
+      "accentHover": "#70F3FF",
+      "accentPressed": "#00C8DB",
+      "heroStart": "#000000",
+      "heroEnd": "#000000",
+      "heroText": "#FFFFFF",
+      "heroSubtext": "#FFFFFF",
+      "pillBackground": "#FFFFFF",
+      "pillForeground": "#000000",
+      "focusRing": "#FFFF00",
+      "good": "#6CFF6C",
+      "warn": "#FFFF00",
+      "bad": "#FF7A7A"
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "radius": {
+    "sm": 4,
+    "md": 8,
+    "lg": 12,
+    "pill": 999
+  },
+  "typography": {
+    "caption": 11,
+    "body": 13,
+    "bodyStrong": 13,
+    "subtitle": 15,
+    "title": 18,
+    "heroTitle": 22
+  },
+  "focusRing": {
+    "width": 2,
+    "offset": 2
+  }
+}

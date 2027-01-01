@@ -981,6 +981,84 @@ namespace PsylaunchTests
             Console.WriteLine("PASS display_modes_and_controller_prompts");
         }
 
+        static void CopyDirectory(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string f in Directory.GetFiles(src))
+                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+            foreach (string d in Directory.GetDirectories(src))
+                CopyDirectory(d, Path.Combine(dst, Path.GetFileName(d)));
+        }
+
+        static void TestPsyNetFilesAndProductTheme(string root, string demoDir, string stdPath)
+        {
+            string goldenDir = Path.Combine(root, "tests", "golden");
+            var now = new DateTimeOffset(2027, 1, 1, 5, 1, 0, TimeSpan.Zero);
+            var validSession = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(Path.Combine(goldenDir, "psynet_session_valid.json"), Encoding.UTF8));
+            var oldSession = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(Path.Combine(goldenDir, "psynet_session_old.json"), Encoding.UTF8));
+            var validStatus = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(Path.Combine(goldenDir, "psynet_status_valid.json"), Encoding.UTF8));
+            string incompleteRaw = File.ReadAllText(Path.Combine(goldenDir, "psynet_status_incomplete.json"), Encoding.UTF8);
+            string unknownVerRaw = File.ReadAllText(Path.Combine(goldenDir, "psynet_status_unknown_version.json"), Encoding.UTF8);
+
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                Directory.CreateDirectory(dataDir);
+
+                string written = PsyNetFiles.WriteSession(dataDir, validSession);
+                Assert(File.Exists(written), "WriteSession did not create psynet-session.json");
+                var loaded = PsyNetFiles.ReadSession(dataDir, PsyNetFiles.SessionTtlSeconds, now);
+                Assert(loaded != null && (string)loaded["gameId"] == "skyline", "ReadSession mismatch");
+                Assert(PsyNetFiles.DeleteSession(dataDir), "DeleteSession should return true");
+                Assert(!PsyNetFiles.DeleteSession(dataDir), "DeleteSession should return false when missing");
+
+                File.WriteAllText(Path.Combine(dataDir, PsyNetFiles.SessionFilename), MiniJson.Write(oldSession, false), Encoding.UTF8);
+                Assert(PsyNetFiles.ReadSession(dataDir, PsyNetFiles.SessionTtlSeconds, now) == null, "stale session should be rejected");
+
+                var badPw = new Dictionary<string, object>(validSession, StringComparer.Ordinal);
+                badPw["room"] = new Dictionary<string, object>(StringComparer.Ordinal) { { "name", "Room" }, { "password", "secret" } };
+                bool threw = false;
+                try { PsyNetFiles.WriteSession(dataDir, badPw); }
+                catch (ArgumentException) { threw = true; }
+                Assert(threw, "WriteSession should reject password keys");
+                File.WriteAllText(Path.Combine(dataDir, PsyNetFiles.SessionFilename), MiniJson.Write(badPw, false), Encoding.UTF8);
+                Assert(PsyNetFiles.ReadSession(dataDir, PsyNetFiles.SessionTtlSeconds, now) == null, "ReadSession should reject password keys");
+
+                File.WriteAllText(Path.Combine(dataDir, PsyNetFiles.SessionFilename), "{" + new string(' ', PsyNetFiles.MaxBytes) + "}", Encoding.UTF8);
+                Assert(PsyNetFiles.ReadSession(dataDir, PsyNetFiles.SessionTtlSeconds, now) == null, "oversized session should be rejected");
+
+                File.WriteAllText(Path.Combine(dataDir, PsyNetFiles.StatusFilename), File.ReadAllText(Path.Combine(goldenDir, "psynet_status_valid.json"), Encoding.UTF8), Encoding.UTF8);
+                var st = PsyNetFiles.ReadStatus(dataDir, PsyNetFiles.StatusTtlSeconds, now);
+                Assert(st != null && (string)st["state"] == "hosting", "ReadStatus mismatch");
+                Assert(PsyNetFiles.ReadStatus(dataDir, PsyNetFiles.StatusTtlSeconds, new DateTimeOffset(2027, 1, 1, 5, 3, 0, TimeSpan.Zero)) == null, "stale status should be rejected");
+
+                foreach (string badRaw in new[] { incompleteRaw, unknownVerRaw })
+                {
+                    File.WriteAllText(Path.Combine(dataDir, PsyNetFiles.StatusFilename), badRaw, Encoding.UTF8);
+                    Assert(PsyNetFiles.ReadStatus(dataDir, PsyNetFiles.StatusTtlSeconds, now) == null, "invalid status should be rejected");
+                }
+
+                string gameDir = Path.Combine(td, "themed");
+                CopyDirectory(demoDir, gameDir);
+                string launcherPath = Path.Combine(gameDir, "launcher.json");
+                var launcher = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(launcherPath, Encoding.UTF8));
+                var product = (IDictionary<string, object>)launcher["product"];
+                product["theme"] = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "accent", "#2563eb" },
+                    { "heroStart", "#1b2838" },
+                    { "heroEnd", "#0f172a" },
+                    { "pillBackground", "#431407" },
+                    { "pillForeground", "#ffedd5" },
+                };
+                File.WriteAllText(launcherPath, MiniJson.Write(launcher, true), Encoding.UTF8);
+                var themed = ManifestLoader.Load(gameDir, "windows", "native", stdPath);
+                Assert(themed.ProductTheme["accent"] == "#2563eb", "ProductTheme accent mismatch");
+                Assert(themed.ProductTheme["pillForeground"] == "#ffedd5", "ProductTheme pillForeground mismatch");
+            });
+            Console.WriteLine("PASS psynet_files_and_product_theme");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1016,6 +1094,7 @@ namespace PsylaunchTests
                 TestPhase3Lifecycle(root, stdPath);
                 TestLaunchContextSecretsAndUpdateCheckThrottle(demoDir, stdPath);
                 TestDisplayModesAndControllerPrompts(demoDir, stdPath);
+                TestPsyNetFilesAndProductTheme(root, demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

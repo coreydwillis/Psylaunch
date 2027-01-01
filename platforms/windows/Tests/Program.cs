@@ -949,10 +949,10 @@ namespace PsylaunchTests
             Assert(emptyVals.Count == 1 && emptyVals[0] == "auto", "Empty display modes mismatch");
 
             var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
-            manifest.Capabilities["controllerPrompts"] = new List<object>
+            manifest.ControllerPrompts = new List<ChoiceOption>
             {
-                new Dictionary<string, object>(StringComparer.Ordinal) { { "value", "xbox" }, { "label", "Xbox" } },
-                new Dictionary<string, object>(StringComparer.Ordinal) { { "value", "playstation" }, { "label", "PlayStation" } },
+                new ChoiceOption { Value = "xbox", Label = "Xbox" },
+                new ChoiceOption { Value = "playstation", Label = "PlayStation" },
             };
             WithTempDir(td =>
             {

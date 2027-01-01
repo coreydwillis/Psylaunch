@@ -151,6 +151,7 @@ namespace Psylaunch
         public Dictionary<string, string> Editions { get; set; }
         public HomeSpec Home { get; set; }
         public HostingSpec Hosting { get; set; }
+        public List<ChoiceOption> ControllerPrompts { get; set; }
 
         public bool CapabilityEnabled(string name)
         {
@@ -679,6 +680,31 @@ namespace Psylaunch
                 });
             }
 
+            var controllerPrompts = new List<ChoiceOption>();
+            var rawPrompts = GetList(capabilities, "controllerPrompts");
+            if (rawPrompts != null)
+            {
+                foreach (var optObj in rawPrompts)
+                {
+                    var opt = optObj as IDictionary<string, object>;
+                    if (opt == null || !MatchesContext(opt, platform, environment)) continue;
+                    string lk = GetString(opt, "labelKey", null);
+                    string lbl;
+                    if (!string.IsNullOrEmpty(lk))
+                    {
+                        List<string> pKws;
+                        lbl = StringEntry(lk, strings, stdStrings, false, out pKws);
+                    }
+                    else
+                    {
+                        lbl = GetString(opt, "label", "");
+                    }
+                    object optVal;
+                    opt.TryGetValue("value", out optVal);
+                    controllerPrompts.Add(new ChoiceOption { Value = optVal, Label = string.IsNullOrEmpty(lbl) ? (optVal == null ? "" : optVal.ToString()) : lbl });
+                }
+            }
+
             return new ResolvedManifest
             {
                 ManifestDir = root,
@@ -700,6 +726,7 @@ namespace Psylaunch
                 Editions = editions,
                 Home = homeSpec,
                 Hosting = hostingSpec,
+                ControllerPrompts = controllerPrompts,
             };
         }
 

@@ -808,25 +808,12 @@ namespace Psylaunch
                     string sv = Convert.ToString(c.Value, CultureInfo.InvariantCulture);
                     if (!string.IsNullOrEmpty(sv)) seen.Add(sv);
                 }
-                object cpObj;
-                var extra = Manifest.Capabilities != null && Manifest.Capabilities.TryGetValue("controllerPrompts", out cpObj)
-                    ? cpObj as IList<object> : null;
-                if (extra != null)
+                if (Manifest.ControllerPrompts != null)
                 {
-                    foreach (var item in extra)
+                    foreach (var opt in Manifest.ControllerPrompts)
                     {
-                        var d = item as IDictionary<string, object>;
-                        if (d == null) continue;
-                        object vo, lo, lko;
-                        string val = d.TryGetValue("value", out vo) ? vo as string : null;
-                        if (string.IsNullOrEmpty(val) || !seen.Add(val)) continue;
-                        string lbl = d.TryGetValue("label", out lo) ? lo as string : "";
-                        if (string.IsNullOrEmpty(lbl) && d.TryGetValue("labelKey", out lko) && lko is string)
-                        {
-                            string lk = (string)lko;
-                            if (Manifest.UiStrings != null && Manifest.UiStrings.ContainsKey(lk)) lbl = Manifest.UiStrings[lk];
-                        }
-                        outList.Add(new ChoiceOption { Value = val, Label = string.IsNullOrEmpty(lbl) ? val : lbl });
+                        string val = Convert.ToString(opt.Value, CultureInfo.InvariantCulture);
+                        if (!string.IsNullOrEmpty(val) && seen.Add(val)) outList.Add(opt);
                     }
                 }
                 object adapterFlagObj;

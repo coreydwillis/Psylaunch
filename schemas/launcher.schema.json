@@ -314,6 +314,9 @@
             "$ref": "#/$defs/choiceOption"
           }
         },
+        "controllerPromptsFromAdapter": {
+          "type": "boolean"
+        },
         "mods": {
           "type": "object",
           "additionalProperties": false,

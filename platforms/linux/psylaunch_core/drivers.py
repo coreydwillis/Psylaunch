@@ -481,6 +481,7 @@ def detect_linux_monitors() -> list[MonitorInfo]:
 
         disp = Gdk.Display.get_default()
         if disp is not None:
+            primary = disp.get_primary_monitor() if hasattr(disp, "get_primary_monitor") else None
             mons = disp.get_monitors()
             for i in range(mons.get_n_items()):
                 m = mons.get_item(i)
@@ -488,12 +489,13 @@ def detect_linux_monitors() -> list[MonitorInfo]:
                     continue
                 geom = m.get_geometry()
                 scale = float(m.get_scale_factor() or 1.0)
+                is_prim = (m == primary) if primary is not None else (i == 0)
                 monitors.append(
                     MonitorInfo(
                         width=int(geom.width),
                         height=int(geom.height),
                         scale_factor=scale,
-                        is_primary=(i == 0),
+                        is_primary=is_prim,
                     )
                 )
     except Exception:
@@ -602,17 +604,11 @@ class RuntimeSession:
         if ctrl.dynamic_source == "controller_prompts":
             out = list(ctrl.choices)
             seen = {c.value for c in out}
-            for raw in self.manifest.capabilities.get("controllerPrompts") or []:
-                if not isinstance(raw, dict):
-                    continue
-                val = str(raw.get("value") or "")
-                if not val or val in seen:
-                    continue
-                lbl = str(raw.get("label") or "")
-                if not lbl and raw.get("labelKey"):
-                    lbl = self.manifest.ui_strings.get(str(raw["labelKey"]), val)
-                seen.add(val)
-                out.append(ChoiceOption(value=val, label=lbl or val))
+            for opt in self.manifest.controller_prompts:
+                val = str(opt.value or "")
+                if val and val not in seen:
+                    seen.add(val)
+                    out.append(opt)
             if self.adapter_runner is not None and self.manifest.capabilities.get("controllerPromptsFromAdapter"):
                 if self._adapter_prompt_packs is None:
                     self._adapter_prompt_packs = []

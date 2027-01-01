@@ -535,14 +535,27 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         # No display
         self.assertEqual([c.value for c in build_display_mode_choices([])], ["auto"])
 
-        # Saved unavailable resolution preserved without overwriting
-        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
-        manifest.capabilities["controllerPrompts"] = [
-            {"value": "xbox", "label": "Xbox"},
-            {"value": "playstation", "label": "PlayStation"},
-        ]
+        # Saved unavailable resolution preserved without overwriting + manifest controllerPrompts with labelKey & platform filtering
         with tempfile.TemporaryDirectory() as td:
+            import shutil
+
             root = Path(td)
+            m_dir = root / "game_manifest"
+            shutil.copytree(DEMO_DIR, m_dir)
+            lj = json.loads((m_dir / "launcher.json").read_text(encoding="utf-8"))
+            lj["capabilities"]["controllerPrompts"] = [
+                {"value": "xbox", "labelKey": "opt.prompts.xbox"},
+                {"value": "playstation", "labelKey": "opt.prompts.ps", "platforms": ["linux", "macos"]},
+                {"value": "win_only", "labelKey": "opt.prompts.win", "platforms": ["windows"]},
+            ]
+            (m_dir / "launcher.json").write_text(json.dumps(lj), encoding="utf-8")
+            sj = json.loads((m_dir / "strings.json").read_text(encoding="utf-8"))
+            sj["strings"]["opt.prompts.xbox"] = "Xbox Prompts"
+            sj["strings"]["opt.prompts.ps"] = "PlayStation Prompts"
+            sj["strings"]["opt.prompts.win"] = "Windows Only"
+            (m_dir / "strings.json").write_text(json.dumps(sj), encoding="utf-8")
+
+            manifest = load_manifest(m_dir, platform="linux", environment="native")
             data_dir = root / "data"
             game_dir = root / "game"
             data_dir.mkdir()
@@ -579,8 +592,8 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                 action_id=None,
                 keywords=(),
             )
-            prompt_vals = [c.value for c in session.resolve_choices(prompt_ctrl)]
-            self.assertEqual(prompt_vals, ["auto", "xbox", "playstation"])
+            prompts = session.resolve_choices(prompt_ctrl)
+            self.assertEqual([(c.value, c.label) for c in prompts], [("auto", "Automatic"), ("xbox", "Xbox Prompts"), ("playstation", "PlayStation Prompts")])
 
 
 if __name__ == "__main__":

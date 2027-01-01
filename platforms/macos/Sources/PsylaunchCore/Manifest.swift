@@ -192,6 +192,7 @@ public struct ResolvedManifest {
     public let editions: [String: String]
     public let home: HomeSpec
     public let hosting: HostingSpec?
+    public let controllerPrompts: [ChoiceOption]
 
     public func capabilityEnabled(_ name: String) -> Bool {
         guard let entry = capabilities[name] as? [String: Any] else { return false }
@@ -506,6 +507,20 @@ public enum ManifestLoader {
             ))
         }
 
+        var controllerPrompts: [ChoiceOption] = []
+        if let rawPrompts = capabilities["controllerPrompts"] as? [[String: Any]] {
+            for opt in rawPrompts {
+                guard matchesContext(opt, platform: platform, environment: environment) else { continue }
+                let lbl: String
+                if let lk = opt["labelKey"] as? String, !lk.isEmpty {
+                    lbl = stringEntry(lk, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                } else {
+                    lbl = (opt["label"] as? String) ?? String(describing: opt["value"] ?? "")
+                }
+                controllerPrompts.append(ChoiceOption(value: opt["value"] ?? NSNull(), label: lbl))
+            }
+        }
+
         return ResolvedManifest(
             manifestDir: root,
             platform: platform,
@@ -525,7 +540,8 @@ public enum ManifestLoader {
             productIconURL: productIconURL,
             editions: editions,
             home: homeSpec,
-            hosting: hostingSpec
+            hosting: hostingSpec,
+            controllerPrompts: controllerPrompts
         )
     }
 

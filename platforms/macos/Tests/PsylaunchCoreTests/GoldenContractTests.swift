@@ -537,7 +537,7 @@ final class GoldenContractTests: XCTestCase {
             session.enableSystemDynamicChoices(monitors: [MonitorInfo(width: 1920, height: 1080, scaleFactor: 1.0, isPrimary: true)])
             let resChoices = session.resolveChoices(manifest.controlsById["resolution"]!)
             XCTAssertEqual(session.getValue("resolution") as? String, "3440x1440")
-            XCTAssertEqual(resChoices.last?.value, "3440x1440")
+            XCTAssertEqual(resChoices.last?.value as? String, "3440x1440")
             XCTAssertTrue(resChoices.last?.label.contains("unavailable on this display") == true)
         }
     }

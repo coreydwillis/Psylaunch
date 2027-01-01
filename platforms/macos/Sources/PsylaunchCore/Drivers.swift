@@ -601,14 +601,9 @@ public final class RuntimeSession {
         if ctrl.dynamicSource == "controller_prompts" {
             var out = ctrl.choices
             var seen = Set(out.compactMap { $0.value as? String })
-            if let extra = manifest.capabilities["controllerPrompts"] as? [[String: Any]] {
-                for raw in extra {
-                    guard let val = raw["value"] as? String, !val.isEmpty, seen.insert(val).inserted else { continue }
-                    var lbl = (raw["label"] as? String) ?? ""
-                    if lbl.isEmpty, let lk = raw["labelKey"] as? String {
-                        lbl = manifest.uiStrings[lk] ?? val
-                    }
-                    out.append(ChoiceOption(value: val, label: lbl.isEmpty ? val : lbl))
+            for opt in manifest.controllerPrompts {
+                if let val = opt.value as? String, !val.isEmpty, seen.insert(val).inserted {
+                    out.append(opt)
                 }
             }
             if let runner = adapterRunner, JsonValues.asBool(manifest.capabilities["controllerPromptsFromAdapter"]) == true {

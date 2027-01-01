@@ -53,10 +53,13 @@ Formal schemas live in [schemas/game-adapter.schema.json](../schemas/game-adapte
 | `detect_game` | Find installs outside standard store rules | `detectGameResult` (`candidates[]`) |
 | `verify_edition` | Classify copy (`supported`, `compatible`, `unsupported`, `unknown`) and list missing files | `verifyEditionResult` |
 | `prepare_install` | Run post-unpack patching, mod setup or static recompilation with live progress | NDJSON `prepareInstallEvent` |
-| `on_setting_changed` | Handle custom side effects (for example patching Lua profiles or installing prompt packs) | `onSettingChangedResult` |
+| `read_settings` | Optional hook returning `{ "settings": { key: value } }` for `adapter_managed` controls on startup | `readSettingsResult` (`settings{}`) |
+| `on_setting_changed` | Handle custom side effects on edit and during *Restore Defaults* | `onSettingChangedResult` |
 | `run_action` | Execute button callbacks from `action_row` controls | `runActionResult` |
 | `build_launch_plan` | Produce final `{ executable, args, cwd, env, preflightWarnings }` | `buildLaunchPlanResult` |
 
+Older adapters that do not implement `read_settings` fall back to manifest defaults for `adapter_managed` controls.
+
 ### Secret Redaction
 - Never echo values of `secret` controls (such as room passwords or API tokens) back in `stdout` messages, `stderr` logs, `preflightWarnings` or Problem Reports.
-- Redact sensitive keys (`password`, `token`, `secret`, `api_key`, `authorization`) and user home directories before storing diagnostic logs.
+- Redact sensitive keys (`password`, `token`, `secret`, `api_key`, `authorization`, `room_code`, `invite`) and user home directories before storing diagnostic logs.

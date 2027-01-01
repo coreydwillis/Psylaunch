@@ -1,6 +1,6 @@
 """Core non-UI runtime for Psylaunch on Linux (Python 3.12 stdlib only)."""
 from .adapter import AdapterError, AdapterResult, GameAdapterRunner, LaunchPlan, redact_text
-from .drivers import IniDriver, JsonStoreDriver, RuntimeSession, apply_migrations, resolve_launch_executable
+from .drivers import IniDriver, JsonStoreDriver, LauncherState, RuntimeSession, apply_migrations, resolve_launch_executable
 from .manifest import (
     ChoiceOption,
     ControlSpec,

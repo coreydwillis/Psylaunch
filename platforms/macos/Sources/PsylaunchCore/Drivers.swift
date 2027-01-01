@@ -350,12 +350,65 @@ public final class IniDriver {
     }
 }
 
+public final class LauncherState {
+    public let url: URL
+    public private(set) var gameDir: String = ""
+    public private(set) var appearance: String = "system"
+    public private(set) var updateChannel: String = "stable"
+    public private(set) var lastUpdateCheckUtc: String = ""
+
+    public init(dataDir: URL) {
+        self.url = dataDir.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("launcher-state.json")
+        load()
+    }
+
+    public func load() {
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        if let gd = raw["gameDir"] as? String { gameDir = gd }
+        if let app = raw["appearance"] as? String, ["system", "light", "dark"].contains(app) { appearance = app }
+        if let ch = raw["updateChannel"] as? String, ["stable", "prerelease"].contains(ch) { updateChannel = ch }
+        if let lu = raw["lastUpdateCheckUtc"] as? String { lastUpdateCheckUtc = lu }
+    }
+
+    public func save() throws {
+        let payload: [String: Any] = [
+            "schemaVersion": 1,
+            "gameDir": gameDir,
+            "appearance": appearance,
+            "updateChannel": updateChannel,
+            "lastUpdateCheckUtc": lastUpdateCheckUtc,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+        let text = String(decoding: data, as: UTF8.self) + "\n"
+        try AtomicFiles.writeText(text, to: url)
+    }
+
+    public func setGameDir(_ path: String, save: Bool = true) {
+        gameDir = path
+        if save { try? self.save() }
+    }
+
+    public func setAppearance(_ value: String, save: Bool = true) throws {
+        appearance = ["system", "light", "dark"].contains(value) ? value : "system"
+        if save { try self.save() }
+    }
+
+    public func setUpdateChannel(_ value: String, save: Bool = true) throws {
+        updateChannel = ["stable", "prerelease"].contains(value) ? value : "stable"
+        if save { try self.save() }
+    }
+}
+
 public final class RuntimeSession {
     public let manifest: ResolvedManifest
     public let dataDir: URL
     public private(set) var gameDir: URL
     public let jsonStore: JsonStoreDriver
     public let adapterRunner: GameAdapterRunner?
+    public let launcherState: LauncherState
     private var iniDrivers: [URL: IniDriver] = [:]
     private var memory: [String: Any] = [:]
 
@@ -365,7 +418,7 @@ public final class RuntimeSession {
         self.gameDir = gameDir.standardizedFileURL.resolvingSymlinksInPath()
         self.adapterRunner = adapterRunner
         try FileManager.default.createDirectory(at: self.dataDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: self.gameDir, withIntermediateDirectories: true)
+        self.launcherState = LauncherState(dataDir: self.dataDir)
 
         let schema = manifest.settingsSchema
         let storeRel = (schema["storeFile"] as? String) ?? "settings.json"
@@ -373,11 +426,42 @@ public final class RuntimeSession {
         let version = JsonValues.asInt(schema["version"]) ?? 1
         let migrations = (schema["migrations"] as? [[String: Any]]) ?? []
         self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
+        loadAdapterManagedSettings()
     }
 
-    public func setGameDir(_ url: URL) {
+    private func loadAdapterManagedSettings() {
+        guard let runner = adapterRunner else { return }
+        var managed: [String: ControlSpec] = [:]
+        for ctrl in manifest.controlsById.values {
+            guard let bind = ctrl.bind,
+                  (bind["driver"] as? String) == "adapter",
+                  ((bind["storage"] as? String) ?? "memory") == "adapter_managed",
+                  ctrl.type != "secret" else { continue }
+            let key = (bind["settingKey"] as? String) ?? ctrl.id
+            managed[key] = ctrl
+        }
+        guard !managed.isEmpty else { return }
+        if let res = try? runner.invoke(
+            hook: "read_settings",
+            gameDir: gameDir.path,
+            dataDir: dataDir.path,
+            settings: [:],
+            payload: ["settingKeys": managed.keys.sorted()]
+        ), res.ok, let values = res.result?["settings"] as? [String: Any] {
+            for (key, ctrl) in managed {
+                if let val = values[key] {
+                    memory[ctrl.id] = val
+                }
+            }
+        }
+    }
+
+    public func setGameDir(_ url: URL, persist: Bool = true) {
         self.gameDir = url.standardizedFileURL.resolvingSymlinksInPath()
         self.iniDrivers.removeAll()
+        if persist {
+            launcherState.setGameDir(self.gameDir.path)
+        }
     }
 
     public static func resolveLaunchExecutable(_ executable: String, cwd: String) -> URL {
@@ -439,6 +523,8 @@ public final class RuntimeSession {
     public func getValue(_ controlId: String) -> Any? {
         guard let ctrl = manifest.controlsById[controlId] else { return nil }
         guard let bind = ctrl.bind else {
+            if controlId == "appearance" { return launcherState.appearance }
+            if controlId == "update_channel" { return launcherState.updateChannel }
             return memory[controlId] ?? ctrl.defaultValue
         }
         let driver = (bind["driver"] as? String) ?? ""
@@ -455,6 +541,12 @@ public final class RuntimeSession {
         }
         if driver == "launcher_json", let key = bind["key"] as? String {
             return jsonStore.get(key, fallback: ctrl.defaultValue)
+        }
+        if driver == "launch_plan" {
+            if JsonValues.asBool(bind["ephemeral"]) != true {
+                return jsonStore.get("launch_plan.\(controlId)", fallback: ctrl.defaultValue)
+            }
+            return memory[controlId] ?? ctrl.defaultValue
         }
         if driver == "ini",
            let file = bind["file"] as? String,
@@ -473,6 +565,14 @@ public final class RuntimeSession {
             throw ManifestError("Unknown control id: \(controlId)")
         }
         guard let bind = ctrl.bind else {
+            if controlId == "appearance" {
+                try launcherState.setAppearance((value as? String) ?? "system", save: save)
+                return
+            }
+            if controlId == "update_channel" {
+                try launcherState.setUpdateChannel((value as? String) ?? "stable", save: save)
+                return
+            }
             if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
             return
         }
@@ -510,6 +610,14 @@ public final class RuntimeSession {
             let eph = JsonValues.asBool(bind["ephemeral"]) == true
             jsonStore.set(key, value: value, ephemeral: eph)
             if save && !eph { try jsonStore.save() }
+        } else if driver == "launch_plan" {
+            let eph = JsonValues.asBool(bind["ephemeral"]) == true
+            if eph {
+                if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
+            } else {
+                jsonStore.set("launch_plan.\(controlId)", value: value, ephemeral: false)
+                if save { try jsonStore.save() }
+            }
         } else if driver == "ini",
                   let file = bind["file"] as? String,
                   let section = bind["section"] as? String,
@@ -596,17 +704,68 @@ public final class RuntimeSession {
         var touchedIni = Set<URL>()
         for sec in tab.sections {
             for ctrl in sec.controls {
-                if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" { continue }
-                if ctrl.type == "action_row" || ctrl.type == "rebind_table" { continue }
-                guard let bind = ctrl.bind, ctrl.type != "secret" else {
+                if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" && ctrl.type != "rebind_table" { continue }
+                if ctrl.type == "action_row" { continue }
+                guard let bind = ctrl.bind else {
+                    if ctrl.id == "appearance" {
+                        try launcherState.setAppearance((ctrl.defaultValue as? String) ?? "system", save: save)
+                    } else if ctrl.id == "update_channel" {
+                        try launcherState.setUpdateChannel((ctrl.defaultValue as? String) ?? "stable", save: save)
+                    } else if let def = ctrl.defaultValue {
+                        memory[ctrl.id] = def
+                    } else {
+                        memory.removeValue(forKey: ctrl.id)
+                    }
+                    continue
+                }
+                if ctrl.type == "secret" {
                     if let def = ctrl.defaultValue { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
                     continue
                 }
                 let driver = (bind["driver"] as? String) ?? ""
-                if driver == "launcher_json", let key = bind["key"] as? String {
+                if driver == "adapter" {
+                    let storage = (bind["storage"] as? String) ?? "memory"
+                    let settingKey = (bind["settingKey"] as? String) ?? ctrl.id
+                    let prev = getValue(ctrl.id)
+                    if storage == "launcher_json" {
+                        jsonStore.set(settingKey, value: ctrl.defaultValue, ephemeral: false)
+                        touchedJson = true
+                    } else if let def = ctrl.defaultValue {
+                        memory[ctrl.id] = def
+                    } else {
+                        memory.removeValue(forKey: ctrl.id)
+                    }
+                    if let runner = adapterRunner {
+                        let res = try runner.invoke(
+                            hook: "on_setting_changed",
+                            gameDir: gameDir.path,
+                            dataDir: dataDir.path,
+                            settings: allSettingsSnapshot(includeSecrets: false),
+                            payload: ["settingKey": settingKey, "value": ctrl.defaultValue ?? NSNull()],
+                            secrets: collectSecretValues()
+                        )
+                        if !res.ok {
+                            if storage == "launcher_json" {
+                                jsonStore.set(settingKey, value: prev, ephemeral: false)
+                            } else if let prev {
+                                memory[ctrl.id] = prev
+                            } else {
+                                memory.removeValue(forKey: ctrl.id)
+                            }
+                            throw AdapterError(res.errorMessage ?? "on_setting_changed failed for \(ctrl.id)")
+                        }
+                    }
+                } else if driver == "launcher_json", let key = bind["key"] as? String {
                     let eph = JsonValues.asBool(bind["ephemeral"]) == true
                     jsonStore.set(key, value: ctrl.defaultValue, ephemeral: eph)
                     if !eph { touchedJson = true }
+                } else if driver == "launch_plan" {
+                    if JsonValues.asBool(bind["ephemeral"]) == true {
+                        if let def = ctrl.defaultValue { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
+                    } else {
+                        jsonStore.set("launch_plan.\(ctrl.id)", value: ctrl.defaultValue, ephemeral: false)
+                        touchedJson = true
+                    }
                 } else if driver == "ini",
                           let file = bind["file"] as? String,
                           let section = bind["section"] as? String,

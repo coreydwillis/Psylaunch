@@ -71,6 +71,35 @@ final class LauncherViewModel: ObservableObject {
         revision &+= 1
     }
 
+    func startBackgroundDiscoveryIfNeeded() {
+        guard session.launcherState.gameDir.isEmpty,
+              !FileManager.default.fileExists(atPath: session.gameDir.path) else { return }
+        let m = manifest
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = GameInstaller.discoverGameInstalls(manifest: m).filter { $0.verified }
+            Task { @MainActor in
+                guard let self else { return }
+                if found.count == 1 {
+                    self.session.setGameDir(found[0].url)
+                    self.bump()
+                } else if found.count > 1 {
+                    let alert = NSAlert()
+                    alert.messageText = self.ui("ui.home.choose_game", fallback: "Choose Game")
+                    for cand in found {
+                        alert.addButton(withTitle: cand.url.path)
+                    }
+                    alert.addButton(withTitle: self.ui("ui.prep.close", fallback: "Close"))
+                    let resp = alert.runModal()
+                    let idx = resp.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                    if idx >= 0 && idx < found.count {
+                        self.session.setGameDir(found[idx].url)
+                        self.bump()
+                    }
+                }
+            }
+        }
+    }
+
     var effectiveGameDir: URL {
         session.gameDir
     }

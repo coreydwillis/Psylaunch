@@ -919,7 +919,6 @@
             "storage": {
               "enum": [
                 "memory",
-                "keychain",
                 "adapter_managed"
               ]
             }

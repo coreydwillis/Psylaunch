@@ -451,6 +451,80 @@ namespace Psylaunch
         }
     }
 
+    public sealed class LauncherState
+    {
+        public string FilePath { get; private set; }
+        public string GameDir { get; private set; }
+        public string Appearance { get; private set; }
+        public string UpdateChannel { get; private set; }
+        public string LastUpdateCheckUtc { get; private set; }
+
+        public LauncherState(string dataDir)
+        {
+            FilePath = Path.Combine(Path.GetFullPath(dataDir), "launcher-state.json");
+            GameDir = "";
+            Appearance = "system";
+            UpdateChannel = "stable";
+            LastUpdateCheckUtc = "";
+            Load();
+        }
+
+        public void Load()
+        {
+            if (!File.Exists(FilePath)) return;
+            try
+            {
+                var raw = MiniJson.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) as IDictionary<string, object>;
+                if (raw == null) return;
+                object v;
+                if (raw.TryGetValue("gameDir", out v) && v is string) GameDir = (string)v;
+                if (raw.TryGetValue("appearance", out v) && v is string)
+                {
+                    string a = (string)v;
+                    if (a == "system" || a == "light" || a == "dark") Appearance = a;
+                }
+                if (raw.TryGetValue("updateChannel", out v) && v is string)
+                {
+                    string c = (string)v;
+                    if (c == "stable" || c == "prerelease") UpdateChannel = c;
+                }
+                if (raw.TryGetValue("lastUpdateCheckUtc", out v) && v is string) LastUpdateCheckUtc = (string)v;
+            }
+            catch { }
+        }
+
+        public void Save()
+        {
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "schemaVersion", 1L },
+                { "gameDir", GameDir ?? "" },
+                { "appearance", Appearance ?? "system" },
+                { "updateChannel", UpdateChannel ?? "stable" },
+                { "lastUpdateCheckUtc", LastUpdateCheckUtc ?? "" },
+            };
+            AtomicFiles.WriteText(FilePath, MiniJson.Write(payload, true) + "\n");
+        }
+
+        public void SetGameDir(string gameDir, bool save = true)
+        {
+            GameDir = gameDir ?? "";
+            if (save) Save();
+        }
+
+        public void SetAppearance(string appearance, bool save = true)
+        {
+            Appearance = (appearance == "light" || appearance == "dark" || appearance == "system") ? appearance : "system";
+            if (save) Save();
+        }
+
+        public void SetUpdateChannel(string channel, bool save = true)
+        {
+            UpdateChannel = (channel == "stable" || channel == "prerelease") ? channel : "stable";
+            if (save) Save();
+        }
+    }
+
     public sealed class RuntimeSession
     {
         public ResolvedManifest Manifest { get; private set; }
@@ -458,6 +532,7 @@ namespace Psylaunch
         public string GameDir { get; private set; }
         public JsonStoreDriver JsonStore { get; private set; }
         public GameAdapterRunner AdapterRunner { get; private set; }
+        public LauncherState State { get; private set; }
         readonly Dictionary<string, IniDriver> _iniDrivers = new Dictionary<string, IniDriver>(StringComparer.Ordinal);
         readonly Dictionary<string, object> _memory = new Dictionary<string, object>(StringComparer.Ordinal);
 
@@ -467,6 +542,7 @@ namespace Psylaunch
             DataDir = Path.GetFullPath(dataDir);
             GameDir = Path.GetFullPath(gameDir);
             AdapterRunner = adapterRunner;
+            State = new LauncherState(DataDir);
 
             var schema = manifest.SettingsSchema;
             object storeObj;
@@ -478,12 +554,48 @@ namespace Psylaunch
             object migObj;
             var migs = schema.TryGetValue("migrations", out migObj) ? migObj as IList<object> : null;
             JsonStore = new JsonStoreDriver(storePath, version, migs);
+            LoadAdapterManagedSettings();
         }
 
-        public void SetGameDir(string gameDir)
+        void LoadAdapterManagedSettings()
+        {
+            if (AdapterRunner == null) return;
+            var managed = new Dictionary<string, ControlSpec>(StringComparer.Ordinal);
+            foreach (var ctrl in Manifest.ControlsById.Values)
+            {
+                if (ctrl.Bind == null || ctrl.Type == "secret") continue;
+                if (StrProp(ctrl.Bind, "driver") == "adapter" && StrProp(ctrl.Bind, "storage", "memory") == "adapter_managed")
+                {
+                    string key = StrProp(ctrl.Bind, "settingKey", ctrl.Id);
+                    managed[key] = ctrl;
+                }
+            }
+            if (managed.Count == 0) return;
+            var keys = new List<object>();
+            foreach (var k in managed.Keys) keys.Add(k);
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "settingKeys", keys } };
+            var res = AdapterRunner.Invoke("read_settings", GameDir, DataDir, new Dictionary<string, object>(), payload, null, null);
+            if (res.Ok && res.Result != null)
+            {
+                object settingsObj;
+                var values = res.Result.TryGetValue("settings", out settingsObj) ? settingsObj as IDictionary<string, object> : null;
+                if (values != null)
+                {
+                    foreach (var kv in managed)
+                    {
+                        object val;
+                        if (values.TryGetValue(kv.Key, out val))
+                            _memory[kv.Value.Id] = MiniJson.DeepClone(val);
+                    }
+                }
+            }
+        }
+
+        public void SetGameDir(string gameDir, bool persist = true)
         {
             GameDir = Path.GetFullPath(gameDir);
             _iniDrivers.Clear();
+            if (persist) State.SetGameDir(GameDir);
         }
 
         IniDriver IniFor(string relFile)
@@ -555,6 +667,8 @@ namespace Psylaunch
             if (!Manifest.ControlsById.TryGetValue(controlId, out ctrl)) return null;
             if (ctrl.Bind == null)
             {
+                if (controlId == "appearance") return State.Appearance;
+                if (controlId == "update_channel") return State.UpdateChannel;
                 object mv;
                 return _memory.TryGetValue(controlId, out mv) ? MiniJson.DeepClone(mv) : MiniJson.DeepClone(ctrl.DefaultValue);
             }
@@ -575,6 +689,13 @@ namespace Psylaunch
             }
             if (driver == "launcher_json")
                 return JsonStore.Get(StrProp(ctrl.Bind, "key"), ctrl.DefaultValue);
+            if (driver == "launch_plan")
+            {
+                if (!BoolProp(ctrl.Bind, "ephemeral"))
+                    return JsonStore.Get("launch_plan." + controlId, ctrl.DefaultValue);
+                object lpv;
+                return _memory.TryGetValue(controlId, out lpv) ? MiniJson.DeepClone(lpv) : MiniJson.DeepClone(ctrl.DefaultValue);
+            }
             if (driver == "ini")
             {
                 var ini = IniFor(StrProp(ctrl.Bind, "file"));
@@ -591,6 +712,16 @@ namespace Psylaunch
                 throw new KeyNotFoundException("Unknown control id: " + controlId);
             if (ctrl.Bind == null)
             {
+                if (controlId == "appearance")
+                {
+                    State.SetAppearance(value as string ?? "system", save);
+                    return;
+                }
+                if (controlId == "update_channel")
+                {
+                    State.SetUpdateChannel(value as string ?? "stable", save);
+                    return;
+                }
                 _memory[controlId] = MiniJson.DeepClone(value);
                 return;
             }
@@ -632,6 +763,19 @@ namespace Psylaunch
                 bool eph = BoolProp(ctrl.Bind, "ephemeral");
                 JsonStore.Set(StrProp(ctrl.Bind, "key"), value, eph);
                 if (save && !eph) JsonStore.Save();
+            }
+            else if (driver == "launch_plan")
+            {
+                bool eph = BoolProp(ctrl.Bind, "ephemeral");
+                if (eph)
+                {
+                    _memory[controlId] = MiniJson.DeepClone(value);
+                }
+                else
+                {
+                    JsonStore.Set("launch_plan." + controlId, value, false);
+                    if (save) JsonStore.Save();
+                }
             }
             else if (driver == "ini")
             {
@@ -741,20 +885,69 @@ namespace Psylaunch
             {
                 foreach (var ctrl in sec.Controls)
                 {
-                    if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list")
+                    if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list" && ctrl.Type != "rebind_table")
                         continue;
-                    if (ctrl.Type == "action_row" || ctrl.Type == "rebind_table") continue;
-                    if (ctrl.Bind == null || ctrl.Type == "secret")
+                    if (ctrl.Type == "action_row") continue;
+                    if (ctrl.Bind == null)
+                    {
+                        if (ctrl.Id == "appearance") State.SetAppearance(ctrl.DefaultValue as string ?? "system", save);
+                        else if (ctrl.Id == "update_channel") State.SetUpdateChannel(ctrl.DefaultValue as string ?? "stable", save);
+                        else _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                        continue;
+                    }
+                    if (ctrl.Type == "secret")
                     {
                         _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
                         continue;
                     }
                     string driver = StrProp(ctrl.Bind, "driver");
-                    if (driver == "launcher_json")
+                    if (driver == "adapter")
+                    {
+                        string storage = StrProp(ctrl.Bind, "storage", "memory");
+                        string settingKey = StrProp(ctrl.Bind, "settingKey", ctrl.Id);
+                        object prev = GetValue(ctrl.Id);
+                        if (storage == "launcher_json")
+                        {
+                            JsonStore.Set(settingKey, ctrl.DefaultValue, false);
+                            touchedJson = true;
+                        }
+                        else
+                        {
+                            _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                        }
+                        if (AdapterRunner != null)
+                        {
+                            var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                            {
+                                { "settingKey", settingKey },
+                                { "value", ctrl.DefaultValue },
+                            };
+                            var res = AdapterRunner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
+                            if (!res.Ok)
+                            {
+                                if (storage == "launcher_json") JsonStore.Set(settingKey, prev, false);
+                                else _memory[ctrl.Id] = MiniJson.DeepClone(prev);
+                                throw new InvalidOperationException(res.ErrorMessage ?? "on_setting_changed failed for " + ctrl.Id);
+                            }
+                        }
+                    }
+                    else if (driver == "launcher_json")
                     {
                         bool eph = BoolProp(ctrl.Bind, "ephemeral");
                         JsonStore.Set(StrProp(ctrl.Bind, "key"), ctrl.DefaultValue, eph);
                         if (!eph) touchedJson = true;
+                    }
+                    else if (driver == "launch_plan")
+                    {
+                        if (BoolProp(ctrl.Bind, "ephemeral"))
+                        {
+                            _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                        }
+                        else
+                        {
+                            JsonStore.Set("launch_plan." + ctrl.Id, ctrl.DefaultValue, false);
+                            touchedJson = true;
+                        }
                     }
                     else if (driver == "ini")
                     {

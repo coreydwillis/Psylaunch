@@ -806,6 +806,27 @@ namespace PsylaunchTests
                 Assert(!string.IsNullOrEmpty(capturedPlanEnv) && File.Exists(capturedPlanEnv), "Missing pending-apply.json plan");
                 Assert(File.Exists(Path.Combine(dataDir6, "updates", "apply-update.ps1")), "Missing apply-update.ps1 helper");
 
+                // LauncherState + launch_plan + appearance/update_channel persistence (#21, #22)
+                string dataDir8 = Path.Combine(td, "data8");
+                string gameDir8 = Path.Combine(td, "game8");
+                Directory.CreateDirectory(dataDir8);
+                Directory.CreateDirectory(gameDir8);
+                var demoManifest = ManifestLoader.Load(Path.Combine(root, "demo-game"), "windows", "native", stdPath);
+                var sess8 = new RuntimeSession(demoManifest, dataDir8, gameDir8);
+                sess8.SetGameDir(gameDir8);
+                sess8.SetValue("show_fps", true);
+                sess8.SetValue("appearance", "dark");
+                sess8.SetValue("update_channel", "prerelease");
+
+                var state8 = new LauncherState(dataDir8);
+                Assert(state8.GameDir == Path.GetFullPath(gameDir8), "LauncherState did not persist GameDir");
+                var sess8Reloaded = new RuntimeSession(demoManifest, dataDir8, state8.GameDir);
+                Assert((bool)sess8Reloaded.GetValue("show_fps") == true, "launch_plan show_fps did not persist");
+                Assert((string)sess8Reloaded.GetValue("appearance") == "dark", "appearance did not persist");
+                Assert((string)sess8Reloaded.GetValue("update_channel") == "prerelease", "update_channel did not persist");
+                Assert(sess8Reloaded.RestoreTabDefaults("display"), "RestoreTabDefaults failed");
+                Assert((bool)sess8Reloaded.GetValue("show_fps") == false, "RestoreTabDefaults did not reset launch_plan show_fps");
+
                 string instDir7 = Path.Combine(td, "app7");
                 Directory.CreateDirectory(instDir7);
                 File.WriteAllText(Path.Combine(instDir7, "v.txt"), "v1", Encoding.UTF8);

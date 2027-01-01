@@ -1351,6 +1351,36 @@ class PsylaunchApp(Adw.Application):
                 return False
 
             GLib.timeout_add(1000, _mark_healthy)
+            if not self.session.launcher_state.game_dir and not self.session.game_dir.is_dir():
+                def _discover_worker() -> None:
+                    from psylaunch_core import discover_game_installs
+
+                    found = discover_game_installs(self.session.manifest, runner=self.runner)
+                    verified = [c for c in found if c.verified]
+
+                    def _apply_found() -> bool:
+                        if len(verified) == 1:
+                            win.session.set_game_dir(verified[0].path)
+                            win._refresh_all()
+                        elif len(verified) > 1:
+                            dlg = Gtk.Window(
+                                title=win.ui.get("ui.home.choose_game", "Choose Game"),
+                                transient_for=win,
+                                modal=True,
+                                default_width=460,
+                            )
+                            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+                            for cand in verified:
+                                btn = Gtk.Button(label=str(cand.path))
+                                btn.connect("clicked", lambda _b, p=cand.path: (win.session.set_game_dir(p), win._refresh_all(), dlg.close()))
+                                box.append(btn)
+                            dlg.set_child(box)
+                            dlg.present()
+                        return False
+
+                    GLib.idle_add(_apply_found)
+
+                threading.Thread(target=_discover_worker, daemon=True).start()
 
 
 def run_gtk_app(

@@ -181,6 +181,54 @@ namespace Psylaunch.Shell
             ShowPage("home");
         }
 
+        public void StartBackgroundDiscoveryIfNeeded()
+        {
+            if (!string.IsNullOrEmpty(_session.State.GameDir) || Directory.Exists(_session.GameDir)) return;
+            var t = new System.Threading.Thread(() =>
+            {
+                var found = GameInstaller.DiscoverGameInstalls(_manifest);
+                var verified = new List<GameInstallCandidate>();
+                foreach (var c in found) if (c.Verified) verified.Add(c);
+                if (verified.Count == 0 || IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed) return;
+                    if (verified.Count == 1)
+                    {
+                        _session.SetGameDir(verified[0].Path);
+                        RefreshAll();
+                    }
+                    else
+                    {
+                        using (var dlg = new Form
+                        {
+                            Text = Ui("ui.home.choose_game", "Choose Game"),
+                            StartPosition = FormStartPosition.CenterParent,
+                            Width = Theme.S(480),
+                            Height = Theme.S(260),
+                            MinimizeBox = false,
+                            MaximizeBox = false,
+                        })
+                        {
+                            var list = new ListBox { Dock = DockStyle.Fill, Font = Theme.Body };
+                            foreach (var c in verified) list.Items.Add(c.Path);
+                            if (list.Items.Count > 0) list.SelectedIndex = 0;
+                            var ok = new Button { Text = "OK", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
+                            dlg.Controls.Add(list);
+                            dlg.Controls.Add(ok);
+                            dlg.AcceptButton = ok;
+                            if (dlg.ShowDialog(this) == DialogResult.OK && list.SelectedItem is string chosen)
+                            {
+                                _session.SetGameDir(chosen);
+                                RefreshAll();
+                            }
+                        }
+                    }
+                }));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
         string Ui(string key, string fallback)
         {
             string v;

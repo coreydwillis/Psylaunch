@@ -9,7 +9,7 @@ struct CliOptions {
     var gameDir: String?
     var stdCatalog: String?
     var environment = "native"
-    var theme = "system"
+    var theme: String? = nil
     var play = false
     var dryRun = false
     var launchPlanOut: String?
@@ -82,7 +82,13 @@ func writeJSON(_ obj: [String: Any], to path: String) throws {
     try text.write(to: url, atomically: true, encoding: .utf8)
 }
 
-func runHeadlessPlay(session: RuntimeSession, runner: GameAdapterRunner?, dryRun: Bool, planOut: String?) throws -> Int32 {
+func runHeadlessPlay(
+    session: RuntimeSession,
+    runner: GameAdapterRunner?,
+    dryRun: Bool,
+    planOut: String?,
+    onLaunched: (() -> Void)? = nil
+) throws -> Int32 {
     let plan = try session.assembleLaunchPlan(adapterRunner: runner)
     let payload: [String: Any] = [
         "executable": plan.executable,
@@ -114,6 +120,7 @@ func runHeadlessPlay(session: RuntimeSession, runner: GameAdapterRunner?, dryRun
     for (k, v) in plan.env { env[k] = v }
     proc.environment = env
     try proc.run()
+    onLaunched?()
     proc.waitUntilExit()
     return proc.terminationStatus
 }
@@ -175,10 +182,10 @@ func runCLI() -> Int32 {
         }
         try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
 
+        let nonInteractive = opts.play || opts.dumpUITree != nil || opts.snapshotDir != nil
         let gameDir: URL
         if let gd = opts.gameDir {
             gameDir = URL(fileURLWithPath: gd, isDirectory: true)
-            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
         } else if opts.isDemo {
             gameDir = dataDir.appendingPathComponent("synthetic_game", isDirectory: true)
             try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
@@ -193,10 +200,24 @@ func runCLI() -> Int32 {
                 }
             }
         } else {
-            gameDir = dataDir.appendingPathComponent("game", isDirectory: true)
-            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let state = LauncherState(dataDir: dataDir)
+            if !state.gameDir.isEmpty {
+                gameDir = URL(fileURLWithPath: state.gameDir, isDirectory: true)
+            } else if nonInteractive {
+                let found = GameInstaller.discoverGameInstalls(manifest: manifest)
+                let verified = found.filter { $0.verified }
+                if verified.count == 1 {
+                    gameDir = verified[0].url
+                    state.setGameDir(gameDir.path)
+                } else {
+                    gameDir = dataDir.appendingPathComponent("game", isDirectory: true)
+                }
+            } else {
+                gameDir = dataDir.appendingPathComponent("game", isDirectory: true)
+            }
         }
 
+        let effectiveTheme = opts.theme ?? LauncherState(dataDir: dataDir).appearance
         let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
         let txManager = UpdateTransactionManager(dataDir: dataDir)
         if !opts.isDemo {
@@ -221,20 +242,22 @@ func runCLI() -> Int32 {
         }
 
         if opts.play {
-            let rc = try runHeadlessPlay(session: session, runner: runner, dryRun: opts.dryRun, planOut: opts.launchPlanOut)
-            if !opts.isDemo && rc == 0 {
-                txManager.markStartupHealthy()
-            }
-            return rc
+            return try runHeadlessPlay(
+                session: session,
+                runner: runner,
+                dryRun: opts.dryRun,
+                planOut: opts.launchPlanOut,
+                onLaunched: opts.isDemo ? nil : { txManager.markStartupHealthy() }
+            )
         }
 
         return try MainActor.assumeIsolated { () -> Int32 in
             let app = NSApplication.shared
             let headless = (opts.dumpUITree != nil || opts.snapshotDir != nil)
             app.setActivationPolicy(headless ? .accessory : .regular)
-            SnapshotRenderer.applyAppearance(theme: opts.theme)
+            SnapshotRenderer.applyAppearance(theme: effectiveTheme)
 
-            let vm = LauncherViewModel(manifest: manifest, session: session, adapterRunner: runner, theme: opts.theme)
+            let vm = LauncherViewModel(manifest: manifest, session: session, adapterRunner: runner, theme: effectiveTheme)
 
             if let dumpPath = opts.dumpUITree {
                 let window = SnapshotRenderer.makeWindow(vm: vm)
@@ -246,7 +269,7 @@ func runCLI() -> Int32 {
             }
 
             if let snapDir = opts.snapshotDir {
-                return try SnapshotRenderer.capture(vm: vm, into: URL(fileURLWithPath: snapDir, isDirectory: true), theme: opts.theme)
+                return try SnapshotRenderer.capture(vm: vm, into: URL(fileURLWithPath: snapDir, isDirectory: true), theme: effectiveTheme)
             }
 
             let window = SnapshotRenderer.makeWindow(vm: vm)
@@ -256,6 +279,7 @@ func runCLI() -> Int32 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
                     txManager.markStartupHealthy()
                 }
+                vm.startBackgroundDiscoveryIfNeeded()
             }
             app.run()
             return 0

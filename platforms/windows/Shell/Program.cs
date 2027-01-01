@@ -28,7 +28,7 @@ namespace Psylaunch.Shell
             return Directory.GetCurrentDirectory();
         }
 
-        static int RunHeadlessPlay(RuntimeSession session, GameAdapterRunner runner, bool dryRun, string planOut)
+        static int RunHeadlessPlay(RuntimeSession session, GameAdapterRunner runner, bool dryRun, string planOut, Action onLaunched = null)
         {
             var plan = session.AssembleLaunchPlan(runner);
             var argsObj = new List<object>();
@@ -61,6 +61,7 @@ namespace Psylaunch.Shell
             using (var proc = Process.Start(psi))
             {
                 if (proc == null) return 1;
+                if (onLaunched != null) onLaunched();
                 proc.WaitForExit();
                 return proc.ExitCode;
             }
@@ -75,7 +76,7 @@ namespace Psylaunch.Shell
             string gameDirArg = null;
             string stdArg = null;
             string envArg = "native";
-            string themeArg = "system";
+            string themeArg = null;
             float? scaleOverride = null;
             bool play = false;
             bool dryRun = false;
@@ -122,7 +123,6 @@ namespace Psylaunch.Shell
             string stdPath = !string.IsNullOrEmpty(stdArg) ? Path.GetFullPath(stdArg) : Path.Combine(root, "core", "std_controls.json");
 
             if (scaleOverride.HasValue) Theme.ApplyScale(scaleOverride.Value);
-            Theme.SetThemeOverride(themeArg);
 
             string tempToClean = null;
             try
@@ -159,6 +159,7 @@ namespace Psylaunch.Shell
                 }
                 Directory.CreateDirectory(dataDir);
 
+                bool nonInteractive = play || !string.IsNullOrEmpty(dumpPath) || !string.IsNullOrEmpty(snapDir);
                 string gameDir;
                 if (!string.IsNullOrEmpty(gameDirArg)) gameDir = Path.GetFullPath(gameDirArg);
                 else if (isDemo)
@@ -182,9 +183,34 @@ namespace Psylaunch.Shell
                 }
                 else
                 {
-                    gameDir = Path.Combine(dataDir, "game");
+                    var st = new LauncherState(dataDir);
+                    if (!string.IsNullOrEmpty(st.GameDir))
+                    {
+                        gameDir = st.GameDir;
+                    }
+                    else if (nonInteractive)
+                    {
+                        var found = GameInstaller.DiscoverGameInstalls(manifest);
+                        var verified = new List<GameInstallCandidate>();
+                        foreach (var c in found) if (c.Verified) verified.Add(c);
+                        if (verified.Count == 1)
+                        {
+                            gameDir = verified[0].Path;
+                            st.SetGameDir(gameDir);
+                        }
+                        else
+                        {
+                            gameDir = Path.Combine(dataDir, "game");
+                        }
+                    }
+                    else
+                    {
+                        gameDir = Path.Combine(dataDir, "game");
+                    }
                 }
-                Directory.CreateDirectory(gameDir);
+
+                string effectiveTheme = !string.IsNullOrEmpty(themeArg) ? themeArg : new LauncherState(dataDir).Appearance;
+                Theme.SetThemeOverride(effectiveTheme);
 
                 var session = new RuntimeSession(manifest, dataDir, gameDir, runner);
                 var txManager = new UpdateTransactionManager(dataDir);
@@ -209,15 +235,16 @@ namespace Psylaunch.Shell
 
                 if (play)
                 {
-                    int rc = RunHeadlessPlay(session, runner, dryRun, planOut);
-                    if (!isDemo && rc == 0) txManager.MarkStartupHealthy();
-                    return rc;
+                    return RunHeadlessPlay(session, runner, dryRun, planOut, () =>
+                    {
+                        if (!isDemo) txManager.MarkStartupHealthy();
+                    });
                 }
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
-                using (var form = new LauncherForm(session, runner, themeArg))
+                using (var form = new LauncherForm(session, runner, effectiveTheme))
                 {
                     if (!string.IsNullOrEmpty(dumpPath))
                     {
@@ -234,7 +261,11 @@ namespace Psylaunch.Shell
                     }
                     if (!isDemo)
                     {
-                        form.Shown += (s, e) => txManager.MarkStartupHealthy();
+                        form.Shown += (s, e) =>
+                        {
+                            txManager.MarkStartupHealthy();
+                            form.StartBackgroundDiscoveryIfNeeded();
+                        };
                     }
                     Application.Run(form);
                     return 0;

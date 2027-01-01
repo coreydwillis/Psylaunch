@@ -562,30 +562,40 @@ namespace Psylaunch.Shell
                 double hi = binding.MaxValue.HasValue ? binding.MaxValue.Value : 100.0;
                 double step = binding.Step.HasValue && binding.Step.Value > 0 ? binding.Step.Value : 1.0;
                 int ticks = Math.Max(1, (int)Math.Round((hi - lo) / step));
-                var bar = new TrackBar
+                var bar = new FluentSlider
                 {
                     Minimum = 0,
                     Maximum = ticks,
-                    TickStyle = TickStyle.None,
-                    AutoSize = false,
-                    Size = new Size(Theme.S(150), Theme.S(30)),
+                    Size = new Size(Theme.S(160), Theme.S(28)),
                 };
                 var badge = new InkLabel
                 {
                     Font = Theme.Body,
                     Ink = Ink.Secondary,
                     TextAlign = ContentAlignment.MiddleRight,
-                    Size = new Size(Theme.S(72), Theme.S(26)),
+                    Size = new Size(Theme.S(76), Theme.S(26)),
                     AutoSize = false,
                 };
                 Action<double> setBadge = val =>
                 {
                     badge.Text = UITreeBuilder.FormatControlValue("slider", val, binding.Choices, binding.Unit, "", ui);
+                    badge.Invalidate();
+                    badge.Update();
                 };
-                bar.ValueChanged += (s, e) =>
+                Func<object> currentOutVal = () =>
                 {
                     double snapped = lo + bar.Value * step;
-                    object outVal = Math.Abs(snapped - Math.Round(snapped)) < 1e-9 ? (object)(long)Math.Round(snapped) : Math.Round(snapped, 4);
+                    return Math.Abs(snapped - Math.Round(snapped)) < 1e-9 ? (object)(long)Math.Round(snapped) : Math.Round(snapped, 4);
+                };
+                bar.ValueChanging += (s, e) =>
+                {
+                    if (updating) return;
+                    setBadge(Convert.ToDouble(currentOutVal(), CultureInfo.InvariantCulture));
+                };
+                bar.ValueCommitted += (s, e) =>
+                {
+                    if (updating) return;
+                    object outVal = currentOutVal();
                     setBadge(Convert.ToDouble(outVal, CultureInfo.InvariantCulture));
                     apply(outVal);
                 };

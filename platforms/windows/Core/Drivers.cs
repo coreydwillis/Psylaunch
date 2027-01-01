@@ -750,9 +750,9 @@ namespace Psylaunch
             {
                 int areaA = a.Width * a.Height;
                 int areaB = b.Width * b.Height;
-                if (areaA != areaB) return areaA.CompareTo(areaB);
-                if (a.Width != b.Width) return a.Width.CompareTo(b.Width);
-                return a.Height.CompareTo(b.Height);
+                if (areaA != areaB) return areaB.CompareTo(areaA);
+                if (a.Width != b.Width) return b.Width.CompareTo(a.Width);
+                return b.Height.CompareTo(a.Height);
             });
 
             var choices = new List<ChoiceOption> { new ChoiceOption { Value = "auto", Label = autoLabel } };
@@ -1450,7 +1450,7 @@ namespace Psylaunch
 
         public void SetSimpleMode(bool enabled, bool save = true)
         {
-            JsonStore.Set("ui.simpleMode", enabled);
+            JsonStore.Set("ui.simpleMode", enabled, false);
             if (save) JsonStore.Save();
         }
 

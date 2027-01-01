@@ -230,7 +230,7 @@ namespace Psylaunch.Shell
             _sidebar.Resize += (s, e) => LayoutChrome();
             _contentHost.Resize += (s, e) => LayoutActivePage();
 
-            Load += (s, e) => Theme.StyleFrame(this);
+            Load += (s, e) => { Theme.StyleFrame(this); Theme.RefreshControls(this); };
             LayoutChrome();
             RefreshAll();
             ShowPage("home");
@@ -602,9 +602,13 @@ namespace Psylaunch.Shell
                 ShowPage(firstVisibleTab ?? "home");
                 return;
             }
-            LayoutChrome();
-            foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
-            LayoutActivePage();
+            SuspendLayout();
+            try
+            {
+                LayoutChrome();
+                LayoutActivePage();
+            }
+            finally { ResumeLayout(false); }
         }
 
         void LayoutChrome()
@@ -1097,30 +1101,36 @@ namespace Psylaunch.Shell
 
         public void ShowPage(string pageId)
         {
-            _activePage = pageId;
-            bool isHome = pageId == "home";
-            _homePanel.Visible = isHome;
-            _sidebar.Visible = !isHome;
-            _sideDivider.Visible = !isHome;
-            _header.Visible = !isHome;
-            _btnBack.Visible = !isHome;
-            foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
-            foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
+            SuspendLayout();
+            try
+            {
+                _activePage = pageId;
+                bool isHome = pageId == "home";
+                _homePanel.Visible = isHome;
+                _sidebar.Visible = !isHome;
+                _sideDivider.Visible = !isHome;
+                _header.Visible = !isHome;
+                _btnBack.Visible = !isHome;
+                if (_btnSimpleMode != null) _btnSimpleMode.Visible = _session.SimpleModeSupported && !isHome;
+                foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
+                foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
 
-            if (isHome)
-            {
-                _headerTitle.Text = Ui("ui.nav.home");
-                _btnRestore.Visible = false;
+                if (isHome)
+                {
+                    _headerTitle.Text = Ui("ui.nav.home");
+                    _btnRestore.Visible = false;
+                }
+                else
+                {
+                    var tab = _manifest.TabById(pageId);
+                    _headerTitle.Text = tab != null ? tab.Title : pageId;
+                    _btnRestore.Visible = tab != null && tab.RestoreDefaults;
+                }
+                LayoutChrome();
+                LayoutActivePage();
+                UpdateControllerHints();
             }
-            else
-            {
-                var tab = _manifest.TabById(pageId);
-                _headerTitle.Text = tab != null ? tab.Title : pageId;
-                _btnRestore.Visible = tab != null && tab.RestoreDefaults;
-            }
-            LayoutChrome();
-            LayoutActivePage();
-            UpdateControllerHints();
+            finally { ResumeLayout(false); }
         }
 
         void UpdateControllerHints()
@@ -1231,6 +1241,11 @@ namespace Psylaunch.Shell
                     var nud = (NumericUpDown)leaf;
                     decimal next = nud.Value + delta * nud.Increment;
                     nud.Value = Math.Max(nud.Minimum, Math.Min(nud.Maximum, next));
+                    return;
+                }
+                if (leaf is FluentSlider)
+                {
+                    ((FluentSlider)leaf).CommitDelta(delta);
                     return;
                 }
                 if (leaf is FluentComboBox)

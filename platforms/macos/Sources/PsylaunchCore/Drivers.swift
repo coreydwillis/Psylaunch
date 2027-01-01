@@ -543,9 +543,9 @@ public enum DisplayModes {
         rawModes.sort {
             let a0 = $0.0 * $0.1
             let a1 = $1.0 * $1.1
-            if a0 != a1 { return a0 < a1 }
-            if $0.0 != $1.0 { return $0.0 < $1.0 }
-            return $0.1 < $1.1
+            if a0 != a1 { return a0 > a1 }
+            if $0.0 != $1.0 { return $0.0 > $1.0 }
+            return $0.1 > $1.1
         }
         var choices: [ChoiceOption] = [ChoiceOption(value: "auto", label: autoLabel)]
         var seenVals = Set<String>(["auto"])
@@ -1085,7 +1085,7 @@ public final class RuntimeSession {
     }
 
     public func setSimpleMode(_ enabled: Bool, save: Bool = true) throws {
-        jsonStore.set("ui.simpleMode", enabled)
+        jsonStore.set("ui.simpleMode", value: enabled)
         if save { try jsonStore.save() }
     }
 

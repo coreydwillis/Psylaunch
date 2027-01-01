@@ -577,7 +577,7 @@ def build_display_mode_choices(
     if gamescope_size is not None and gamescope_size[0] >= 640 and gamescope_size[1] >= 480:
         raw_modes.add((int(gamescope_size[0]), int(gamescope_size[1])))
 
-    sorted_modes = sorted(raw_modes, key=lambda m: (m[0] * m[1], m[0], m[1]))
+    sorted_modes = sorted(raw_modes, key=lambda m: (m[0] * m[1], m[0], m[1]), reverse=True)
     choices: list[ChoiceOption] = [ChoiceOption(value="auto", label=auto_label)]
     seen: set[str] = {"auto"}
     for w, h in sorted_modes:

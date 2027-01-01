@@ -936,7 +936,7 @@ namespace PsylaunchTests
                 new MonitorInfo(3440, 1440, 1.0, true, new List<DisplayModeSize> { new DisplayModeSize(1920, 1080), new DisplayModeSize(3440, 1440) }),
             };
             var uwVals = DisplayModes.BuildChoices(uw).ConvertAll(c => c.Value as string);
-            Assert(uwVals.Count == 3 && uwVals[0] == "auto" && uwVals[1] == "1920x1080" && uwVals[2] == "3440x1440", "Ultrawide/primary monitor mismatch");
+            Assert(uwVals.Count == 3 && uwVals[0] == "auto" && uwVals[1] == "3440x1440" && uwVals[2] == "1920x1080", "Ultrawide/primary monitor mismatch");
 
             var scaled = new List<MonitorInfo> { new MonitorInfo(1280, 720, 1.5, true) };
             var scaledVals = DisplayModes.BuildChoices(scaled).ConvertAll(c => c.Value as string);

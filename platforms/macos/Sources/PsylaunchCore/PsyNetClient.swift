@@ -521,7 +521,7 @@ public enum PsyNetClient {
         addr: addrinfo,
         gameId: String,
         timeoutSeconds: Double,
-        retried: bool
+        retried: Bool
     ) -> PsyNetListResult {
         let fd = socket(addr.ai_family, addr.ai_socktype, addr.ai_protocol)
         guard fd >= 0 else {

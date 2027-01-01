@@ -101,9 +101,25 @@ final class LauncherViewModel: ObservableObject {
         revision &+= 1
     }
 
+    var simpleModeSupported: Bool {
+        session.simpleModeSupported
+    }
+
+    var simpleModeEnabled: Bool {
+        let _ = revision
+        return session.getSimpleMode()
+    }
+
+    func setSimpleMode(_ enabled: Bool) {
+        try? session.setSimpleMode(enabled, save: true)
+        ensureActivePageVisible()
+        bump()
+    }
+
     func ensureActivePageVisible() {
         guard activePage != "home" else { return }
-        if let tab = manifest.tab(id: activePage), !session.isVisible(tab.visibleWhen) {
+        if let tab = manifest.tab(id: activePage),
+           !session.isVisible(tab.visibleWhen) || session.isTabHiddenBySimpleMode(tab.id) {
             activePage = visibleTabs.first?.id ?? "home"
         }
     }
@@ -163,10 +179,14 @@ final class LauncherViewModel: ObservableObject {
         let rawHits = SettingsSearch.search(manifest: manifest, query: trimmed, limit: max(24, manifest.controlsById.count))
         var out: [SearchHit] = []
         for hit in rawHits {
-            guard let tab = manifest.tab(id: hit.tabId), session.isVisible(tab.visibleWhen) else { continue }
+            guard let tab = manifest.tab(id: hit.tabId),
+                  session.isVisible(tab.visibleWhen),
+                  !session.isTabHiddenBySimpleMode(tab.id) else { continue }
             var foundVisible = false
             for sec in tab.sections where session.isVisible(sec.visibleWhen) {
-                if let ctrl = sec.controls.first(where: { $0.id == hit.controlId }), session.isVisible(ctrl.visibleWhen) {
+                if let ctrl = sec.controls.first(where: { $0.id == hit.controlId }),
+                   session.isVisible(ctrl.visibleWhen),
+                   !session.isControlHiddenBySimpleMode(ctrl.id) {
                     foundVisible = true
                     break
                 }
@@ -181,7 +201,7 @@ final class LauncherViewModel: ObservableObject {
 
     var visibleTabs: [TabSpec] {
         let _ = revision
-        return manifest.tabs.filter { session.isVisible($0.visibleWhen) }
+        return manifest.tabs.filter { session.isVisible($0.visibleWhen) && !session.isTabHiddenBySimpleMode($0.id) }
     }
 
     var activeTab: TabSpec? {
@@ -884,7 +904,7 @@ final class LauncherViewModel: ObservableObject {
             }
         case .pagePrev, .pageNext:
             guard !showingWhatsNew, !showingPrep, rebindDismissHandler == nil, activePage != "home" else { return }
-            let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) }.map { $0.id }
+            let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) && !session.isTabHiddenBySimpleMode($0.id) }.map { $0.id }
             guard !visibleTabs.isEmpty else { return }
             let idx = visibleTabs.firstIndex(of: activePage) ?? 0
             let step = action == .pagePrev ? -1 : 1

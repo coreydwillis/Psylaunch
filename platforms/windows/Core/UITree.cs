@@ -503,7 +503,7 @@ namespace Psylaunch
             var tabsOut = new List<object>();
             foreach (var tab in manifest.Tabs)
             {
-                bool tabVis = session.IsVisible(tab.VisibleWhen);
+                bool tabVis = session.IsVisible(tab.VisibleWhen) && !session.IsTabHiddenBySimpleMode(tab.Id);
                 navItems.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     { "id", tab.Id },
@@ -527,7 +527,7 @@ namespace Psylaunch
                             object rawVal = string.Equals(c.Id, "hosting_room_code", StringComparison.Ordinal) ? (object)"" : c.Value;
                             object val = NormalizeControlValue(c.Type, rawVal, c.BuiltinAction, session.DataDir, session.GameDir, ready);
                             string fmt = FormatControlValue(c.Type, val, c.Choices, c.Unit, c.ButtonLabel, manifest.UiStrings);
-                            bool vis = tabVis && sec.Visible && c.Visible;
+                            bool vis = tabVis && sec.Visible && c.Visible && !session.IsControlHiddenBySimpleMode(c.Id);
                             ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                             {
                                 { "id", c.Id },
@@ -608,7 +608,7 @@ namespace Psylaunch
                         var ctrlsOut = new List<object>();
                         foreach (var ctrl in sec.Controls)
                         {
-                            bool ctrlVis = secVis && session.IsVisible(ctrl.VisibleWhen);
+                            bool ctrlVis = secVis && session.IsVisible(ctrl.VisibleWhen) && !session.IsControlHiddenBySimpleMode(ctrl.Id);
                             bool enabled = session.IsControlEnabled(ctrl);
                             object val = NormalizeControlValue(ctrl.Type, session.GetValue(ctrl.Id), ctrl.BuiltinAction, session.DataDir, session.GameDir, ready);
                             var resolvedChoices = session.ResolveChoices(ctrl);

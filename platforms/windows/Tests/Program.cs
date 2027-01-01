@@ -936,7 +936,7 @@ namespace PsylaunchTests
                 new MonitorInfo(3440, 1440, 1.0, true, new List<DisplayModeSize> { new DisplayModeSize(1920, 1080), new DisplayModeSize(3440, 1440) }),
             };
             var uwVals = DisplayModes.BuildChoices(uw).ConvertAll(c => c.Value as string);
-            Assert(uwVals.Count == 3 && uwVals[0] == "auto" && uwVals[1] == "1920x1080" && uwVals[2] == "3440x1440", "Ultrawide/primary monitor mismatch");
+            Assert(uwVals.Count == 3 && uwVals[0] == "auto" && uwVals[1] == "3440x1440" && uwVals[2] == "1920x1080", "Ultrawide/primary monitor mismatch");
 
             var scaled = new List<MonitorInfo> { new MonitorInfo(1280, 720, 1.5, true) };
             var scaledVals = DisplayModes.BuildChoices(scaled).ConvertAll(c => c.Value as string);
@@ -1567,6 +1567,17 @@ namespace PsylaunchTests
                 Assert((bool)session.GetValue("film_grain"), "invert bool_01 read");
                 Assert(string.Equals(session.GetValue("controller_status") as string, "Ready (Synthetic XInput)", StringComparison.Ordinal), "read_settings controller_status");
                 Assert(session.GetHostingPort() == 39741, "mock-dcote defaultPort");
+                Assert(session.SimpleModeSupported && !session.GetSimpleMode(), "mock-dcote simpleMode default");
+                session.SetSimpleMode(true, true);
+                Assert(session.IsTabHiddenBySimpleMode("graphics"), "simpleMode hides graphics tab");
+                var smTree = UITreeBuilder.BuildUITree(session);
+                var smNav = (List<object>)smTree["navigation"];
+                bool gfxVis = false;
+                foreach (IDictionary<string, object> ni in smNav)
+                    if (string.Equals(ni["id"] as string, "graphics", StringComparison.Ordinal)) gfxVis = (bool)ni["visible"];
+                Assert(!gfxVis, "UI tree hides graphics when simpleMode enabled");
+                session.SetSimpleMode(false, true);
+                Assert(!session.IsTabHiddenBySimpleMode("graphics"), "simpleMode off restores graphics tab");
 
                 // on_setting_changed refreshSettings: true
                 var winSession = new RuntimeSession(dcWin, dataDir, gameDir, new GameAdapterRunner(new[] { "python3", "adapter.py" }, mockDcoteDir, "windows", "native", 10000));

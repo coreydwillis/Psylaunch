@@ -432,7 +432,7 @@ def build_ui_tree(
 
     tabs_out: list[dict[str, Any]] = []
     for tab in manifest.tabs:
-        tab_vis = session.is_visible(tab.visible_when)
+        tab_vis = session.is_visible(tab.visible_when) and not session.is_tab_hidden_by_simple_mode(tab.id)
         nav_items.append(
             {
                 "id": tab.id,
@@ -469,7 +469,7 @@ def build_ui_tree(
                         button_label=c["button_label"],
                         ui_strings=ui,
                     )
-                    vis = bool(tab_vis and sec["visible"] and c["visible"])
+                    vis = bool(tab_vis and sec["visible"] and c["visible"] and not session.is_control_hidden_by_simple_mode(c["id"]))
                     ctrls_out.append(
                         {
                             "id": c["id"],
@@ -539,7 +539,7 @@ def build_ui_tree(
                 sec_vis = bool(tab_vis and session.is_visible(sec.visible_when))
                 ctrls_out = []
                 for ctrl in sec.controls:
-                    ctrl_vis = bool(sec_vis and session.is_visible(ctrl.visible_when))
+                    ctrl_vis = bool(sec_vis and session.is_visible(ctrl.visible_when) and not session.is_control_hidden_by_simple_mode(ctrl.id))
                     enabled = bool(session.is_control_enabled(ctrl))
                     val = normalize_control_value(
                         ctrl.type,

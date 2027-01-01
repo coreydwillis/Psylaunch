@@ -543,9 +543,9 @@ public enum DisplayModes {
         rawModes.sort {
             let a0 = $0.0 * $0.1
             let a1 = $1.0 * $1.1
-            if a0 != a1 { return a0 < a1 }
-            if $0.0 != $1.0 { return $0.0 < $1.0 }
-            return $0.1 < $1.1
+            if a0 != a1 { return a0 > a1 }
+            if $0.0 != $1.0 { return $0.0 > $1.0 }
+            return $0.1 > $1.1
         }
         var choices: [ChoiceOption] = [ChoiceOption(value: "auto", label: autoLabel)]
         var seenVals = Set<String>(["auto"])
@@ -1067,6 +1067,38 @@ public final class RuntimeSession {
 
     public func isControlEnabled(_ ctrl: ControlSpec) -> Bool {
         ManifestLoader.evaluatePredicate(ctrl.enabledWhen, getSetting: getValue, getCapability: manifest.capabilityEnabled)
+    }
+
+    private var simpleModeCap: [String: Any] {
+        (manifest.capabilities["simpleMode"] as? [String: Any]) ?? [:]
+    }
+
+    public var simpleModeSupported: Bool {
+        (simpleModeCap["enabled"] as? Bool) == true
+    }
+
+    public func getSimpleMode() -> Bool {
+        guard simpleModeSupported else { return false }
+        let def = (simpleModeCap["default"] as? Bool) == true
+        if let v = jsonStore.get("ui.simpleMode", fallback: def) as? Bool { return v }
+        return def
+    }
+
+    public func setSimpleMode(_ enabled: Bool, save: Bool = true) throws {
+        jsonStore.set("ui.simpleMode", value: enabled)
+        if save { try jsonStore.save() }
+    }
+
+    public func isTabHiddenBySimpleMode(_ tabId: String) -> Bool {
+        guard getSimpleMode() else { return false }
+        let hidden = (simpleModeCap["hiddenTabs"] as? [String]) ?? []
+        return hidden.contains(tabId)
+    }
+
+    public func isControlHiddenBySimpleMode(_ controlId: String) -> Bool {
+        guard getSimpleMode() else { return false }
+        let hidden = (simpleModeCap["hiddenControls"] as? [String]) ?? []
+        return hidden.contains(controlId)
     }
 
     public func effectiveHostingRuleDefault(_ rule: HostingRuleSpec, modeId: String) -> Any? {

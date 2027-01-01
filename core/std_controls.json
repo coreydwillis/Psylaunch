@@ -28,6 +28,8 @@
   "uiStrings": {
     "ui.nav.home": "Home",
     "ui.nav.back": "Back",
+    "ui.simple_mode.label": "Simple Mode",
+    "ui.simple_mode.tooltip": "Hide advanced tabs and controls without changing saved settings",
     "ui.search.placeholder": "Search settings",
     "ui.search.empty": "No matching settings",
     "ui.tab.restore_defaults": "Restore Defaults",

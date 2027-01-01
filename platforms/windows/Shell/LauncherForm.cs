@@ -33,6 +33,7 @@ namespace Psylaunch.Shell
         readonly Panel _header;
         readonly FluentButton _btnBack;
         readonly InkLabel _headerTitle;
+        readonly FluentButton _btnSimpleMode;
         readonly FluentButton _btnRestore;
         readonly Panel _contentHost;
         readonly Panel _statusBar;
@@ -156,11 +157,30 @@ namespace Psylaunch.Shell
             _btnBack.Width = _btnBack.IdealWidth(76);
             _btnBack.Click += (s, e) => ShowPage("home");
             _headerTitle = new InkLabel { Text = Ui("ui.nav.home"), Font = Theme.Subtitle, Ink = Ink.Primary, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+            _btnSimpleMode = new FluentButton
+            {
+                Text = Ui("ui.simple_mode.label"),
+                AccessibleName = Ui("ui.simple_mode.label"),
+                Accent = _session.GetSimpleMode(),
+                Visible = false,
+            };
+            _btnSimpleMode.Width = _btnSimpleMode.IdealWidth(104);
+            var simpleTip = new ToolTip();
+            simpleTip.SetToolTip(_btnSimpleMode, Ui("ui.simple_mode.tooltip"));
+            _btnSimpleMode.Click += (s, e) =>
+            {
+                bool next = !_session.GetSimpleMode();
+                _session.SetSimpleMode(next, true);
+                _btnSimpleMode.Accent = next;
+                _btnSimpleMode.Invalidate();
+                RefreshAll();
+            };
             _btnRestore = new FluentButton { Text = Ui("ui.tab.restore_defaults"), Visible = false };
             _btnRestore.Width = _btnRestore.IdealWidth(128);
             _btnRestore.Click += (s, e) => RestoreCurrentTabDefaults();
             _header.Controls.Add(_btnBack);
             _header.Controls.Add(_headerTitle);
+            _header.Controls.Add(_btnSimpleMode);
             _header.Controls.Add(_btnRestore);
             _header.Controls.Add(hdrLine);
 
@@ -210,7 +230,7 @@ namespace Psylaunch.Shell
             _sidebar.Resize += (s, e) => LayoutChrome();
             _contentHost.Resize += (s, e) => LayoutActivePage();
 
-            Load += (s, e) => Theme.StyleFrame(this);
+            Load += (s, e) => { Theme.StyleFrame(this); Theme.RefreshControls(this); };
             LayoutChrome();
             RefreshAll();
             ShowPage("home");
@@ -402,7 +422,7 @@ namespace Psylaunch.Shell
                                 ApplyThemeToAll();
                             }
                         },
-                        IsVisible = () => _session.IsVisible(capturedTab.VisibleWhen) && _session.IsVisible(capturedSec.VisibleWhen) && _session.IsVisible(capturedCtrl.VisibleWhen),
+                        IsVisible = () => _session.IsVisible(capturedTab.VisibleWhen) && !_session.IsTabHiddenBySimpleMode(capturedTab.Id) && _session.IsVisible(capturedSec.VisibleWhen) && _session.IsVisible(capturedCtrl.VisibleWhen) && !_session.IsControlHiddenBySimpleMode(capturedCtrl.Id),
                         IsEnabled = () => _session.IsControlEnabled(capturedCtrl),
                     };
                     var card = ControlsFactory.Create(binding, _session, this, RefreshAll, OnControlAction, EffectiveGameDir, GameReady);
@@ -509,7 +529,7 @@ namespace Psylaunch.Shell
                         Step = captured.Step,
                         Getter = getter,
                         Setter = setter,
-                        IsVisible = () => captured.Visible,
+                        IsVisible = () => captured.Visible && !_session.IsControlHiddenBySimpleMode(captured.Id),
                         IsEnabled = () => captured.Enabled,
                     };
                     var card = ControlsFactory.Create(binding, _session, this, RefreshAll, OnControlAction, EffectiveGameDir, GameReady);
@@ -559,7 +579,7 @@ namespace Psylaunch.Shell
             bool activeTabHidden = false;
             foreach (var tab in _manifest.Tabs)
             {
-                bool tabVis = _session.IsVisible(tab.VisibleWhen);
+                bool tabVis = _session.IsVisible(tab.VisibleWhen) && !_session.IsTabHiddenBySimpleMode(tab.Id);
                 if (tabVis && firstVisibleTab == null) firstVisibleTab = tab.Id;
                 if (tab.Id == _activePage && !tabVis) activeTabHidden = true;
                 NavItem nav;
@@ -569,6 +589,11 @@ namespace Psylaunch.Shell
                     nav.Visible = tabVis;
                 }
             }
+            if (_btnSimpleMode != null)
+            {
+                _btnSimpleMode.Accent = _session.GetSimpleMode();
+                _btnSimpleMode.Visible = _session.SimpleModeSupported && _activePage != "home";
+            }
             foreach (var rc in _renderedControls.Values) rc.RefreshFromSession();
             RebuildHostingPage();
 
@@ -577,10 +602,21 @@ namespace Psylaunch.Shell
                 ShowPage(firstVisibleTab ?? "home");
                 return;
             }
-            LayoutChrome();
-            foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
-            LayoutActivePage();
+            SuspendLayout();
+            try
+            {
+                LayoutChrome();
+                if (!_allPagesLaidOut)
+                {
+                    foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
+                    _allPagesLaidOut = true;
+                }
+                LayoutActivePage();
+            }
+            finally { ResumeLayout(false); }
         }
+
+        bool _allPagesLaidOut;
 
         void LayoutChrome()
         {
@@ -620,8 +656,11 @@ namespace Psylaunch.Shell
             _btnBack.Width = _btnBack.IdealWidth(76);
             _btnBack.SetBounds(Theme.S(14), (_header.ClientSize.Height - _btnBack.Height) / 2, _btnBack.Width, _btnBack.Height);
             _btnRestore.SetBounds(_header.ClientSize.Width - _btnRestore.Width - Theme.S(18), (_header.ClientSize.Height - _btnRestore.Height) / 2, _btnRestore.Width, _btnRestore.Height);
+            _btnSimpleMode.Width = _btnSimpleMode.IdealWidth(104);
+            int simpleRight = _btnRestore.Visible ? _btnRestore.Left - Theme.S(8) : _header.ClientSize.Width - Theme.S(18);
+            _btnSimpleMode.SetBounds(simpleRight - _btnSimpleMode.Width, (_header.ClientSize.Height - _btnSimpleMode.Height) / 2, _btnSimpleMode.Width, _btnSimpleMode.Height);
             int titleX = _btnBack.Visible ? _btnBack.Right + Theme.S(12) : Theme.S(18);
-            int titleRight = _btnRestore.Visible ? _btnRestore.Left - Theme.S(12) : _header.ClientSize.Width - Theme.S(18);
+            int titleRight = _btnSimpleMode.Visible ? _btnSimpleMode.Left - Theme.S(12) : (_btnRestore.Visible ? _btnRestore.Left - Theme.S(12) : _header.ClientSize.Width - Theme.S(18));
             int hdrW = Math.Max(Theme.S(100), titleRight - titleX);
             _headerTitle.SetBounds(titleX, 0, hdrW, _header.ClientSize.Height - 1);
             LayoutActivePage();
@@ -1069,30 +1108,36 @@ namespace Psylaunch.Shell
 
         public void ShowPage(string pageId)
         {
-            _activePage = pageId;
-            bool isHome = pageId == "home";
-            _homePanel.Visible = isHome;
-            _sidebar.Visible = !isHome;
-            _sideDivider.Visible = !isHome;
-            _header.Visible = !isHome;
-            _btnBack.Visible = !isHome;
-            foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
-            foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
+            SuspendLayout();
+            try
+            {
+                _activePage = pageId;
+                bool isHome = pageId == "home";
+                _homePanel.Visible = isHome;
+                _sidebar.Visible = !isHome;
+                _sideDivider.Visible = !isHome;
+                _header.Visible = !isHome;
+                _btnBack.Visible = !isHome;
+                if (_btnSimpleMode != null) _btnSimpleMode.Visible = _session.SimpleModeSupported && !isHome;
+                foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
+                foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
 
-            if (isHome)
-            {
-                _headerTitle.Text = Ui("ui.nav.home");
-                _btnRestore.Visible = false;
+                if (isHome)
+                {
+                    _headerTitle.Text = Ui("ui.nav.home");
+                    _btnRestore.Visible = false;
+                }
+                else
+                {
+                    var tab = _manifest.TabById(pageId);
+                    _headerTitle.Text = tab != null ? tab.Title : pageId;
+                    _btnRestore.Visible = tab != null && tab.RestoreDefaults;
+                }
+                LayoutChrome();
+                LayoutActivePage();
+                UpdateControllerHints();
             }
-            else
-            {
-                var tab = _manifest.TabById(pageId);
-                _headerTitle.Text = tab != null ? tab.Title : pageId;
-                _btnRestore.Visible = tab != null && tab.RestoreDefaults;
-            }
-            LayoutChrome();
-            LayoutActivePage();
-            UpdateControllerHints();
+            finally { ResumeLayout(false); }
         }
 
         void UpdateControllerHints()
@@ -1205,6 +1250,11 @@ namespace Psylaunch.Shell
                     nud.Value = Math.Max(nud.Minimum, Math.Min(nud.Maximum, next));
                     return;
                 }
+                if (leaf is FluentSlider)
+                {
+                    ((FluentSlider)leaf).CommitDelta(delta);
+                    return;
+                }
                 if (leaf is FluentComboBox)
                 {
                     var cb = (FluentComboBox)leaf;
@@ -1271,7 +1321,7 @@ namespace Psylaunch.Shell
                 if (activeForm != this || _activePage == "home" || _manifest.Tabs.Count == 0) return;
                 var visibleTabs = new List<string>();
                 foreach (var t in _manifest.Tabs)
-                    if (_session.IsVisible(t.VisibleWhen)) visibleTabs.Add(t.Id);
+                    if (_session.IsVisible(t.VisibleWhen) && !_session.IsTabHiddenBySimpleMode(t.Id)) visibleTabs.Add(t.Id);
                 if (visibleTabs.Count == 0) return;
                 int idx = visibleTabs.IndexOf(_activePage);
                 if (idx < 0) idx = 0;
@@ -1303,13 +1353,13 @@ namespace Psylaunch.Shell
             foreach (var hit in rawHits)
             {
                 var tab = _manifest.TabById(hit.TabId);
-                if (tab == null || !_session.IsVisible(tab.VisibleWhen)) continue;
+                if (tab == null || !_session.IsVisible(tab.VisibleWhen) || _session.IsTabHiddenBySimpleMode(tab.Id)) continue;
                 SectionSpec sec = null;
                 foreach (var s in tab.Sections) if (s.Id == hit.SectionId) { sec = s; break; }
                 if (sec == null || !_session.IsVisible(sec.VisibleWhen)) continue;
                 ControlSpec ctrl = null;
                 foreach (var c in sec.Controls) if (c.Id == hit.ControlId) { ctrl = c; break; }
-                if (ctrl == null || !_session.IsVisible(ctrl.VisibleWhen)) continue;
+                if (ctrl == null || !_session.IsVisible(ctrl.VisibleWhen) || _session.IsControlHiddenBySimpleMode(ctrl.Id)) continue;
                 hits.Add(hit);
                 if (hits.Count >= 12) break;
             }

@@ -517,7 +517,7 @@ final class GoldenContractTests: XCTestCase {
             MonitorInfo(width: 1920, height: 1080, scaleFactor: 1.0, isPrimary: false),
             MonitorInfo(width: 3440, height: 1440, scaleFactor: 1.0, isPrimary: true, modes: [(1920, 1080), (3440, 1440)]),
         ]
-        XCTAssertEqual(DisplayModes.buildChoices(monitors: uw).compactMap { $0.value as? String }, ["auto", "1920x1080", "3440x1440"])
+        XCTAssertEqual(DisplayModes.buildChoices(monitors: uw).compactMap { $0.value as? String }, ["auto", "3440x1440", "1920x1080"])
 
         let scaled = [MonitorInfo(width: 1280, height: 720, scaleFactor: 1.5, isPrimary: true)]
         let scaledVals = DisplayModes.buildChoices(monitors: scaled).compactMap { $0.value as? String }
@@ -1176,6 +1176,17 @@ final class GoldenContractTests: XCTestCase {
             let copyDir = td.appendingPathComponent("mock_copy")
             try FileManager.default.copyItem(at: mockDcoteDir, to: copyDir)
             let lp = copyDir.appendingPathComponent("launcher.json")
+            let smManifest = try ManifestLoader.load(manifestDir: copyDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let smSession = try RuntimeSession(manifest: smManifest, dataDir: td.appendingPathComponent("sm_data"), gameDir: td.appendingPathComponent("sm_game"))
+            XCTAssertTrue(smSession.simpleModeSupported)
+            XCTAssertFalse(smSession.getSimpleMode())
+            try smSession.setSimpleMode(true, save: true)
+            XCTAssertTrue(smSession.isTabHiddenBySimpleMode("graphics"))
+            let smTree = UITreeBuilder.buildUITree(session: smSession)
+            let smNav = (smTree["navigation"] as? [[String: Any]]) ?? []
+            XCTAssertEqual(smNav.first(where: { ($0["id"] as? String) == "graphics" })?["visible"] as? Bool, false)
+            try smSession.setSimpleMode(false, save: true)
+            XCTAssertFalse(smSession.isTabHiddenBySimpleMode("graphics"))
             var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: lp)) as! [String: Any]
             var caps = doc["capabilities"] as! [String: Any]
             var cc = caps["controller"] as! [String: Any]

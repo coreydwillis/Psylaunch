@@ -286,6 +286,18 @@ struct MainLauncherView: View {
                     Text(vm.activeTab?.title ?? "")
                         .font(.headline)
                     Spacer()
+                    if vm.simpleModeSupported {
+                        Toggle(isOn: Binding(
+                            get: { vm.simpleModeEnabled },
+                            set: { vm.setSimpleMode($0) }
+                        )) {
+                            Text(vm.ui("ui.simple_mode.label"))
+                        }
+                        .toggleStyle(.button)
+                        .help(vm.ui("ui.simple_mode.tooltip"))
+                        .accessibilityLabel(vm.ui("ui.simple_mode.label"))
+                        .accessibilityIdentifier("simple_mode_toggle")
+                    }
                     if let tab = vm.activeTab, tab.restoreDefaults {
                         Button(vm.ui("ui.tab.restore_defaults")) {
                             vm.restoreCurrentTabDefaults()
@@ -592,7 +604,7 @@ struct MainLauncherView: View {
         Form {
             ForEach(tab.sections.filter { vm.session.isVisible($0.visibleWhen) }, id: \.id) { sec in
                 Section {
-                    ForEach(sec.controls.filter { vm.session.isVisible($0.visibleWhen) }, id: \.id) { ctrl in
+                    ForEach(sec.controls.filter { vm.session.isVisible($0.visibleWhen) && !vm.session.isControlHiddenBySimpleMode($0.id) }, id: \.id) { ctrl in
                         let desc = GenericControlDescriptor(
                             id: ctrl.id,
                             type: ctrl.type,
@@ -635,11 +647,11 @@ struct MainLauncherView: View {
 
     private var hostingTabView: some View {
         let sections = UITreeBuilder.synthesizeHostingSections(session: vm.session)
-            .filter { sec in sec.controls.contains { $0.visible } }
+            .filter { sec in sec.controls.contains { $0.visible && !vm.session.isControlHiddenBySimpleMode($0.id) } }
         return Form {
             ForEach(sections, id: \.id) { sec in
                 Section {
-                    ForEach(sec.controls.filter { $0.visible }, id: \.id) { c in
+                    ForEach(sec.controls.filter { $0.visible && !vm.session.isControlHiddenBySimpleMode($0.id) }, id: \.id) { c in
                         let desc = GenericControlDescriptor(
                             id: c.id,
                             type: c.type,

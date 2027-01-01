@@ -430,6 +430,17 @@ namespace Psylaunch.Shell
             }
         }
 
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+
+        public static void StyleScrollbars(Control c)
+        {
+            if (c == null) return;
+            if (!c.IsHandleCreated) return;
+            try { SetWindowTheme(c.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null); }
+            catch (Exception) { }
+        }
+
         public static void RefreshControls(Control root)
         {
             if (root == null) return;
@@ -448,6 +459,7 @@ namespace Psylaunch.Shell
             {
                 root.BackColor = Card;
                 root.ForeColor = Text;
+                StyleScrollbars(root);
             }
             else if (root is TextBox || root is ComboBox || root is NumericUpDown)
             {
@@ -465,6 +477,8 @@ namespace Psylaunch.Shell
                 // and ordered-list rows nested inside a RowCard sub-panel stay CardLit.
                 if (root.Parent is RowCard) root.BackColor = Card;
                 else if (root.Parent != null && root.Parent.Parent is RowCard) root.BackColor = CardLit;
+                var sp = root as ScrollableControl;
+                if (sp != null && sp.AutoScroll) StyleScrollbars(root);
             }
             foreach (Control child in root.Controls)
                 RefreshControls(child);
@@ -683,6 +697,193 @@ namespace Psylaunch.Shell
             TextRenderer.DrawText(e.Graphics, lbl, Theme.Caption, new Rectangle(0, 0, sx - Theme.S(6), Height),
                 Enabled ? Theme.TextSecondary : Theme.TextDisabled,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    sealed class FluentSlider : Control
+    {
+        int _min;
+        int _max = 100;
+        int _val;
+        bool _hover;
+        bool _dragging;
+
+        public event EventHandler ValueChanging;
+        public event EventHandler ValueCommitted;
+
+        public FluentSlider()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
+            Size = new Size(Theme.S(160), Theme.S(28));
+            Cursor = Cursors.Hand;
+            TabStop = true;
+        }
+
+        public int Minimum
+        {
+            get { return _min; }
+            set { _min = value; if (_max < _min) _max = _min; Value = _val; }
+        }
+
+        public int Maximum
+        {
+            get { return _max; }
+            set { _max = Math.Max(_min, value); Value = _val; }
+        }
+
+        public int Value
+        {
+            get { return _val; }
+            set
+            {
+                int clamped = Math.Max(_min, Math.Min(_max, value));
+                if (clamped == _val) return;
+                _val = clamped;
+                Invalidate();
+            }
+        }
+
+        public void CommitDelta(int delta)
+        {
+            int next = Math.Max(_min, Math.Min(_max, _val + delta));
+            if (next == _val) return;
+            _val = next;
+            Invalidate();
+            if (ValueChanging != null) ValueChanging(this, EventArgs.Empty);
+            if (ValueCommitted != null) ValueCommitted(this, EventArgs.Empty);
+        }
+
+        int ValueFromX(int x)
+        {
+            int pad = Theme.S(9);
+            int span = Math.Max(1, Width - pad * 2);
+            double frac = (double)(x - pad) / span;
+            if (frac < 0.0) frac = 0.0;
+            if (frac > 1.0) frac = 1.0;
+            return _min + (int)Math.Round(frac * (_max - _min));
+        }
+
+        void UpdateFromPointer(int x)
+        {
+            int next = ValueFromX(x);
+            if (next != _val)
+            {
+                _val = next;
+                Invalidate();
+                Update();
+                if (ValueChanging != null) ValueChanging(this, EventArgs.Empty);
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (Enabled && e.Button == MouseButtons.Left)
+            {
+                Focus();
+                _dragging = true;
+                Capture = true;
+                UpdateFromPointer(e.X);
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragging && Enabled) UpdateFromPointer(e.X);
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                Invalidate();
+                if (ValueCommitted != null) ValueCommitted(this, EventArgs.Empty);
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (Enabled)
+            {
+                int delta = 0;
+                if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) delta = -1;
+                else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) delta = 1;
+                else if (e.KeyCode == Keys.PageDown) delta = -Math.Max(1, (_max - _min) / 10);
+                else if (e.KeyCode == Keys.PageUp) delta = Math.Max(1, (_max - _min) / 10);
+                else if (e.KeyCode == Keys.Home) delta = _min - _val;
+                else if (e.KeyCode == Keys.End) delta = _max - _val;
+                if (delta != 0)
+                {
+                    int next = Math.Max(_min, Math.Min(_max, _val + delta));
+                    if (next != _val)
+                    {
+                        _val = next;
+                        Invalidate();
+                        if (ValueChanging != null) ValueChanging(this, EventArgs.Empty);
+                        if (ValueCommitted != null) ValueCommitted(this, EventArgs.Empty);
+                    }
+                    e.Handled = true;
+                    return;
+                }
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Parent != null ? Parent.BackColor : Theme.Card);
+            var sm = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int pad = Theme.S(9);
+            int trackH = Math.Max(Theme.S(4), 4);
+            int cy = Height / 2;
+            int trackW = Math.Max(10, Width - pad * 2);
+            double frac = _max > _min ? (double)(_val - _min) / (_max - _min) : 0.0;
+            int thumbX = pad + (int)Math.Round(frac * trackW);
+
+            var bgRect = new RectangleF(pad, cy - trackH / 2f, trackW, trackH);
+            Theme.DrawSurface(e.Graphics, bgRect, trackH / 2f, Theme.SwitchOff, null);
+
+            if (thumbX > pad)
+            {
+                Color accentCol = Enabled ? (_dragging || _hover ? Theme.AccentHover : Theme.Accent) : Theme.AccentDisabled;
+                var fillRect = new RectangleF(pad, cy - trackH / 2f, thumbX - pad, trackH);
+                Theme.DrawSurface(e.Graphics, fillRect, trackH / 2f, accentCol, null);
+            }
+
+            int outerD = _dragging ? Theme.S(18) : (_hover ? Theme.S(16) : Theme.S(14));
+            var outerRect = new RectangleF(thumbX - outerD / 2f, cy - outerD / 2f, outerD, outerD);
+            using (var ob = new SolidBrush(Theme.CardLit))
+            using (var op = new Pen(Theme.StrongStroke, 1f))
+            {
+                e.Graphics.FillEllipse(ob, outerRect);
+                e.Graphics.DrawEllipse(op, outerRect);
+            }
+
+            int innerD = _dragging ? Theme.S(10) : Theme.S(8);
+            Color dotCol = Enabled ? (_hover || _dragging ? Theme.AccentHover : Theme.Accent) : Theme.AccentDisabled;
+            using (var ib = new SolidBrush(dotCol))
+            {
+                e.Graphics.FillEllipse(ib, thumbX - innerD / 2f, cy - innerD / 2f, innerD, innerD);
+            }
+
+            if (Focused)
+            {
+                var fr = new RectangleF(1f, 1f, Width - 2f, Height - 2f);
+                using (var fp = new Pen(Theme.Accent, 1f))
+                    e.Graphics.DrawRectangle(fp, fr.X, fr.Y, fr.Width, fr.Height);
+            }
+            e.Graphics.SmoothingMode = sm;
         }
     }
 

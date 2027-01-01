@@ -520,7 +520,7 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             MonitorInfo(width=3440, height=1440, scale_factor=1.0, is_primary=True, modes=((1920, 1080), (3440, 1440))),
         ]
         uw_vals = [c.value for c in build_display_mode_choices(uw)]
-        self.assertEqual(uw_vals, ["auto", "1920x1080", "3440x1440"])
+        self.assertEqual(uw_vals, ["auto", "3440x1440", "1920x1080"])
 
         # 150% scaling: 1280x720 logical -> 1920x1080 physical
         scaled = [MonitorInfo(width=1280, height=720, scale_factor=1.5, is_primary=True)]

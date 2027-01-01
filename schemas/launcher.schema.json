@@ -447,6 +447,35 @@
             }
           }
         },
+        "simpleMode": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "default": {
+              "type": "boolean"
+            },
+            "hiddenTabs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "hiddenControls": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
         "updater": {
           "type": "object",
           "additionalProperties": false,

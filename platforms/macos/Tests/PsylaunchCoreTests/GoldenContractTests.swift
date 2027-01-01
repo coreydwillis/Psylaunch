@@ -922,7 +922,7 @@ final class GoldenContractTests: XCTestCase {
             let gameDir = td.appendingPathComponent("game")
             try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
-            let session = RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
             try session.setHostingRoomName("Campfire", save: false)
             try session.setHostingVisibility("friends", save: false)
             try session.setHostingPort(28000, save: false)

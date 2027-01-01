@@ -80,15 +80,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: gate5-canary-linux
           path: ${{ runner.temp }}/canary/linux
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: gate5-canary-macos
           path: ${{ runner.temp }}/canary/macos
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: gate5-canary-windows
           path: ${{ runner.temp }}/canary/windows

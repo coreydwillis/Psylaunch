@@ -160,17 +160,6 @@
           "titleKey": "section.display.main",
           "controls": [
             {
-              "id": "simple_mode",
-              "type": "toggle",
-              "titleKey": "ctrl.simple_mode.title",
-              "subtitleKey": "ctrl.simple_mode.subtitle",
-              "default": false,
-              "bind": {
-                "driver": "launcher_json",
-                "key": "ui.simpleMode"
-              }
-            },
-            {
               "id": "resolution",
               "use": "std.display.resolution",
               "bind": {
@@ -1215,6 +1204,17 @@
             {
               "id": "language",
               "use": "std.launcher.language"
+            },
+            {
+              "id": "simple_mode",
+              "type": "toggle",
+              "titleKey": "ctrl.simple_mode.title",
+              "subtitleKey": "ctrl.simple_mode.subtitle",
+              "default": false,
+              "bind": {
+                "driver": "launcher_json",
+                "key": "ui.simpleMode"
+              }
             },
             {
               "id": "check_updates_on_start",

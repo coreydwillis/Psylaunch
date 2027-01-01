@@ -914,25 +914,31 @@ class RuntimeSession:
                     continue
                 if ctrl.type == "action_row":
                     continue
+                def_val = ctrl.default
+                if ctrl.type == "rebind_table" and ctrl.actions:
+                    from .input_names import default_bindings_map
+                    def_val = default_bindings_map(ctrl.actions)
                 bind = ctrl.bind
                 if bind is None:
                     if ctrl.id == "appearance":
-                        self.launcher_state.set_appearance(str(ctrl.default or "system"), save=save)
+                        self.launcher_state.set_appearance(str(def_val or "system"), save=save)
+                    elif ctrl.id == "language":
+                        self.launcher_state.set_language(str(def_val or "auto"), save=save)
                     elif ctrl.id == "update_channel":
-                        self.launcher_state.set_update_channel(str(ctrl.default or "stable"), save=save)
+                        self.launcher_state.set_update_channel(str(def_val or "stable"), save=save)
                     else:
-                        self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                        self._memory[ctrl.id] = copy.deepcopy(def_val)
                 elif ctrl.type == "secret":
-                    self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                    self._memory[ctrl.id] = copy.deepcopy(def_val)
                 elif bind.get("driver") == "adapter":
                     storage = str(bind.get("storage") or "memory")
                     setting_key = str(bind.get("settingKey") or ctrl.id)
                     prev = self.get_value(ctrl.id)
                     if storage == "launcher_json":
-                        self.json_store.set(setting_key, ctrl.default, ephemeral=False)
+                        self.json_store.set(setting_key, def_val, ephemeral=False)
                         touched_json = True
                     else:
-                        self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                        self._memory[ctrl.id] = copy.deepcopy(def_val)
                     if self.adapter_runner is not None:
                         res = self.adapter_runner.invoke(
                             "on_setting_changed",

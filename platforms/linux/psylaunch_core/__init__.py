@@ -15,6 +15,20 @@ from .drivers import (
     resolve_launch_executable,
     write_psynet_session,
 )
+from .input_names import (
+    apply_binding,
+    apply_preset,
+    clear_binding,
+    default_bindings_map,
+    device_for_input,
+    display_label,
+    from_gamepad_button,
+    from_gdk_key,
+    from_gdk_mouse_button,
+    from_gdk_scroll,
+    normalize_bindings_map,
+    slot_for_device,
+)
 from .manifest import (
     ChoiceOption,
     ControlSpec,
@@ -26,6 +40,8 @@ from .manifest import (
     HostingSpec,
     HostingWorldSpec,
     ManifestError,
+    RebindActionSpec,
+    RebindPresetSpec,
     ResolvedManifest,
     SectionSpec,
     TabSpec,

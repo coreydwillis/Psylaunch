@@ -1118,6 +1118,66 @@
           "type": "string",
           "minLength": 1
         },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "labelKey"],
+            "properties": {
+              "id": { "$ref": "#/$defs/identifier" },
+              "labelKey": { "$ref": "#/$defs/stringKey" },
+              "group": { "type": "string", "minLength": 1 },
+              "allowedDevices": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "enum": ["keyboard", "mouse", "wheel", "gamepad"] },
+                "uniqueItems": true
+              },
+              "defaultBindings": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "keyboard": { "type": "string" },
+                  "mouse": { "type": "string" },
+                  "wheel": { "type": "string" },
+                  "gamepad": { "type": "string" }
+                }
+              },
+              "allowEmpty": { "type": "boolean" }
+            }
+          }
+        },
+        "presets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "labelKey", "bindings"],
+            "properties": {
+              "id": { "$ref": "#/$defs/identifier" },
+              "labelKey": { "$ref": "#/$defs/stringKey" },
+              "bindings": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "keyboard": { "type": "string" },
+                        "mouse": { "type": "string" },
+                        "wheel": { "type": "string" },
+                        "gamepad": { "type": "string" }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
         "visibleWhen": {
           "$ref": "#/$defs/predicate"
         },

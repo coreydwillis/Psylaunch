@@ -30,6 +30,8 @@ namespace Psylaunch.Shell
         public Action<object> Setter { get; set; }
         public Func<bool> IsVisible { get; set; }
         public Func<bool> IsEnabled { get; set; }
+        public List<RebindActionSpec> Actions { get; set; }
+        public List<RebindPresetSpec> Presets { get; set; }
     }
 
     sealed class RowCard : Panel
@@ -765,13 +767,51 @@ namespace Psylaunch.Shell
             }
         }
 
+        sealed class ScanCodeMessageFilter : IMessageFilter
+        {
+            public int LastScanCode;
+            public bool LastExtended;
+            public Func<string, bool> OnMouseOrWheel;
+
+            public bool PreFilterMessage(ref Message m)
+            {
+                if (m.Msg == 0x0100 || m.Msg == 0x0104)
+                {
+                    long lp = m.LParam.ToInt64();
+                    LastScanCode = (int)((lp >> 16) & 0xFF);
+                    LastExtended = (lp & 0x01000000) != 0;
+                }
+                else if (OnMouseOrWheel != null)
+                {
+                    string canon = null;
+                    if (m.Msg == 0x0201) canon = "MouseLeft";
+                    else if (m.Msg == 0x0204) canon = "MouseRight";
+                    else if (m.Msg == 0x0207) canon = "MouseMiddle";
+                    else if (m.Msg == 0x020B)
+                    {
+                        int xbtn = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                        if (xbtn == 1) canon = "MouseX1";
+                        else if (xbtn == 2) canon = "MouseX2";
+                    }
+                    else if (m.Msg == 0x020A)
+                    {
+                        short delta = unchecked((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+                        canon = InputNames.FromWinFormsWheel(delta);
+                    }
+                    if (!string.IsNullOrEmpty(canon) && OnMouseOrWheel(canon))
+                        return true;
+                }
+                return false;
+            }
+        }
+
         static void ShowRebindDialog(Form owner, ShellControlBinding binding, Dictionary<string, string> ui, Action onChanged)
         {
             using (var dlg = new Form
             {
                 Text = binding.Title,
                 StartPosition = FormStartPosition.CenterParent,
-                Size = new Size(Theme.S(480), Theme.S(380)),
+                Size = new Size(Theme.S(580), Theme.S(440)),
                 BackColor = Theme.Window,
                 MinimizeBox = false,
                 MaximizeBox = false,
@@ -779,12 +819,32 @@ namespace Psylaunch.Shell
             })
             using (var padTimer = new Timer { Interval = 30 })
             {
-                var working = new Dictionary<string, object>(StringComparer.Ordinal);
-                var map = binding.Getter() as IDictionary<string, object>;
-                if (map != null)
+                var scanFilter = new ScanCodeMessageFilter();
+                Application.AddMessageFilter(scanFilter);
+                var actions = binding.Actions ?? new List<RebindActionSpec>();
+                var presets = binding.Presets ?? new List<RebindPresetSpec>();
+                var working = InputNames.NormalizeBindingsMap(binding.Getter(), actions);
+
+                var statusLabel = new InkLabel
                 {
-                    foreach (var kv in map)
-                        working[kv.Key] = kv.Value == null ? "" : kv.Value.ToString();
+                    Dock = DockStyle.Top,
+                    Height = Theme.S(24),
+                    Font = Theme.Caption,
+                    Ink = Ink.Secondary,
+                    Padding = new Padding(Theme.S(14), Theme.S(4), Theme.S(14), 0),
+                    Visible = false,
+                };
+
+                FlowLayoutPanel presetBar = null;
+                if (presets.Count > 0)
+                {
+                    presetBar = new FlowLayoutPanel
+                    {
+                        Dock = DockStyle.Top,
+                        Height = Theme.S(40),
+                        FlowDirection = FlowDirection.LeftToRight,
+                        Padding = new Padding(Theme.S(14), Theme.S(6), Theme.S(14), 0),
+                    };
                 }
 
                 var panel = new FlowLayoutPanel
@@ -795,62 +855,104 @@ namespace Psylaunch.Shell
                     AutoScroll = true,
                     Padding = new Padding(Theme.S(14)),
                 };
-                var addBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(48), BackColor = Theme.Card };
-                var txtAction = new FluentTextBox
+                var footerBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(48), BackColor = Theme.Card };
+                var btnReset = new FluentButton
                 {
-                    Font = Theme.Body,
-                    Location = new Point(Theme.S(14), Theme.S(10)),
-                    Size = new Size(Theme.S(330), Theme.S(28)),
-                    PlaceholderText = Ui(ui, "ui.rebind.action_placeholder"),
-                    AccessibleName = Ui(ui, "ui.rebind.action_placeholder"),
-                };
-                var btnAdd = new FluentButton
-                {
-                    Text = Ui(ui, "ui.rebind.add"),
-                    Location = new Point(Theme.S(354), Theme.S(8)),
+                    Text = Ui(ui, "ui.rebind.reset"),
+                    Location = new Point(Theme.S(350), Theme.S(8)),
                     Width = Theme.S(96),
                 };
-                addBar.Controls.Add(txtAction);
-                addBar.Controls.Add(btnAdd);
+                var btnClose = new FluentButton
+                {
+                    Text = Ui(ui, "ui.rebind.close"),
+                    Location = new Point(Theme.S(456), Theme.S(8)),
+                    Width = Theme.S(96),
+                };
+                btnClose.Click += (s, e) => dlg.Close();
+                footerBar.Controls.Add(btnReset);
+                footerBar.Controls.Add(btnClose);
 
                 var rowButtons = new Dictionary<string, FluentButton>(StringComparer.Ordinal);
                 string capturingAct = null;
+                string capturingSlot = null;
                 var initialPadPressed = new HashSet<string>(StringComparer.Ordinal);
+
+                Func<string, string, string> slotText = (aid, slot) =>
+                {
+                    Dictionary<string, string> slots;
+                    string val = null;
+                    if (working.TryGetValue(aid, out slots)) slots.TryGetValue(slot, out val);
+                    return string.IsNullOrEmpty(val) ? Ui(ui, "ui.rebind.unbound") : InputNames.DisplayLabel(val);
+                };
+
+                Action saveWorking = () =>
+                {
+                    var boxed = new Dictionary<string, object>(StringComparer.Ordinal);
+                    foreach (var kv in working)
+                    {
+                        var sub = new Dictionary<string, object>(StringComparer.Ordinal);
+                        foreach (var skv in kv.Value) sub[skv.Key] = skv.Value;
+                        boxed[kv.Key] = sub;
+                    }
+                    binding.Setter(boxed);
+                };
 
                 Action stopCapture = () =>
                 {
                     padTimer.Stop();
-                    if (capturingAct != null)
+                    if (capturingAct != null && capturingSlot != null)
                     {
                         FluentButton prevBtn;
-                        if (rowButtons.TryGetValue(capturingAct, out prevBtn))
-                        {
-                            object val;
-                            string text = working.TryGetValue(capturingAct, out val) && val != null ? val.ToString() : "";
-                            prevBtn.Text = string.IsNullOrEmpty(text) ? Ui(ui, "ui.rebind.unbound") : text;
-                        }
+                        if (rowButtons.TryGetValue(capturingAct + ":" + capturingSlot, out prevBtn))
+                            prevBtn.Text = slotText(capturingAct, capturingSlot);
                         capturingAct = null;
+                        capturingSlot = null;
                     }
                     initialPadPressed.Clear();
                 };
 
-                Action<string, string> commitBinding = (act, nextInput) =>
+                Action refreshButtons = () =>
                 {
-                    object prevObj;
-                    string prev = working.TryGetValue(act, out prevObj) && prevObj != null ? prevObj.ToString() : "";
-                    foreach (var other in new List<string>(working.Keys))
-                    {
-                        if (other != act && string.Equals(working[other] as string, nextInput, StringComparison.OrdinalIgnoreCase))
-                            working[other] = prev;
-                    }
-                    working[act] = nextInput;
-                    binding.Setter(new Dictionary<string, object>(working, StringComparer.Ordinal));
                     foreach (var kv in rowButtons)
                     {
-                        object v;
-                        string t = working.TryGetValue(kv.Key, out v) && v != null ? v.ToString() : "";
-                        kv.Value.Text = string.IsNullOrEmpty(t) ? Ui(ui, "ui.rebind.unbound") : t;
+                        int sep = kv.Key.IndexOf(':');
+                        if (sep > 0)
+                            kv.Value.Text = slotText(kv.Key.Substring(0, sep), kv.Key.Substring(sep + 1));
                     }
+                };
+
+                Action<string, string> commitBinding = (act, canonical) =>
+                {
+                    string swappedWith, err;
+                    var updated = InputNames.ApplyBinding(working, actions, act, canonical, out swappedWith, out err);
+                    if (err == "disallowed")
+                    {
+                        string actLabel = act;
+                        foreach (var a in actions) if (a.Id == act) { actLabel = a.Label; break; }
+                        statusLabel.Text = Ui(ui, "ui.rebind.disallowed_device")
+                            .Replace("{input}", InputNames.DisplayLabel(canonical))
+                            .Replace("{action}", actLabel);
+                        statusLabel.Visible = true;
+                        stopCapture();
+                        return;
+                    }
+                    if (err != null) { stopCapture(); return; }
+                    working = updated;
+                    saveWorking();
+                    if (!string.IsNullOrEmpty(swappedWith))
+                    {
+                        string otherLabel = swappedWith;
+                        foreach (var a in actions) if (a.Id == swappedWith) { otherLabel = a.Label; break; }
+                        statusLabel.Text = Ui(ui, "ui.rebind.swapped")
+                            .Replace("{input}", InputNames.DisplayLabel(canonical))
+                            .Replace("{action}", otherLabel);
+                        statusLabel.Visible = true;
+                    }
+                    else
+                    {
+                        statusLabel.Visible = false;
+                    }
+                    refreshButtons();
                     onChanged();
                     stopCapture();
                 };
@@ -861,57 +963,162 @@ namespace Psylaunch.Shell
                     panel.SuspendLayout();
                     panel.Controls.Clear();
                     rowButtons.Clear();
-                    if (working.Count == 0)
+
+                    var items = new List<RebindActionSpec>(actions);
+                    if (items.Count == 0 && working.Count > 0)
+                    {
+                        var sortedKeys = new List<string>(working.Keys);
+                        sortedKeys.Sort(StringComparer.Ordinal);
+                        foreach (var k in sortedKeys)
+                        {
+                            items.Add(new RebindActionSpec
+                            {
+                                Id = k,
+                                Label = k,
+                                Group = "default",
+                                AllowedDevices = new List<string> { "keyboard", "mouse", "wheel" },
+                                AllowEmpty = true,
+                            });
+                        }
+                    }
+
+                    if (items.Count == 0)
                     {
                         panel.Controls.Add(new InkLabel { Text = Ui(ui, "ui.rebind.default_summary"), Font = Theme.Body, Ink = Ink.Secondary, AutoSize = true });
                     }
                     else
                     {
-                        var sortedKeys = new List<string>(working.Keys);
-                        sortedKeys.Sort(StringComparer.Ordinal);
-                        foreach (var actKey in sortedKeys)
+                        foreach (var actSpec in items)
                         {
-                            string act = actKey;
-                            string curKey = working[act] == null ? "" : working[act].ToString();
-                            var row = new Panel { Width = Theme.S(426), Height = Theme.S(38), BackColor = Theme.Card, Margin = new Padding(0, 0, 0, Theme.S(6)) };
-                            var lbl = new InkLabel { Text = act, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(9)), Size = new Size(Theme.S(230), Theme.S(22)) };
-                            var btn = new FluentButton { Text = string.IsNullOrEmpty(curKey) ? Ui(ui, "ui.rebind.unbound") : curKey, Location = new Point(Theme.S(256), Theme.S(3)), Width = Theme.S(156) };
-                            rowButtons[act] = btn;
-                            btn.Click += (s, e) =>
-                            {
-                                stopCapture();
-                                capturingAct = act;
-                                btn.Text = "...";
-                                initialPadPressed.Clear();
-                                foreach (var p in GamepadPoller.GetPressedButtons()) initialPadPressed.Add(p);
-                                padTimer.Start();
-                            };
+                            var act = actSpec;
+                            var row = new Panel { Width = Theme.S(536), Height = Theme.S(40), BackColor = Theme.Card, Margin = new Padding(0, 0, 0, Theme.S(6)) };
+                            var lbl = new InkLabel { Text = act.Label, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(10)), Size = new Size(Theme.S(160), Theme.S(22)) };
                             row.Controls.Add(lbl);
-                            row.Controls.Add(btn);
+
+                            int rx = Theme.S(176);
+                            bool hasKbm = act.AllowedDevices == null || act.AllowedDevices.Count == 0 || act.AllowedDevices.Contains("keyboard") || act.AllowedDevices.Contains("mouse") || act.AllowedDevices.Contains("wheel");
+                            if (hasKbm)
+                            {
+                                var kbBtn = new FluentButton
+                                {
+                                    Text = slotText(act.Id, "keyboard"),
+                                    AccessibleName = act.Label + ": " + Ui(ui, "ui.rebind.keyboard_slot"),
+                                    Location = new Point(rx, Theme.S(4)),
+                                    Width = Theme.S(110),
+                                };
+                                rowButtons[act.Id + ":keyboard"] = kbBtn;
+                                kbBtn.Click += (s, e) =>
+                                {
+                                    stopCapture();
+                                    capturingAct = act.Id;
+                                    capturingSlot = "keyboard";
+                                    kbBtn.Text = "...";
+                                    statusLabel.Text = Ui(ui, "ui.rebind.press_prompt");
+                                    statusLabel.Visible = true;
+                                    initialPadPressed.Clear();
+                                    foreach (var p in GamepadPoller.GetPressedButtons()) initialPadPressed.Add(p);
+                                    padTimer.Start();
+                                };
+                                row.Controls.Add(kbBtn);
+                                rx += Theme.S(114);
+                                if (act.AllowEmpty)
+                                {
+                                    var clrKb = new FluentButton
+                                    {
+                                        Text = Ui(ui, "ui.rebind.clear"),
+                                        AccessibleName = Ui(ui, "ui.rebind.clear") + " (" + Ui(ui, "ui.rebind.keyboard_slot") + "): " + act.Label,
+                                        Location = new Point(rx, Theme.S(4)),
+                                        Width = Theme.S(58),
+                                    };
+                                    clrKb.Click += (s, e) =>
+                                    {
+                                        stopCapture();
+                                        working = InputNames.ClearBinding(working, actions, act.Id, "keyboard");
+                                        saveWorking();
+                                        refreshButtons();
+                                        onChanged();
+                                    };
+                                    row.Controls.Add(clrKb);
+                                    rx += Theme.S(64);
+                                }
+                            }
+                            if (act.AllowedDevices != null && act.AllowedDevices.Contains("gamepad"))
+                            {
+                                var padBtn = new FluentButton
+                                {
+                                    Text = slotText(act.Id, "gamepad"),
+                                    AccessibleName = act.Label + ": " + Ui(ui, "ui.rebind.gamepad_slot"),
+                                    Location = new Point(rx, Theme.S(4)),
+                                    Width = Theme.S(110),
+                                };
+                                rowButtons[act.Id + ":gamepad"] = padBtn;
+                                padBtn.Click += (s, e) =>
+                                {
+                                    stopCapture();
+                                    capturingAct = act.Id;
+                                    capturingSlot = "gamepad";
+                                    padBtn.Text = "...";
+                                    statusLabel.Text = Ui(ui, "ui.rebind.press_prompt");
+                                    statusLabel.Visible = true;
+                                    initialPadPressed.Clear();
+                                    foreach (var p in GamepadPoller.GetPressedButtons()) initialPadPressed.Add(p);
+                                    padTimer.Start();
+                                };
+                                row.Controls.Add(padBtn);
+                                rx += Theme.S(114);
+                                if (act.AllowEmpty)
+                                {
+                                    var clrPad = new FluentButton
+                                    {
+                                        Text = Ui(ui, "ui.rebind.clear"),
+                                        AccessibleName = Ui(ui, "ui.rebind.clear") + " (" + Ui(ui, "ui.rebind.gamepad_slot") + "): " + act.Label,
+                                        Location = new Point(rx, Theme.S(4)),
+                                        Width = Theme.S(58),
+                                    };
+                                    clrPad.Click += (s, e) =>
+                                    {
+                                        stopCapture();
+                                        working = InputNames.ClearBinding(working, actions, act.Id, "gamepad");
+                                        saveWorking();
+                                        refreshButtons();
+                                        onChanged();
+                                    };
+                                    row.Controls.Add(clrPad);
+                                }
+                            }
                             panel.Controls.Add(row);
                         }
                     }
                     panel.ResumeLayout();
                 };
 
-                Action addAction = () =>
+                if (presetBar != null)
                 {
-                    string name = (txtAction.Text ?? "").Trim();
-                    if (name.Length == 0) return;
-                    if (!working.ContainsKey(name))
+                    foreach (var preSpec in presets)
                     {
-                        working[name] = "";
-                        binding.Setter(new Dictionary<string, object>(working, StringComparer.Ordinal));
-                        onChanged();
-                        rebuildRows();
+                        var pre = preSpec;
+                        var pbtn = new FluentButton { Text = pre.Label, AutoSize = true, Margin = new Padding(0, 0, Theme.S(6), 0) };
+                        pbtn.Click += (s, e) =>
+                        {
+                            stopCapture();
+                            working = InputNames.ApplyPreset(actions, pre);
+                            saveWorking();
+                            statusLabel.Visible = false;
+                            onChanged();
+                            rebuildRows();
+                        };
+                        presetBar.Controls.Add(pbtn);
                     }
-                    txtAction.Text = "";
-                };
+                }
 
-                btnAdd.Click += (s, e) => addAction();
-                txtAction.KeyDown += (s, ke) =>
+                btnReset.Click += (s, e) =>
                 {
-                    if (ke.KeyCode == Keys.Enter) { addAction(); ke.SuppressKeyPress = true; }
+                    stopCapture();
+                    working = InputNames.DefaultBindingsMap(actions);
+                    saveWorking();
+                    statusLabel.Visible = false;
+                    onChanged();
+                    rebuildRows();
                 };
 
                 dlg.KeyDown += (s, ke) =>
@@ -919,14 +1126,24 @@ namespace Psylaunch.Shell
                     if (capturingAct == null) return;
                     if (ke.KeyCode == Keys.Escape)
                     {
+                        statusLabel.Visible = false;
                         stopCapture();
                     }
                     else
                     {
-                        commitBinding(capturingAct, ke.KeyCode.ToString());
+                        string canon = InputNames.FromWindowsScanCode(scanFilter.LastScanCode, scanFilter.LastExtended)
+                            ?? InputNames.FromWinFormsKey((int)ke.KeyCode);
+                        if (!string.IsNullOrEmpty(canon)) commitBinding(capturingAct, canon);
                     }
                     ke.Handled = true;
                     ke.SuppressKeyPress = true;
+                };
+
+                scanFilter.OnMouseOrWheel = canon =>
+                {
+                    if (capturingAct == null || !dlg.ContainsFocus) return false;
+                    commitBinding(capturingAct, canon);
+                    return true;
                 };
 
                 padTimer.Tick += (s, e) =>
@@ -936,16 +1153,24 @@ namespace Psylaunch.Shell
                     {
                         if (!initialPadPressed.Contains(p))
                         {
-                            commitBinding(capturingAct, p);
+                            string canon = InputNames.FromGamepadButton(p);
+                            if (string.IsNullOrEmpty(canon)) continue;
+                            commitBinding(capturingAct, canon);
                             break;
                         }
                     }
                 };
 
-                dlg.FormClosed += (s, e) => stopCapture();
+                dlg.FormClosed += (s, e) =>
+                {
+                    stopCapture();
+                    Application.RemoveMessageFilter(scanFilter);
+                };
                 rebuildRows();
                 dlg.Controls.Add(panel);
-                dlg.Controls.Add(addBar);
+                if (presetBar != null) dlg.Controls.Add(presetBar);
+                dlg.Controls.Add(statusLabel);
+                dlg.Controls.Add(footerBar);
                 dlg.ShowDialog(owner);
             }
         }

@@ -22,6 +22,8 @@ struct GenericControlDescriptor {
     let enabled: Bool
     let getValue: () -> Any?
     let setValue: (Any?) -> Void
+    var actions: [RebindActionSpec] = []
+    var presets: [RebindPresetSpec] = []
 }
 
 private func colorFromHex(_ hex: String) -> Color {
@@ -335,15 +337,30 @@ private final class RebindCaptureController: ObservableObject {
 
     func start(onCapture: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
         stop()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 {
-                onCancel()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]) { event in
+            if event.type == .keyDown {
+                if event.keyCode == 53 {
+                    onCancel()
+                    return nil
+                }
+                if let keyName = InputNames.fromMacKeyCode(event.keyCode) {
+                    onCapture(keyName)
+                }
                 return nil
             }
-            if let keyName = Self.keyName(for: event) {
-                onCapture(keyName)
+            if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
+                if let btnName = InputNames.fromMacMouseButton(event.buttonNumber) {
+                    onCapture(btnName)
+                    return nil
+                }
             }
-            return nil
+            if event.type == .scrollWheel {
+                if let wheelName = InputNames.fromMacScroll(deltaY: Double(event.scrollingDeltaY), deltaX: Double(event.scrollingDeltaX)) {
+                    onCapture(wheelName)
+                    return nil
+                }
+            }
+            return event
         }
 
         let initialPressed = Self.currentPressedPadButtons()
@@ -374,42 +391,26 @@ private final class RebindCaptureController: ObservableObject {
         padTimer?.invalidate()
     }
 
-    private static func keyName(for event: NSEvent) -> String? {
-        switch event.keyCode {
-        case 49: return "Space"
-        case 36: return "Return"
-        case 48: return "Tab"
-        case 51: return "Backspace"
-        case 123: return "Left"
-        case 124: return "Right"
-        case 125: return "Down"
-        case 126: return "Up"
-        default:
-            let chars = (event.charactersIgnoringModifiers ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return chars.isEmpty ? nil : chars.uppercased()
-        }
-    }
-
     private static func currentPressedPadButtons() -> [String] {
         var pressed: [String] = []
         for controller in GCController.controllers() {
             guard let pad = controller.extendedGamepad else { continue }
-            if pad.buttonA.isPressed { pressed.append("PadA") }
-            if pad.buttonB.isPressed { pressed.append("PadB") }
-            if pad.buttonX.isPressed { pressed.append("PadX") }
-            if pad.buttonY.isPressed { pressed.append("PadY") }
-            if pad.leftShoulder.isPressed { pressed.append("PadLB") }
-            if pad.rightShoulder.isPressed { pressed.append("PadRB") }
-            if pad.leftTrigger.isPressed { pressed.append("PadLT") }
-            if pad.rightTrigger.isPressed { pressed.append("PadRT") }
-            if pad.buttonMenu.isPressed { pressed.append("PadStart") }
-            if let opts = pad.buttonOptions, opts.isPressed { pressed.append("PadBack") }
-            if let lsb = pad.leftThumbstickButton, lsb.isPressed { pressed.append("PadLStick") }
-            if let rsb = pad.rightThumbstickButton, rsb.isPressed { pressed.append("PadRStick") }
-            if pad.dpad.up.isPressed { pressed.append("PadDPadUp") }
-            if pad.dpad.down.isPressed { pressed.append("PadDPadDown") }
-            if pad.dpad.left.isPressed { pressed.append("PadDPadLeft") }
-            if pad.dpad.right.isPressed { pressed.append("PadDPadRight") }
+            if pad.buttonA.isPressed { pressed.append("GamepadSouth") }
+            if pad.buttonB.isPressed { pressed.append("GamepadEast") }
+            if pad.buttonX.isPressed { pressed.append("GamepadWest") }
+            if pad.buttonY.isPressed { pressed.append("GamepadNorth") }
+            if pad.leftShoulder.isPressed { pressed.append("GamepadL1") }
+            if pad.rightShoulder.isPressed { pressed.append("GamepadR1") }
+            if pad.leftTrigger.isPressed { pressed.append("GamepadL2") }
+            if pad.rightTrigger.isPressed { pressed.append("GamepadR2") }
+            if pad.buttonMenu.isPressed { pressed.append("GamepadStart") }
+            if let opts = pad.buttonOptions, opts.isPressed { pressed.append("GamepadSelect") }
+            if let lsb = pad.leftThumbstickButton, lsb.isPressed { pressed.append("GamepadL3") }
+            if let rsb = pad.rightThumbstickButton, rsb.isPressed { pressed.append("GamepadR3") }
+            if pad.dpad.up.isPressed { pressed.append("GamepadDpadUp") }
+            if pad.dpad.down.isPressed { pressed.append("GamepadDpadDown") }
+            if pad.dpad.left.isPressed { pressed.append("GamepadDpadLeft") }
+            if pad.dpad.right.isPressed { pressed.append("GamepadDpadRight") }
         }
         return pressed
     }
@@ -420,38 +421,47 @@ struct RebindSheetView: View {
     @ObservedObject var vm: LauncherViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var bindings: [String: String] = [:]
-    @State private var capturingAction: String? = nil
-    @State private var newActionName: String = ""
+    @State private var bindings: [String: [String: String]] = [:]
+    @State private var capturingKey: String? = nil
+    @State private var statusText: String = ""
     @StateObject private var captureController = RebindCaptureController()
 
     private func loadBindings() {
-        var parsed: [String: String] = [:]
-        if let rawMap = desc.getValue() as? [String: Any] {
-            for (k, v) in rawMap {
-                parsed[k] = String(describing: v)
-            }
-        }
-        bindings = parsed
+        bindings = InputNames.normalizeBindingsMap(desc.getValue(), actions: desc.actions)
     }
 
     private func commitBinding(action: String, input: String) {
-        let prev = bindings[action] ?? ""
-        for (otherAct, otherVal) in bindings where otherAct != action && otherVal == input {
-            bindings[otherAct] = prev
+        let res = InputNames.applyBinding(bindings, actions: desc.actions, actionId: action, canonical: input)
+        if res.error == "disallowed" {
+            let actLabel = desc.actions.first(where: { $0.id == action })?.label ?? action
+            statusText = ManifestLoader.uiText(vm.manifest.uiStrings, "ui.rebind.disallowed_device", ["input": InputNames.displayLabel(input), "action": actLabel])
+            stopCapture()
+            return
         }
-        bindings[action] = input
+        if res.error != nil {
+            stopCapture()
+            return
+        }
+        bindings = res.bindings
         desc.setValue(bindings)
+        if let swapped = res.swappedWith {
+            let otherLabel = desc.actions.first(where: { $0.id == swapped })?.label ?? swapped
+            statusText = ManifestLoader.uiText(vm.manifest.uiStrings, "ui.rebind.swapped", ["input": InputNames.displayLabel(input), "action": otherLabel])
+        } else {
+            statusText = ""
+        }
         stopCapture()
     }
 
-    private func startCapture(action: String) {
-        capturingAction = action
+    private func startCapture(action: String, slot: String) {
+        capturingKey = "\(action):\(slot)"
+        statusText = vm.ui("ui.rebind.press_prompt")
         captureController.start(
             onCapture: { input in
                 commitBinding(action: action, input: input)
             },
             onCancel: {
+                statusText = ""
                 stopCapture()
             }
         )
@@ -459,46 +469,94 @@ struct RebindSheetView: View {
 
     private func stopCapture() {
         captureController.stop()
-        capturingAction = nil
+        capturingKey = nil
     }
 
     var body: some View {
-        let keys = bindings.keys.sorted()
-        VStack(alignment: .leading, spacing: 12) {
+        let actionsToShow: [(id: String, label: String, allowedDevices: [String], allowEmpty: Bool)] = {
+            if !desc.actions.isEmpty {
+                return desc.actions.map { ($0.id, $0.label, $0.allowedDevices, $0.allowEmpty) }
+            }
+            return bindings.keys.sorted().map { ($0, $0, ["keyboard", "mouse", "wheel"], true) }
+        }()
+        return VStack(alignment: .leading, spacing: 12) {
             Text(desc.title).font(.headline)
-            if keys.isEmpty {
-                Text(vm.ui("ui.rebind.default_summary"))
+            if !statusText.isEmpty {
+                Text(statusText)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-            } else {
-                ForEach(keys, id: \.self) { action in
-                    HStack {
-                        Text(action)
-                        Spacer()
-                        let cur = bindings[action] ?? ""
-                        Button(capturingAction == action ? "..." : (cur.isEmpty ? vm.ui("ui.rebind.unbound") : cur)) {
-                            startCapture(action: action)
+            }
+            if !desc.presets.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(desc.presets, id: \.id) { pre in
+                        Button(pre.label) {
+                            stopCapture()
+                            bindings = InputNames.applyPreset(desc.actions, preset: pre)
+                            desc.setValue(bindings)
+                            statusText = ""
                         }
-                        .font(.callout.monospaced())
                         .buttonStyle(.bordered)
                     }
                 }
             }
-            HStack(spacing: 8) {
-                TextField(vm.ui("ui.rebind.action_placeholder"), text: $newActionName)
-                    .textFieldStyle(.roundedBorder)
-                Button(vm.ui("ui.rebind.add")) {
-                    let trimmed = newActionName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    if bindings[trimmed] == nil {
-                        bindings[trimmed] = ""
-                        desc.setValue(bindings)
+            if actionsToShow.isEmpty {
+                Text(vm.ui("ui.rebind.default_summary"))
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(actionsToShow, id: \.id) { item in
+                    HStack(spacing: 8) {
+                        Text(item.label)
+                        Spacer()
+                        if item.allowedDevices.contains(where: { $0 == "keyboard" || $0 == "mouse" || $0 == "wheel" }) {
+                            let curKb = bindings[item.id]?["keyboard"] ?? ""
+                            let capId = "\(item.id):keyboard"
+                            Button(capturingKey == capId ? "..." : (curKb.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curKb))) {
+                                startCapture(action: item.id, slot: "keyboard")
+                            }
+                            .font(.callout.monospaced())
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("\(item.label): \(vm.ui("ui.rebind.keyboard_slot"))")
+                            if item.allowEmpty {
+                                Button(vm.ui("ui.rebind.clear")) {
+                                    stopCapture()
+                                    bindings = InputNames.clearBinding(bindings, actions: desc.actions, actionId: item.id, slot: "keyboard")
+                                    desc.setValue(bindings)
+                                }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("\(vm.ui("ui.rebind.clear")): \(item.label) (\(vm.ui("ui.rebind.keyboard_slot")))")
+                            }
+                        }
+                        if item.allowedDevices.contains("gamepad") {
+                            let curPad = bindings[item.id]?["gamepad"] ?? ""
+                            let capId = "\(item.id):gamepad"
+                            Button(capturingKey == capId ? "..." : (curPad.isEmpty ? vm.ui("ui.rebind.unbound") : InputNames.displayLabel(curPad))) {
+                                startCapture(action: item.id, slot: "gamepad")
+                            }
+                            .font(.callout.monospaced())
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("\(item.label): \(vm.ui("ui.rebind.gamepad_slot"))")
+                            if item.allowEmpty {
+                                Button(vm.ui("ui.rebind.clear")) {
+                                    stopCapture()
+                                    bindings = InputNames.clearBinding(bindings, actions: desc.actions, actionId: item.id, slot: "gamepad")
+                                    desc.setValue(bindings)
+                                }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("\(vm.ui("ui.rebind.clear")): \(item.label) (\(vm.ui("ui.rebind.gamepad_slot")))")
+                            }
+                        }
                     }
-                    newActionName = ""
                 }
-                .buttonStyle(.bordered)
             }
             HStack {
                 Spacer()
+                Button(vm.ui("ui.rebind.reset")) {
+                    stopCapture()
+                    bindings = InputNames.defaultBindingsMap(desc.actions)
+                    desc.setValue(bindings)
+                    statusText = ""
+                }
+                .buttonStyle(.bordered)
                 Button(vm.ui("ui.rebind.close")) {
                     stopCapture()
                     dismiss()
@@ -507,7 +565,7 @@ struct RebindSheetView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 380)
+        .frame(minWidth: 460)
         .onAppear { loadBindings() }
         .onDisappear { stopCapture() }
     }

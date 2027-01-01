@@ -457,6 +457,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     step=ctrl.step,
                     builtin_action=ctrl.builtin_action,
                     action_id=ctrl.action_id,
+                    actions=ctrl.actions,
+                    presets=ctrl.presets,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
@@ -1367,8 +1369,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _build_dialog_for_snapshot(self, dlg_name: str) -> Gtk.Window:
         if dlg_name == "rebind":
+            from psylaunch_core.manifest import RebindActionSpec
             from .controls import ControlBinding, _open_rebind_dialog
 
+            snap_actions = (
+                RebindActionSpec(id="jump", label="Jump", group="movement", allowed_devices=("keyboard", "mouse", "wheel", "gamepad"), default_bindings={"keyboard": "Space", "gamepad": "GamepadSouth"}),
+                RebindActionSpec(id="interact", label="Interact", group="movement", allowed_devices=("keyboard", "mouse"), default_bindings={"keyboard": "KeyE"}),
+            )
             binding = ControlBinding(
                 id="snapshot_rebind",
                 type="rebind_table",
@@ -1384,7 +1391,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 step=None,
                 builtin_action=None,
                 action_id=None,
-                getter=lambda: {"jump": "space", "interact": "e"},
+                actions=snap_actions,
+                getter=lambda: {"jump": {"keyboard": "Space", "gamepad": "GamepadSouth"}, "interact": {"keyboard": "KeyE"}},
                 setter=lambda _v: None,
                 is_visible=lambda: True,
                 is_enabled=lambda: True,

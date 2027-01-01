@@ -1094,6 +1094,56 @@ namespace PsylaunchTests
             Console.WriteLine("PASS i18n_locale_fallback_and_search");
         }
 
+        static void TestCanonicalInputNamesAndRebindConflicts()
+        {
+            Assert(InputNames.FromWinFormsKey(0x57) == "KeyW", "WinForms W mismatch");
+            Assert(InputNames.FromWinFormsKey(0x20) == "Space", "WinForms Space mismatch");
+            Assert(InputNames.FromWinFormsMouseButton("Left") == "MouseLeft", "WinForms MouseLeft mismatch");
+            Assert(InputNames.FromWinFormsWheel(120) == "WheelUp", "WinForms WheelUp mismatch");
+            Assert(InputNames.FromGamepadButton("south") == "GamepadSouth", "GamepadSouth mismatch");
+
+            var actions = new List<RebindActionSpec>
+            {
+                new RebindActionSpec { Id = "jump", Label = "Jump", Group = "movement", AllowedDevices = new List<string> { "keyboard", "mouse", "gamepad" }, DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "Space" }, { "gamepad", "GamepadSouth" } }, AllowEmpty = true },
+                new RebindActionSpec { Id = "crouch", Label = "Crouch", Group = "movement", AllowedDevices = new List<string> { "keyboard", "mouse", "gamepad" }, DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "ControlLeft" } }, AllowEmpty = false },
+                new RebindActionSpec { Id = "fire", Label = "Fire", Group = "combat", AllowedDevices = new List<string> { "keyboard", "mouse" }, DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "MouseLeft" } }, AllowEmpty = true },
+            };
+            var cur = InputNames.NormalizeBindingsMap(null, actions);
+            string swapped, err;
+            cur = InputNames.ApplyBinding(cur, actions, "crouch", "Space", out swapped, out err);
+            Assert(err == null && swapped == "jump", "Expected movement group swap");
+            Assert(cur["crouch"]["keyboard"] == "Space" && cur["jump"]["keyboard"] == "ControlLeft", "Swap values mismatch");
+
+            cur = InputNames.ApplyBinding(cur, actions, "fire", "Space", out swapped, out err);
+            Assert(err == null && swapped == null, "Different group should not swap");
+
+            InputNames.ApplyBinding(cur, actions, "fire", "GamepadEast", out swapped, out err);
+            Assert(err == "disallowed", "Disallowed device should fail");
+
+            cur = InputNames.ClearBinding(cur, actions, "crouch", "keyboard");
+            Assert(cur["crouch"]["keyboard"] == "Space", "AllowEmpty=false should block clear");
+            cur = InputNames.ClearBinding(cur, actions, "jump", "keyboard");
+            Assert(!cur["jump"].ContainsKey("keyboard"), "AllowEmpty=true should clear");
+
+            var preset = new RebindPresetSpec { Id = "alt", Label = "Alt", Bindings = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal) { { "jump", new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "KeyW" }, { "gamepad", "GamepadNorth" } } } } };
+            var applied = InputNames.ApplyPreset(actions, preset);
+            Assert(applied["jump"]["keyboard"] == "KeyW", "Preset apply mismatch");
+            Assert(InputNames.DefaultBindingsMap(actions)["jump"]["keyboard"] == "Space", "DefaultBindingsMap mismatch");
+            Assert(InputNames.FromWindowsScanCode(0x11, false) == "KeyW", "ScanCode 0x11 should map to KeyW");
+            Assert(InputNames.FromWindowsScanCode(0x48, true) == "ArrowUp", "Extended scanCode 0x48 should map to ArrowUp");
+            Assert(InputNames.FromGamepadButton("PadA") == "GamepadSouth", "PadA should map to GamepadSouth");
+            var legacyRaw = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "jump", new Dictionary<string, object>(StringComparer.Ordinal) { { "keyboard", "e" }, { "gamepad", "PadA" } } },
+                { "crouch", "lctrl" }
+            };
+            var legacyNorm = InputNames.NormalizeBindingsMap(legacyRaw, actions);
+            Assert(legacyNorm["jump"]["keyboard"] == "KeyE", "Legacy 'e' should normalize to KeyE");
+            Assert(legacyNorm["jump"]["gamepad"] == "GamepadSouth", "Legacy 'PadA' should normalize to GamepadSouth");
+            Assert(legacyNorm["crouch"]["keyboard"] == "ControlLeft", "Legacy 'lctrl' should normalize to ControlLeft");
+            Console.WriteLine("PASS canonical_input_names_and_rebind_conflicts");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1131,6 +1181,7 @@ namespace PsylaunchTests
                 TestDisplayModesAndControllerPrompts(demoDir, stdPath);
                 TestPsyNetFilesAndProductTheme(root, demoDir, stdPath);
                 TestI18nLocaleFallbackAndSearch(demoDir, stdPath);
+                TestCanonicalInputNamesAndRebindConflicts();
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

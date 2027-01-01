@@ -131,8 +131,12 @@ struct MainLauncherView: View {
                     actionId: nil,
                     visible: true,
                     enabled: true,
-                    getValue: { ["jump": "space", "interact": "e"] },
-                    setValue: { _ in }
+                    getValue: { ["jump": ["keyboard": "Space", "gamepad": "GamepadSouth"], "interact": ["keyboard": "KeyE"]] },
+                    setValue: { _ in },
+                    actions: [
+                        RebindActionSpec(id: "jump", label: "Jump", group: "movement", allowedDevices: ["keyboard", "mouse", "wheel", "gamepad"], defaultBindings: ["keyboard": "Space", "gamepad": "GamepadSouth"], allowEmpty: true),
+                        RebindActionSpec(id: "interact", label: "Interact", group: "movement", allowedDevices: ["keyboard", "mouse"], defaultBindings: ["keyboard": "KeyE"], allowEmpty: true),
+                    ]
                 ),
                 vm: vm
             )
@@ -546,7 +550,9 @@ struct MainLauncherView: View {
                             visible: true,
                             enabled: vm.session.isControlEnabled(ctrl),
                             getValue: { vm.session.getValue(ctrl.id) },
-                            setValue: { vm.setControlValue(ctrl.id, value: $0) }
+                            setValue: { vm.setControlValue(ctrl.id, value: $0) },
+                            actions: ctrl.actions,
+                            presets: ctrl.presets
                         )
                         GenericControlRow(desc: desc, vm: vm)
                     }

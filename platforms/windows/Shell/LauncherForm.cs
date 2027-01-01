@@ -341,6 +341,8 @@ namespace Psylaunch.Shell
                         Step = ctrl.Step,
                         BuiltinAction = ctrl.BuiltinAction,
                         ActionId = ctrl.ActionId,
+                        Actions = ctrl.Actions,
+                        Presets = ctrl.Presets,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
@@ -1266,13 +1268,14 @@ namespace Psylaunch.Shell
                     MinimizeBox = false,
                 };
                 var row = new Panel { Location = new Point(Theme.S(16), Theme.S(16)), Size = new Size(Theme.S(428), Theme.S(40)), BackColor = Theme.Card };
-                row.Controls.Add(new InkLabel { Text = Ui("ui.rebind.default_summary"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(10)), Size = new Size(Theme.S(200), Theme.S(20)) });
-                row.Controls.Add(new FluentButton { Text = Ui("ui.rebind.unbound"), Location = new Point(Theme.S(250), Theme.S(4)), Width = Theme.S(164) });
-                var txt = new FluentTextBox { Font = Theme.Body, Location = new Point(Theme.S(16), Theme.S(210)), Size = new Size(Theme.S(320), Theme.S(28)), PlaceholderText = Ui("ui.rebind.action_placeholder") };
-                var add = new FluentButton { Text = Ui("ui.rebind.add"), Location = new Point(Theme.S(346), Theme.S(208)), Width = Theme.S(98) };
+                row.Controls.Add(new InkLabel { Text = Ui("ui.rebind.default_summary"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(10)), Size = new Size(Theme.S(180), Theme.S(20)) });
+                row.Controls.Add(new FluentButton { Text = Ui("ui.rebind.unbound"), Location = new Point(Theme.S(200), Theme.S(4)), Width = Theme.S(136) });
+                row.Controls.Add(new FluentButton { Text = Ui("ui.rebind.clear"), Location = new Point(Theme.S(342), Theme.S(4)), Width = Theme.S(76) });
+                var reset = new FluentButton { Text = Ui("ui.rebind.reset"), Location = new Point(Theme.S(240), Theme.S(208)), Width = Theme.S(98) };
+                var close = new FluentButton { Text = Ui("ui.rebind.close"), Location = new Point(Theme.S(346), Theme.S(208)), Width = Theme.S(98) };
                 dlg.Controls.Add(row);
-                dlg.Controls.Add(txt);
-                dlg.Controls.Add(add);
+                dlg.Controls.Add(reset);
+                dlg.Controls.Add(close);
                 return dlg;
             }
             if (name == "choose-game")

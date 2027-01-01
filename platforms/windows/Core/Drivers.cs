@@ -1230,16 +1230,19 @@ namespace Psylaunch
                     if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list" && ctrl.Type != "rebind_table")
                         continue;
                     if (ctrl.Type == "action_row") continue;
+                    object defVal = (ctrl.Type == "rebind_table" && ctrl.Actions != null && ctrl.Actions.Count > 0)
+                        ? InputNames.DefaultBindingsMap(ctrl.Actions) : ctrl.DefaultValue;
                     if (ctrl.Bind == null)
                     {
-                        if (ctrl.Id == "appearance") State.SetAppearance(ctrl.DefaultValue as string ?? "system", save);
-                        else if (ctrl.Id == "update_channel") State.SetUpdateChannel(ctrl.DefaultValue as string ?? "stable", save);
-                        else _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                        if (ctrl.Id == "appearance") State.SetAppearance(defVal as string ?? "system", save);
+                        else if (ctrl.Id == "language") State.SetLanguage(defVal as string ?? "auto", save);
+                        else if (ctrl.Id == "update_channel") State.SetUpdateChannel(defVal as string ?? "stable", save);
+                        else _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                         continue;
                     }
                     if (ctrl.Type == "secret")
                     {
-                        _memory[ctrl.Id] = MiniJson.DeepClone(ctrl.DefaultValue);
+                        _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                         continue;
                     }
                     string driver = StrProp(ctrl.Bind, "driver");
@@ -1250,7 +1253,7 @@ namespace Psylaunch
                         object prev = GetValue(ctrl.Id);
                         if (storage == "launcher_json")
                         {
-                            JsonStore.Set(settingKey, ctrl.DefaultValue, false);
+                            JsonStore.Set(settingKey, defVal, false);
                             touchedJson = true;
                         }
                         else

@@ -702,6 +702,84 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(sess.get_value("language"), "ja")
             self.assertEqual(LauncherState(data_dir).language, "ja")
 
+    def test_canonical_input_names_and_rebind_conflicts(self) -> None:
+        from psylaunch_core import (
+            RebindActionSpec,
+            RebindPresetSpec,
+            apply_binding,
+            apply_preset,
+            clear_binding,
+            default_bindings_map,
+            from_gamepad_button,
+            from_gdk_key,
+            from_gdk_mouse_button,
+            from_gdk_scroll,
+            normalize_bindings_map,
+        )
+
+        self.assertEqual(from_gdk_key(keycode=25, name="w"), "KeyW")  # evdev 17
+        self.assertEqual(from_gdk_key(keycode=65, name="space"), "Space")  # evdev 57
+        self.assertEqual(from_gdk_mouse_button(1), "MouseLeft")
+        self.assertEqual(from_gdk_scroll(0.0, -1.0), "WheelUp")
+        self.assertEqual(from_gamepad_button("south"), "GamepadSouth")
+
+        actions = (
+            RebindActionSpec(id="jump", label="Jump", group="movement", allowed_devices=("keyboard", "mouse", "gamepad"), default_bindings={"keyboard": "Space", "gamepad": "GamepadSouth"}, allow_empty=True),
+            RebindActionSpec(id="crouch", label="Crouch", group="movement", allowed_devices=("keyboard", "mouse", "gamepad"), default_bindings={"keyboard": "ControlLeft"}, allow_empty=False),
+            RebindActionSpec(id="fire", label="Fire", group="combat", allowed_devices=("keyboard", "mouse"), default_bindings={"keyboard": "MouseLeft"}, allow_empty=True),
+        )
+        cur = normalize_bindings_map({}, actions)
+        # Same group + same slot swaps
+        cur, swapped, err = apply_binding(cur, actions, "crouch", "Space")
+        self.assertIsNone(err)
+        self.assertEqual(swapped, "jump")
+        self.assertEqual(cur["crouch"]["keyboard"], "Space")
+        self.assertEqual(cur["jump"]["keyboard"], "ControlLeft")
+
+        # Different group ("combat" vs "movement") does NOT swap
+        cur, swapped2, err2 = apply_binding(cur, actions, "fire", "Space")
+        self.assertIsNone(err2)
+        self.assertIsNone(swapped2)
+        self.assertEqual(cur["fire"]["keyboard"], "Space")
+        self.assertEqual(cur["crouch"]["keyboard"], "Space")
+
+        # Disallowed device ("gamepad" on "fire") rejected
+        cur, _, err3 = apply_binding(cur, actions, "fire", "GamepadEast")
+        self.assertEqual(err3, "disallowed")
+
+        # allow_empty=False blocks clearing crouch, allows clearing jump
+        cur = clear_binding(cur, actions, "crouch", "keyboard")
+        self.assertEqual(cur["crouch"]["keyboard"], "Space")
+        cur = clear_binding(cur, actions, "jump", "keyboard")
+        self.assertNotIn("keyboard", cur["jump"])
+
+        preset = RebindPresetSpec(id="alt", label="Alt", bindings={"jump": {"keyboard": "KeyW", "gamepad": "GamepadNorth"}})
+        applied = apply_preset(actions, preset)
+        self.assertEqual(applied["jump"], {"keyboard": "KeyW", "gamepad": "GamepadNorth"})
+        defs = default_bindings_map(actions)
+        self.assertEqual(defs["jump"]["keyboard"], "Space")
+
+        # Legacy values normalize to canonical names
+        legacy = normalize_bindings_map({"jump": {"keyboard": "e", "gamepad": "PadA"}, "crouch": "lctrl"}, actions)
+        self.assertEqual(legacy["jump"]["keyboard"], "KeyE")
+        self.assertEqual(legacy["jump"]["gamepad"], "GamepadSouth")
+        self.assertEqual(legacy["crouch"]["keyboard"], "ControlLeft")
+
+        # core/input_names.json must be honored by all three cores
+        from psylaunch_core.input_names import device_for_input, display_label, to_canonical
+
+        reg = json.loads((ROOT / "core" / "input_names.json").read_text(encoding="utf-8"))
+        swift_src = (ROOT / "platforms" / "macos" / "Sources" / "PsylaunchCore" / "InputNames.swift").read_text(encoding="utf-8")
+        cs_src = (ROOT / "platforms" / "windows" / "Core" / "InputNames.cs").read_text(encoding="utf-8")
+        for dev, names in reg["devices"].items():
+            for name in names:
+                self.assertEqual(device_for_input(name), dev, name)
+                self.assertEqual(to_canonical(name), name, name)
+                self.assertTrue(display_label(name), name)
+                if not (name.startswith("Key") or name.startswith("Digit") or (name.startswith("F") and name[1:].isdigit())):
+                    self.assertIn(f'"{name}"', swift_src)
+                    self.assertIn(f'"{name}"', cs_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,45 @@ public struct ControlSpec {
     public let placeholder: String
     public let buttonLabel: String
     public let pickerMode: String
+    public let actions: [RebindActionSpec]
+    public let presets: [RebindPresetSpec]
+}
+
+public struct RebindActionSpec {
+    public let id: String
+    public let label: String
+    public let group: String
+    public let allowedDevices: [String]
+    public let defaultBindings: [String: String]
+    public let allowEmpty: Bool
+
+    public init(
+        id: String,
+        label: String,
+        group: String = "default",
+        allowedDevices: [String] = ["keyboard", "mouse", "wheel"],
+        defaultBindings: [String: String] = [:],
+        allowEmpty: Bool = true
+    ) {
+        self.id = id
+        self.label = label
+        self.group = group
+        self.allowedDevices = allowedDevices
+        self.defaultBindings = defaultBindings
+        self.allowEmpty = allowEmpty
+    }
+}
+
+public struct RebindPresetSpec {
+    public let id: String
+    public let label: String
+    public let bindings: [String: [String: String]]
+
+    public init(id: String, label: String, bindings: [String: [String: String]] = [:]) {
+        self.id = id
+        self.label = label
+        self.bindings = bindings
+    }
 }
 
 public struct SectionSpec {
@@ -579,6 +618,52 @@ public enum ManifestLoader {
                         kws.append(contentsOf: optKws)
                     }
 
+                    var rebindActions: [RebindActionSpec] = []
+                    for rawAct in (merged["actions"] as? [[String: Any]]) ?? [] {
+                        guard let aid = rawAct["id"] as? String, !aid.isEmpty else { continue }
+                        let (actLabel, actKws) = stringEntry((rawAct["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd)
+                        kws.append(contentsOf: actKws)
+                        let devs = (rawAct["allowedDevices"] as? [String]) ?? ["keyboard", "mouse", "wheel"]
+                        var defMap: [String: String] = [:]
+                        if let rawDefB = rawAct["defaultBindings"] as? [String: Any] {
+                            for (dk, dv) in rawDefB {
+                                if let s = dv as? String, !s.isEmpty {
+                                    defMap[dk == "gamepad" ? "gamepad" : "keyboard"] = s
+                                }
+                            }
+                        }
+                        rebindActions.append(RebindActionSpec(
+                            id: aid,
+                            label: actLabel,
+                            group: (rawAct["group"] as? String) ?? "default",
+                            allowedDevices: devs,
+                            defaultBindings: defMap,
+                            allowEmpty: JsonValues.asBool(rawAct["allowEmpty"]) ?? true
+                        ))
+                    }
+                    var rebindPresets: [RebindPresetSpec] = []
+                    for rawPre in (merged["presets"] as? [[String: Any]]) ?? [] {
+                        guard let pid = rawPre["id"] as? String, !pid.isEmpty else { continue }
+                        let preLabel = stringEntry((rawPre["labelKey"] as? String) ?? "", strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd).0
+                        var preBindings: [String: [String: String]] = [:]
+                        if let rawPb = rawPre["bindings"] as? [String: Any] {
+                            for (aid, bval) in rawPb {
+                                if let s = bval as? String, !s.isEmpty {
+                                    preBindings[aid] = [s.hasPrefix("Gamepad") ? "gamepad" : "keyboard": s]
+                                } else if let d = bval as? [String: Any] {
+                                    var slots: [String: String] = [:]
+                                    for (sk, sv) in d {
+                                        if let s = sv as? String, !s.isEmpty {
+                                            slots[sk == "gamepad" ? "gamepad" : "keyboard"] = s
+                                        }
+                                    }
+                                    if !slots.isEmpty { preBindings[aid] = slots }
+                                }
+                            }
+                        }
+                        rebindPresets.append(RebindPresetSpec(id: pid, label: preLabel, bindings: preBindings))
+                    }
+
                     let hasDefault = merged.keys.contains("default")
                     let spec = ControlSpec(
                         id: (merged["id"] as? String) ?? "",
@@ -601,7 +686,9 @@ public enum ManifestLoader {
                         unit: unit,
                         placeholder: placeholder,
                         buttonLabel: buttonLabel,
-                        pickerMode: pickerMode
+                        pickerMode: pickerMode,
+                        actions: rebindActions,
+                        presets: rebindPresets
                     )
                     controls.append(spec)
                     controlsById[spec.id] = spec

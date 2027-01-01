@@ -494,7 +494,7 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertFalse(st.shouldAutoCheckUpdates())
             try session.setValue("check_updates_on_start", value: false)
             XCTAssertEqual(session.getValue("check_updates_on_start") as? Bool, false)
-            XCTAssertFalse(st.shouldAutoCheckUpdates(nowUtc: Date().timeIntervalSince1970 + 100000))
+            XCTAssertFalse(st.shouldAutoCheckUpdates(now: Date().addingTimeInterval(100000)))
         }
     }
 }

@@ -154,7 +154,7 @@ namespace Psylaunch.Shell
             Controls.Add(_sidebar);
 
             _homePanel = new HomePanel(_manifest) { Dock = DockStyle.Fill };
-            _homePanel.LaunchClicked += StartGame;
+            _homePanel.LaunchClicked += () => StartGame();
             _homePanel.RowClicked += OnHomeRowClicked;
             _homePanel.ChooseGameClicked += OnChooseGame;
             _homePanel.MenuClicked += ShowOverflowMenu;
@@ -978,27 +978,23 @@ namespace Psylaunch.Shell
                 var btnCancel = new FluentButton
                 {
                     Text = Ui("ui.launch.warnings.cancel", "Cancel"),
-                    DialogResult = DialogResult.Cancel,
                 };
                 btnCancel.Width = btnCancel.IdealWidth(80);
                 var btnCont = new FluentButton
                 {
                     Text = Ui("ui.launch.warnings.continue", "Continue"),
                     Accent = true,
-                    DialogResult = DialogResult.OK,
                 };
                 btnCont.Width = btnCont.IdealWidth(90);
                 int by = Theme.S(132);
                 btnCont.Location = new Point(Theme.S(424) - btnCont.Width, by);
                 btnCancel.Location = new Point(btnCont.Left - Theme.S(8) - btnCancel.Width, by);
-                btnCancel.Click += (s, e) => dlg.Close();
-                btnCont.Click += (s, e) => dlg.Close();
+                btnCancel.Click += (s, e) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
+                btnCont.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
 
                 dlg.Controls.Add(lbl);
                 dlg.Controls.Add(btnCancel);
                 dlg.Controls.Add(btnCont);
-                dlg.AcceptButton = btnCont;
-                dlg.CancelButton = btnCancel;
                 return dlg.ShowDialog(this) == DialogResult.OK;
             }
         }

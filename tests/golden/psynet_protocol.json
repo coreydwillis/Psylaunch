@@ -85,6 +85,21 @@
       "packet": "PSYRELAY1|RATE_LIMIT",
       "kind": "RATE_LIMIT",
       "error_key": "ui.psynet.rate_limit"
+    },
+    {
+      "packet": "PSYRELAY1|ROOM_CLOSED",
+      "kind": "ROOM_CLOSED",
+      "error_key": "ui.psynet.room_closed"
+    },
+    {
+      "packet": "PSYRELAY1|INVALID_ROOM",
+      "kind": "INVALID_ROOM",
+      "error_key": "ui.psynet.invalid_room"
+    },
+    {
+      "packet": "PSYRELAY1|BLOCKED_NAME",
+      "kind": "BLOCKED_NAME",
+      "error_key": "ui.psynet.blocked_name"
     }
   ],
   "valid_invites": [

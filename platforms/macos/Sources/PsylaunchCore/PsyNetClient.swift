@@ -127,6 +127,9 @@ public enum PsyNetPacket: Equatable {
     case unsupportedGame(game: String)
     case updateRequired(game: String, minVersion: String)
     case rateLimit
+    case roomClosed
+    case invalidRoom
+    case blockedName
     case unknown(kind: String)
     case invalid
 }
@@ -430,6 +433,9 @@ public enum PsyNetClient {
         case "unsupported_game": return "ui.psynet.unsupported_game"
         case "update_required": return "ui.psynet.update_required"
         case "rate_limit": return "ui.psynet.rate_limit"
+        case "room_closed": return "ui.psynet.room_closed"
+        case "invalid_room": return "ui.psynet.invalid_room"
+        case "blocked_name": return "ui.psynet.blocked_name"
         default: return "ui.psynet.offline"
         }
     }
@@ -527,6 +533,12 @@ public enum PsyNetClient {
             return .updateRequired(game: sanitizeText(parts[2], maxLen: 32), minVersion: sanitizeText(parts[3], maxLen: 32))
         case "RATE_LIMIT":
             return .rateLimit
+        case "ROOM_CLOSED":
+            return .roomClosed
+        case "INVALID_ROOM":
+            return .invalidRoom
+        case "BLOCKED_NAME":
+            return .blockedName
         default:
             return .unknown(kind: sanitizeText(parts[1], maxLen: 32))
         }
@@ -644,6 +656,12 @@ public enum PsyNetClient {
                 return PsyNetListResult(ok: false, errorCode: "update_required", errorStringKey: errorKeyForCode("update_required"), minVersion: minVer, retried: retried)
             case .rateLimit:
                 return PsyNetListResult(ok: false, errorCode: "rate_limit", errorStringKey: errorKeyForCode("rate_limit"), retried: retried)
+            case .roomClosed:
+                return PsyNetListResult(ok: false, errorCode: "room_closed", errorStringKey: errorKeyForCode("room_closed"), retried: retried)
+            case .invalidRoom:
+                return PsyNetListResult(ok: false, errorCode: "invalid_room", errorStringKey: errorKeyForCode("invalid_room"), retried: retried)
+            case .blockedName:
+                return PsyNetListResult(ok: false, errorCode: "blocked_name", errorStringKey: errorKeyForCode("blocked_name"), retried: retried)
             default:
                 continue
             }
@@ -726,6 +744,12 @@ public enum PsyNetClient {
                 return PsyNetListResult(ok: false, errorCode: "update_required", errorStringKey: errorKeyForCode("update_required"), minVersion: minVer, retried: retried)
             case .rateLimit:
                 return PsyNetListResult(ok: false, errorCode: "rate_limit", errorStringKey: errorKeyForCode("rate_limit"), retried: retried)
+            case .roomClosed:
+                return PsyNetListResult(ok: false, errorCode: "room_closed", errorStringKey: errorKeyForCode("room_closed"), retried: retried)
+            case .invalidRoom:
+                return PsyNetListResult(ok: false, errorCode: "invalid_room", errorStringKey: errorKeyForCode("invalid_room"), retried: retried)
+            case .blockedName:
+                return PsyNetListResult(ok: false, errorCode: "blocked_name", errorStringKey: errorKeyForCode("blocked_name"), retried: retried)
             default:
                 continue
             }

@@ -403,8 +403,11 @@ struct MainLauncherView: View {
                                     }
                                 }
                                 Spacer()
-                                if !row.badge.isEmpty {
-                                    Text(row.badge)
+                                let effectiveBadge = (row.dynamicBadge == "psynet_online_players" && !(vm.playersOnlineText ?? "").isEmpty)
+                                    ? (vm.playersOnlineText ?? "")
+                                    : row.badge
+                                if !effectiveBadge.isEmpty {
+                                    Text(effectiveBadge)
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 3)

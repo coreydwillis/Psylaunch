@@ -632,6 +632,9 @@ namespace Psylaunch
             if (errorCode == "unsupported_game") return "ui.psynet.unsupported_game";
             if (errorCode == "update_required") return "ui.psynet.update_required";
             if (errorCode == "rate_limit") return "ui.psynet.rate_limit";
+            if (errorCode == "room_closed") return "ui.psynet.room_closed";
+            if (errorCode == "invalid_room") return "ui.psynet.invalid_room";
+            if (errorCode == "blocked_name") return "ui.psynet.blocked_name";
             return "ui.psynet.offline";
         }
 
@@ -794,6 +797,10 @@ namespace Psylaunch
             if (kind == "RATE_LIMIT")
             {
                 return new PsyNetParsedPacket { Kind = "RATE_LIMIT" };
+            }
+            if (kind == "ROOM_CLOSED" || kind == "INVALID_ROOM" || kind == "BLOCKED_NAME")
+            {
+                return new PsyNetParsedPacket { Kind = kind };
             }
             return new PsyNetParsedPacket { Kind = "UNKNOWN", RawKind = SanitizeText(kind, 32) };
         }
@@ -978,6 +985,17 @@ namespace Psylaunch
                             Retried = retried
                         };
                     }
+                    else if (parsed.Kind == "ROOM_CLOSED" || parsed.Kind == "INVALID_ROOM" || parsed.Kind == "BLOCKED_NAME")
+                    {
+                        string errCode = parsed.Kind.ToLowerInvariant();
+                        return new PsyNetListResult
+                        {
+                            Ok = false,
+                            ErrorCode = errCode,
+                            ErrorStringKey = ErrorKeyForCode(errCode),
+                            Retried = retried
+                        };
+                    }
                 }
 
                 byte[] challengedReq = Encoding.UTF8.GetBytes(ProtocolPrefix + "|LIST3|" + gameId + "|" + token);
@@ -1138,6 +1156,17 @@ namespace Psylaunch
                             Ok = false,
                             ErrorCode = "rate_limit",
                             ErrorStringKey = ErrorKeyForCode("rate_limit"),
+                            Retried = retried
+                        };
+                    }
+                    else if (parsed.Kind == "ROOM_CLOSED" || parsed.Kind == "INVALID_ROOM" || parsed.Kind == "BLOCKED_NAME")
+                    {
+                        string errCode = parsed.Kind.ToLowerInvariant();
+                        return new PsyNetListResult
+                        {
+                            Ok = false,
+                            ErrorCode = errCode,
+                            ErrorStringKey = ErrorKeyForCode(errCode),
                             Retried = retried
                         };
                     }

@@ -26,14 +26,17 @@ $stageDir = Join-Path $OutDir "$productId-$version-windows-$Arch"
 if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-# Build branded Windows executable with csc.exe (.NET Framework 4)
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
-if (-not (Test-Path $csc)) { throw "csc.exe not found" }
+# Build branded Windows executable with Roslyn csc.exe (.NET Framework 4, C# 7.3)
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -property installationPath
+$csc = Join-Path $vs "MSBuild\Current\Bin\Roslyn\csc.exe"
+if (-not (Test-Path $csc)) { throw "Roslyn csc.exe not found" }
 
+$fw = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319"
 $exeName = "$productId-$version-windows-$Arch.exe"
 $exeOut = Join-Path $stageDir $exeName
 $winDir = Join-Path $PsylaunchDir "platforms\windows"
+$manifestXml = Join-Path $winDir "app.manifest"
 $sources = @(Get-ChildItem -Path (Join-Path $winDir "Core"), (Join-Path $winDir "Shell") -Filter *.cs | ForEach-Object { $_.FullName })
 
 $asmInfo = Join-Path $stageDir "_AssemblyInfo.cs"
@@ -45,9 +48,10 @@ using System.Reflection;
 "@ | Set-Content -Path $asmInfo -Encoding UTF8
 
 $cscArgs = @(
-    "/nologo", "/target:winexe", "/warnaserror+", "/optimize+",
+    "/nologo", "/target:winexe", "/langversion:7.3", "/warnaserror+", "/optimize+", "/platform:anycpu",
+    "/win32manifest:$manifestXml",
     "/out:$exeOut",
-    "/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll"
+    "/reference:$fw\System.dll", "/reference:$fw\System.Core.dll", "/reference:$fw\System.Drawing.dll", "/reference:$fw\System.Windows.Forms.dll"
 )
 $icoPath = Join-Path $ManifestDir "icon.ico"
 if (Test-Path $icoPath) { $cscArgs += "/win32icon:$icoPath" }

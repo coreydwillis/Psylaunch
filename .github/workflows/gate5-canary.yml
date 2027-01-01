@@ -90,7 +90,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Checkout pinned GitHub canaries
-        shell: pwsh
+        shell: bash
         run: |
           python - <<'PY'
           import json, pathlib, subprocess

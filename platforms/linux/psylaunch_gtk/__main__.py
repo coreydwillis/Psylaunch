@@ -141,7 +141,9 @@ def run_headless_play(
 
     exe = resolve_launch_executable(plan.executable, plan.cwd)
     if not exe or not (Path(exe).is_file() and os.access(exe, os.X_OK)):
-        sys.stderr.write(f"Launch executable not found or not executable: {plan.executable}\n")
+        from psylaunch_core.manifest import ui_text
+
+        sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.exe_not_found", executable=plan.executable) + "\n")
         return 1
     env = os.environ.copy()
     env.update(plan.env)
@@ -203,17 +205,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if not is_demo:
             from psylaunch_core import UpdateTransactionManager
+            from psylaunch_core.manifest import ui_text
 
             tx_mgr = UpdateTransactionManager(data_dir)
             tx_status = tx_mgr.on_startup_check()
             if tx_status == "rolled_back":
-                sys.stderr.write("Psylaunch rolled back a previous update after repeated startup failures.\n")
+                sys.stderr.write(ui_text(manifest.ui_strings, "ui.update.rolled_back") + "\n")
             elif tx_status == "rollback_failed":
                 repo = str(manifest.product.get("repository") or "coreydwillis/Psylaunch")
-                sys.stderr.write(
-                    "Psylaunch could not automatically roll back a failed update. "
-                    f"Reinstall from https://github.com/{repo}/releases or remove {tx_mgr.state_path} after verifying your installation.\n"
-                )
+                sys.stderr.write(ui_text(manifest.ui_strings, "ui.update.rollback_failed", repo=repo, state_path=str(tx_mgr.state_path)) + "\n")
                 return 1
 
         if args.play:

@@ -195,8 +195,7 @@ namespace Psylaunch.Shell
                 if (files != null && files.Length > 0 && FileDropped != null) FileDropped(files[0]);
             };
 
-            string menuLabel;
-            if (!manifest.UiStrings.TryGetValue("ui.home.menu", out menuLabel)) menuLabel = "Menu";
+            string menuLabel = ManifestLoader.UiText(manifest.UiStrings, "ui.home.menu");
             _btnMenu = new FluentButton { Text = menuLabel, AccessibleName = menuLabel, TabIndex = 0 };
             _btnMenu.Width = _btnMenu.IdealWidth(76);
             _btnMenu.Click += (s, e) => { if (MenuClicked != null) MenuClicked(_btnMenu); };
@@ -226,8 +225,7 @@ namespace Psylaunch.Shell
                 Controls.Add(card);
             }
 
-            string chooseLabel;
-            if (!manifest.UiStrings.TryGetValue("ui.home.choose_game", out chooseLabel)) chooseLabel = "Choose Game";
+            string chooseLabel = ManifestLoader.UiText(manifest.UiStrings, "ui.home.choose_game");
             BtnChooseGame = new FluentButton { Text = chooseLabel, AccessibleName = chooseLabel, TabIndex = tabIdx };
             BtnChooseGame.Width = BtnChooseGame.IdealWidth(118);
             BtnChooseGame.Click += (s, e) => { if (ChooseGameClicked != null) ChooseGameClicked(); };
@@ -253,9 +251,8 @@ namespace Psylaunch.Shell
             _updateBar.Visible = updateVisible && !string.IsNullOrEmpty(updateMessage);
             _updateBar.Message = updateMessage ?? "";
 
-            string startLabel, runLabel;
-            if (!_manifest.UiStrings.TryGetValue("ui.home.starting", out startLabel)) startLabel = "Starting...";
-            if (!_manifest.UiStrings.TryGetValue("ui.home.running", out runLabel)) runLabel = "Running";
+            string startLabel = ManifestLoader.UiText(_manifest.UiStrings, "ui.home.starting");
+            string runLabel = ManifestLoader.UiText(_manifest.UiStrings, "ui.home.running");
             LaunchBtn.TitleText = launchState == "starting" ? startLabel : (launchState == "running" ? runLabel : _manifest.Home.LaunchTitle);
             LaunchBtn.AccessibleName = LaunchBtn.TitleText;
             LaunchBtn.Enabled = launchState == "idle";

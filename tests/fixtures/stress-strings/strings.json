@@ -37,6 +37,17 @@
     "hosting.mode.coop.name": "Cooperative Exploration Patrol Mode",
     "hosting.mode.coop.help": "Shared progression scenario with multi-line description wrapping checks.",
     "hosting.world.hub": "Central Operations Station Hub",
-    "hosting.rule.friendly": "Allow Friendly Fire Between Squad Members"
+    "hosting.rule.friendly": "Allow Friendly Fire Between Squad Members",
+    "ui.rebind.configure": "Configure Extended Input Bindings",
+    "ui.rebind.unbound": "Currently Unbound Action",
+    "ui.rebind.action_placeholder": "Enter custom action identifier",
+    "ui.rebind.add": "Add Binding",
+    "ui.rebind.close": "Close Dialog",
+    "ui.home.choose_game": "Choose Game Installation Folder",
+    "ui.prep.title": "Extended First-Run Preparation Progress",
+    "ui.prep.hide": "Hide Progress",
+    "ui.prep.cancel": "Cancel Preparation",
+    "ui.prep.close": "Close Preparation",
+    "ui.update.whats_new": "Release Notes & What's New"
   }
 }

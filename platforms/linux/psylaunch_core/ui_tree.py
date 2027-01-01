@@ -87,7 +87,7 @@ def format_control_value(
 ) -> str:
     """Format a normalized control value identically across Linux, macOS, and Windows."""
     if ctrl_type == "toggle":
-        return ui_strings.get("ui.value.on", "On") if value else ui_strings.get("ui.value.off", "Off")
+        return ui_strings["ui.value.on"] if value else ui_strings["ui.value.off"]
     if ctrl_type in ("choice", "segmented"):
         for opt in choices:
             if _json_equals(value, opt.value):
@@ -111,14 +111,21 @@ def format_control_value(
     if ctrl_type == "action_row":
         return button_label
     if ctrl_type == "rebind_table":
+        from .manifest import ui_text
+
         if not value:
-            return ui_strings.get("ui.rebind.default_summary", "Default bindings")
+            return ui_text(ui_strings, "ui.rebind.default_summary")
         if isinstance(value, (dict, list)):
-            return f"{len(value)} bindings"
-        return ui_strings.get("ui.rebind.default_summary", "Default bindings")
+            n = len(value)
+            key = "ui.rebind.count_one" if n == 1 else "ui.rebind.count_other"
+            return ui_text(ui_strings, key, count=n)
+        return ui_text(ui_strings, "ui.rebind.default_summary")
     if ctrl_type == "ordered_list":
+        from .manifest import ui_text
+
         count = len(value) if isinstance(value, (list, tuple)) else 0
-        return f"{count} items"
+        key = "ui.list.count_one" if count == 1 else "ui.list.count_other"
+        return ui_text(ui_strings, key, count=count)
     return _canonical_scalar_str(value)
 
 
@@ -145,7 +152,7 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
         {
             "id": "hosting_mode",
             "type": "choice",
-            "title": ui.get("ui.hosting.mode", "Game Mode"),
+            "title": ui["ui.hosting.mode"],
             "subtitle": active_mode.help if active_mode else "",
             "visible": True,
             "enabled": True,
@@ -162,7 +169,7 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
         {
             "id": "hosting_world",
             "type": "choice",
-            "title": ui.get("ui.hosting.world", "World"),
+            "title": ui["ui.hosting.world"],
             "subtitle": "",
             "visible": bool(active_mode.picks_world) if active_mode else False,
             "enabled": True,
@@ -181,7 +188,7 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
     sections: list[dict[str, Any]] = [
         {
             "id": "session",
-            "title": ui.get("ui.hosting.section_session", "Session Setup"),
+            "title": ui["ui.hosting.section_session"],
             "subtitle": "",
             "visible": True,
             "controls": session_controls,
@@ -210,7 +217,7 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
             sec_title = groups_by_key[gk].title
         else:
             sec_id = "general"
-            sec_title = ui.get("ui.hosting.section_session", "Session Setup")
+            sec_title = ui["ui.hosting.section_session"]
         ctrls: list[dict[str, Any]] = []
         for rule in rules:
             ctype = hosting_rule_control_type(rule)
@@ -270,7 +277,7 @@ def build_ui_tree(
     ui = manifest.ui_strings
     det_ready, det_title, det_sub = detect_game_edition_status(session)
     ready = det_ready if game_ready is None else game_ready
-    status_title = ui.get("ui.home.status.ready", "Ready to launch") if ready else ui.get("ui.home.status.missing_game", "No game folder selected")
+    status_title = ui["ui.home.status.ready"] if ready else ui["ui.home.status.missing_game"]
     status_sub = (det_sub if edition_subtitle is None else edition_subtitle) if ready else ""
 
     nav_items: list[dict[str, Any]] = []
@@ -445,13 +452,13 @@ def build_ui_tree(
         "navigation": nav_items,
         "backButton": {
             "visible": True,
-            "label": ui.get("ui.nav.back", "Back"),
-            "accessibleLabel": ui.get("ui.nav.back", "Back"),
+            "label": ui["ui.nav.back"],
+            "accessibleLabel": ui["ui.nav.back"],
         },
         "search": {
             "visible": True,
-            "placeholder": ui.get("ui.search.placeholder", "Search settings"),
-            "accessibleLabel": ui.get("ui.search.placeholder", "Search settings"),
+            "placeholder": ui["ui.search.placeholder"],
+            "accessibleLabel": ui["ui.search.placeholder"],
         },
         "home": {
             "hero": {
@@ -459,7 +466,7 @@ def build_ui_tree(
                 "eyebrow": manifest.product_eyebrow,
                 "subtitle": manifest.product_subtitle,
                 "version": manifest.product_version,
-                "menuLabel": ui.get("ui.home.menu", "Menu"),
+                "menuLabel": ui["ui.home.menu"],
                 "tabOrder": 0,
                 "accessibleLabel": f"{manifest.product_name} v{manifest.product_version}".strip(),
             },
@@ -480,9 +487,9 @@ def build_ui_tree(
             "gameCopyFooter": {
                 "statusTitle": status_title,
                 "statusSubtitle": status_sub,
-                "buttonLabel": ui.get("ui.home.choose_game", "Choose Game"),
+                "buttonLabel": ui["ui.home.choose_game"],
                 "tabOrder": home_order,
-                "accessibleLabel": ui.get("ui.home.choose_game", "Choose Game"),
+                "accessibleLabel": ui["ui.home.choose_game"],
                 "accessibleDescription": status_sub,
             },
         },

@@ -63,8 +63,8 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    func ui(_ key: String, fallback: String = "") -> String {
-        manifest.uiStrings[key] ?? fallback
+    func ui(_ key: String) -> String {
+        ManifestLoader.uiText(manifest.uiStrings, key)
     }
 
     func bump() {
@@ -84,11 +84,11 @@ final class LauncherViewModel: ObservableObject {
                     self.bump()
                 } else if found.count > 1 {
                     let alert = NSAlert()
-                    alert.messageText = self.ui("ui.home.choose_game", fallback: "Choose Game")
+                    alert.messageText = self.ui("ui.home.choose_game")
                     for cand in found {
                         alert.addButton(withTitle: cand.url.path)
                     }
-                    alert.addButton(withTitle: self.ui("ui.prep.close", fallback: "Close"))
+                    alert.addButton(withTitle: self.ui("ui.prep.close"))
                     let resp = alert.runModal()
                     let idx = resp.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                     if idx >= 0 && idx < found.count {
@@ -205,7 +205,7 @@ final class LauncherViewModel: ObservableObject {
         let outURL = session.dataDir.appendingPathComponent("problem-report.txt")
         do {
             try ProblemReportGenerator.write(report, to: outURL)
-            statusMessage = "\(ui("ui.report.saved", fallback: "Saved redacted problem report")): \(outURL.lastPathComponent)"
+            statusMessage = "\(ui("ui.report.saved")): \(outURL.lastPathComponent)"
         } catch {
             statusMessage = error.localizedDescription
         }
@@ -215,7 +215,7 @@ final class LauncherViewModel: ObservableObject {
     func setAvailableUpdate(_ update: ReleaseUpdate?) {
         availableUpdate = update
         if let update {
-            updateMessage = "\(ui("ui.update.available", fallback: "Update available")): \(update.tag)"
+            updateMessage = "\(ui("ui.update.available")): \(update.tag)"
             updateVisible = true
         } else {
             updateMessage = ""
@@ -238,7 +238,7 @@ final class LauncherViewModel: ObservableObject {
               let upCap = manifest.capabilities["updater"] as? [String: Any],
               JsonValues.asBool(upCap["enabled"]) == true else {
             if !quiet {
-                statusMessage = ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+                statusMessage = ui("ui.update.up_to_date")
             }
             return
         }
@@ -256,7 +256,7 @@ final class LauncherViewModel: ObservableObject {
                     } else {
                         self.setAvailableUpdate(nil)
                         if !quiet {
-                            self.statusMessage = self.ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+                            self.statusMessage = self.ui("ui.update.up_to_date")
                         }
                     }
                 }
@@ -296,7 +296,7 @@ final class LauncherViewModel: ObservableObject {
             updateInProgress = true
             let dlURL = session.dataDir.appendingPathComponent("updates/\(asset.name)")
             let txMgr = UpdateTransactionManager(dataDir: session.dataDir)
-            statusMessage = ui("ui.update.available", fallback: "Update available") + ": \(upd.tag)"
+            statusMessage = ui("ui.update.available") + ": \(upd.tag)"
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 defer { try? FileManager.default.removeItem(at: dlURL) }
                 do {
@@ -345,7 +345,7 @@ final class LauncherViewModel: ObservableObject {
         let coord = PreparationCoordinator(dataDir: session.dataDir, gameDir: effectiveGameDir, customPatterns: patterns)
         activePrep = coord
         prepProgress = 0.0
-        prepStep = ui("ui.prep.starting", fallback: "Preparing game files...")
+        prepStep = ui("ui.prep.starting")
         prepMessage = ""
         prepFailed = false
         prepFinished = false
@@ -368,14 +368,14 @@ final class LauncherViewModel: ObservableObject {
                     self.prepProgress = 1.0
                     self.showingPrep = false
                     self.activePrep = nil
-                    self.statusMessage = self.ui("ui.home.status.ready", fallback: "Ready to launch")
+                    self.statusMessage = self.ui("ui.home.status.ready")
                 } else if res.canceled {
                     self.showingPrep = false
                     self.activePrep = nil
-                    self.statusMessage = self.ui("ui.prep.canceled", fallback: "Preparation canceled")
+                    self.statusMessage = self.ui("ui.prep.canceled")
                 } else {
                     self.prepFailed = true
-                    self.prepStep = self.ui("ui.prep.failed", fallback: "Preparation failed")
+                    self.prepStep = self.ui("ui.prep.failed")
                     self.prepMessage = res.errorMessage
                 }
                 self.bump()
@@ -397,7 +397,7 @@ final class LauncherViewModel: ObservableObject {
         let outURL = session.dataDir.appendingPathComponent("prepare-failure.log")
         do {
             try coord.exportFailureLog(to: outURL, extraSecrets: session.collectSecretValues())
-            statusMessage = "\(ui("ui.prep.export_log", fallback: "Export Failure Log")): \(outURL.lastPathComponent)"
+            statusMessage = "\(ui("ui.prep.export_log")): \(outURL.lastPathComponent)"
         } catch {
             statusMessage = error.localizedDescription
         }
@@ -472,17 +472,17 @@ final class LauncherViewModel: ObservableObject {
         let gog = GameInstaller.inspectGogInstaller(at: url, manifest: manifest)
         if gog.found {
             guard gog.complete else {
-                statusMessage = "\(ui("ui.installer.missing_parts", fallback: "Missing GOG installer .bin parts")): \(gog.missingParts.joined(separator: ", "))"
+                statusMessage = "\(ui("ui.installer.missing_parts")): \(gog.missingParts.joined(separator: ", "))"
                 return
             }
-            statusMessage = ui("ui.installer.extracting", fallback: "Unpacking GOG offline installer...")
+            statusMessage = ui("ui.installer.extracting")
             let manifestCopy = manifest
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let dest = try GameInstaller.extractGogInstaller(at: url, manifest: manifestCopy)
                     Task { @MainActor in
                         self?.session.setGameDir(dest)
-                        self?.statusMessage = self?.ui("ui.installer.complete", fallback: "Game unpacked to user folder") ?? ""
+                        self?.statusMessage = self?.ui("ui.installer.complete") ?? ""
                         self?.bump()
                     }
                 } catch {
@@ -505,7 +505,7 @@ final class LauncherViewModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = manifest.capabilityEnabled("installer")
         panel.allowsMultipleSelection = false
-        panel.title = ui("ui.home.choose_game", fallback: "Choose Game")
+        panel.title = ui("ui.home.choose_game")
         if panel.runModal() == .OK, let url = panel.url {
             selectGameFolder(url)
         }
@@ -524,10 +524,10 @@ final class LauncherViewModel: ObservableObject {
             if !plan.preflightWarnings.isEmpty {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
-                alert.messageText = ui("ui.launch.warnings.title", fallback: "Launch Warnings")
+                alert.messageText = ui("ui.launch.warnings.title")
                 alert.informativeText = plan.preflightWarnings.joined(separator: "\n")
-                alert.addButton(withTitle: ui("ui.launch.warnings.continue", fallback: "Continue"))
-                alert.addButton(withTitle: ui("ui.launch.warnings.cancel", fallback: "Cancel"))
+                alert.addButton(withTitle: ui("ui.launch.warnings.continue"))
+                alert.addButton(withTitle: ui("ui.launch.warnings.cancel"))
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
             try spawnLaunchPlan(plan)
@@ -541,7 +541,7 @@ final class LauncherViewModel: ObservableObject {
     private func spawnLaunchPlan(_ plan: LaunchPlan) throws {
         let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
         guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
-            statusMessage = "Launch executable not found: \(plan.executable)"
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.launch.exe_not_found", ["executable": plan.executable])
             return
         }
         launchState = .starting

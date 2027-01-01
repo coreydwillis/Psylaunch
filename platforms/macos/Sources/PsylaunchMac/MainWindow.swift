@@ -41,7 +41,7 @@ struct MainLauncherView: View {
 
     private var whatsNewSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(vm.ui("ui.update.whats_new", fallback: "What's New")) (\(vm.availableUpdate?.tag ?? ""))")
+            Text("\(vm.ui("ui.update.whats_new")) (\(vm.availableUpdate?.tag ?? ""))")
                 .font(.headline)
             if let title = vm.availableUpdate?.title, !title.isEmpty {
                 Text(title).font(.title3.weight(.semibold))
@@ -56,14 +56,14 @@ struct MainLauncherView: View {
                 Spacer()
                 Button(
                     vm.canSelfInstallUpdate
-                        ? vm.ui("ui.update.install_restart", fallback: "Install & Restart")
-                        : vm.ui("ui.update.open_release", fallback: "Open Release Page")
+                        ? vm.ui("ui.update.install_restart")
+                        : vm.ui("ui.update.open_release")
                 ) {
                     vm.openUpdateAction()
                 }
                 .buttonStyle(.bordered)
                 .disabled(vm.updateInProgress)
-                Button(vm.ui("ui.prep.close", fallback: "Close")) {
+                Button(vm.ui("ui.prep.close")) {
                     vm.showingWhatsNew = false
                 }
                 .buttonStyle(.borderedProminent)
@@ -75,7 +75,7 @@ struct MainLauncherView: View {
 
     private var prepSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(vm.ui("ui.prep.title", fallback: "First-Run Preparation"))
+            Text(vm.ui("ui.prep.title"))
                 .font(.headline)
             Text(vm.prepStep)
                 .font(.subheadline.weight(.semibold))
@@ -90,16 +90,16 @@ struct MainLauncherView: View {
             HStack(spacing: 8) {
                 Spacer()
                 if vm.prepFailed {
-                    Button(vm.ui("ui.prep.export_log", fallback: "Export Failure Log")) {
+                    Button(vm.ui("ui.prep.export_log")) {
                         vm.exportPrepFailureLog()
                     }
                     .buttonStyle(.bordered)
                 }
-                Button(vm.ui("ui.prep.hide", fallback: "Hide")) {
+                Button(vm.ui("ui.prep.hide")) {
                     vm.showingPrep = false
                 }
                 .buttonStyle(.bordered)
-                Button(vm.prepFinished ? vm.ui("ui.prep.close", fallback: "Close") : vm.ui("ui.prep.cancel", fallback: "Cancel")) {
+                Button(vm.prepFinished ? vm.ui("ui.prep.close") : vm.ui("ui.prep.cancel")) {
                     vm.cancelOrClosePrep()
                 }
                 .buttonStyle(.borderedProminent)
@@ -109,6 +109,51 @@ struct MainLauncherView: View {
         .frame(width: 440)
     }
 
+    @ViewBuilder
+    func snapshotDialogView(kind: String) -> some View {
+        switch kind {
+        case "rebind":
+            RebindSheetView(
+                desc: GenericControlDescriptor(
+                    id: "snapshot_rebind",
+                    type: "rebind_table",
+                    title: vm.ui("ui.rebind.configure"),
+                    subtitle: "",
+                    choices: [],
+                    unit: "",
+                    buttonLabel: vm.ui("ui.rebind.configure"),
+                    placeholder: "",
+                    pickerMode: "",
+                    minValue: nil,
+                    maxValue: nil,
+                    step: nil,
+                    builtinAction: nil,
+                    actionId: nil,
+                    visible: true,
+                    enabled: true,
+                    getValue: { ["jump": "space", "interact": "e"] },
+                    setValue: { _ in }
+                ),
+                vm: vm
+            )
+        case "choose-game":
+            VStack(alignment: .leading, spacing: 12) {
+                Text(vm.ui("ui.home.choose_game"))
+                    .font(.headline)
+                Button(vm.ui("ui.installer.choose_folder")) {}
+                    .buttonStyle(.bordered)
+                Button(vm.ui("ui.installer.choose_installer")) {}
+                    .buttonStyle(.bordered)
+            }
+            .padding(20)
+            .frame(width: 380)
+        case "prep":
+            prepSheet
+        default:
+            whatsNewSheet
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(vm.manifest.productName)
@@ -116,10 +161,10 @@ struct MainLauncherView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 14)
 
-            TextField(vm.ui("ui.search.placeholder", fallback: "Search settings"), text: $vm.searchQuery)
+            TextField(vm.ui("ui.search.placeholder"), text: $vm.searchQuery)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 10)
-                .accessibilityLabel(vm.ui("ui.search.placeholder", fallback: "Search settings"))
+                .accessibilityLabel(vm.ui("ui.search.placeholder"))
 
             if !vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchResultsList
@@ -142,7 +187,7 @@ struct MainLauncherView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 if hits.isEmpty {
-                    Text(vm.ui("ui.search.empty", fallback: "No matching settings"))
+                    Text(vm.ui("ui.search.empty"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
@@ -201,17 +246,17 @@ struct MainLauncherView: View {
                     Button {
                         vm.showPage("home")
                     } label: {
-                        Label(vm.ui("ui.nav.back", fallback: "Back"), systemImage: "chevron.left")
+                        Label(vm.ui("ui.nav.back"), systemImage: "chevron.left")
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel(vm.ui("ui.nav.back", fallback: "Back"))
+                    .accessibilityLabel(vm.ui("ui.nav.back"))
                     .accessibilityIdentifier("back_button")
 
                     Text(vm.activeTab?.title ?? "")
                         .font(.headline)
                     Spacer()
                     if let tab = vm.activeTab, tab.restoreDefaults {
-                        Button(vm.ui("ui.tab.restore_defaults", fallback: "Restore Defaults")) {
+                        Button(vm.ui("ui.tab.restore_defaults")) {
                             vm.restoreCurrentTabDefaults()
                         }
                         .buttonStyle(.bordered)
@@ -259,14 +304,14 @@ struct MainLauncherView: View {
                         Text(vm.updateMessage)
                             .font(.subheadline)
                         Spacer()
-                        Button(vm.ui("ui.update.whats_new", fallback: "What's New")) {
+                        Button(vm.ui("ui.update.whats_new")) {
                             vm.showingWhatsNew = true
                         }
                         .buttonStyle(.bordered)
                         Button(
                             vm.canSelfInstallUpdate
-                                ? vm.ui("ui.update.install_restart", fallback: "Install & Restart")
-                                : vm.ui("ui.update.open_release", fallback: "Open Release Page")
+                                ? vm.ui("ui.update.install_restart")
+                                : vm.ui("ui.update.open_release")
                         ) {
                             vm.openUpdateAction()
                         }
@@ -331,7 +376,7 @@ struct MainLauncherView: View {
                         }
                     }
                     Spacer()
-                    Button(vm.ui("ui.home.choose_game", fallback: "Choose Game")) {
+                    Button(vm.ui("ui.home.choose_game")) {
                         vm.chooseGameFolder()
                     }
                     .buttonStyle(.bordered)
@@ -390,17 +435,17 @@ struct MainLauncherView: View {
                 }
             }
             Spacer()
-            Menu(vm.ui("ui.home.menu", fallback: "Menu")) {
-                Button(vm.ui("ui.home.menu.settings", fallback: "Settings")) {
+            Menu(vm.ui("ui.home.menu")) {
+                Button(vm.ui("ui.home.menu.settings")) {
                     if let first = vm.visibleTabs.first {
                         vm.showPage(first.id)
                     }
                 }
-                Button(vm.ui("ui.home.menu.whats_new", fallback: "What's New")) { vm.openGuideLink() }
-                Button(vm.ui("ui.home.menu.problem_report", fallback: "Report a Problem")) { vm.runAction(builtinAction: "generate_problem_report", actionId: nil) }
-                Button(vm.ui("ui.home.menu.open_game_folder", fallback: "Open Game Folder")) { vm.openGameFolder() }
+                Button(vm.ui("ui.home.menu.whats_new")) { vm.openGuideLink() }
+                Button(vm.ui("ui.home.menu.problem_report")) { vm.runAction(builtinAction: "generate_problem_report", actionId: nil) }
+                Button(vm.ui("ui.home.menu.open_game_folder")) { vm.openGameFolder() }
                 Divider()
-                Button(vm.ui("ui.home.menu.about", fallback: "About")) {
+                Button(vm.ui("ui.home.menu.about")) {
                     NSApp.orderFrontStandardAboutPanel(nil)
                 }
             }
@@ -425,8 +470,8 @@ struct MainLauncherView: View {
         let title: String = {
             switch vm.launchState {
             case .idle: return vm.manifest.home.launchTitle
-            case .starting: return vm.ui("ui.home.starting", fallback: "Starting...")
-            case .running: return vm.ui("ui.home.running", fallback: "Running")
+            case .starting: return vm.ui("ui.home.starting")
+            case .running: return vm.ui("ui.home.running")
             }
         }()
         return Button {
@@ -540,7 +585,7 @@ struct MainLauncherView: View {
             Section {
                 HStack {
                     Spacer()
-                    Button(vm.ui("ui.hosting.start", fallback: "Start Hosting")) {
+                    Button(vm.ui("ui.hosting.start")) {
                         vm.launchGame(launchMode: "multiplayer_host")
                     }
                     .buttonStyle(.borderedProminent)

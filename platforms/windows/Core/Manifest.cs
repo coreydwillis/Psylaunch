@@ -703,6 +703,17 @@ namespace Psylaunch
             };
         }
 
+        public static string UiText(IDictionary<string, string> uiStrings, string key, params KeyValuePair<string, string>[] args)
+        {
+            string text;
+            if (uiStrings == null || !uiStrings.TryGetValue(key, out text))
+                throw new InvalidOperationException("Missing uiString: " + key);
+            if (args != null)
+                foreach (var kv in args)
+                    text = text.Replace("{" + kv.Key + "}", kv.Value ?? "");
+            return text;
+        }
+
         public static bool EvaluatePredicate(
             IDictionary<string, object> pred,
             Func<string, object> getSetting,

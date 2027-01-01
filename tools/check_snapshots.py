@@ -196,7 +196,25 @@ def validate_snapshot_dir(
             seen_theme_hashes[digest] = png_path.name
             hashes_by_theme[theme][page] = digest
 
-    for page in pages:
+    dialog_pages = ("dialog-rebind", "dialog-choose-game", "dialog-prep", "dialog-whats-new")
+    for theme in ("light", "dark"):
+        for dpage in dialog_pages:
+            png_path = snap_dir / f"{platform}-{dpage}-{theme}.png"
+            if not png_path.is_file():
+                errors.append(f"Missing dialog snapshot PNG: {png_path}")
+                continue
+            try:
+                w, h, digest, samples = _read_png_info(png_path)
+            except Exception as exc:
+                errors.append(str(exc))
+                continue
+            if w < 240 or h < 90:
+                errors.append(f"{png_path.name}: dialog dimensions {w}x{h} below minimum 240x90")
+            if samples < 4:
+                errors.append(f"{png_path.name}: dialog image appears blank/uniform (only {samples} distinct byte samples)")
+            hashes_by_theme[theme][dpage] = digest
+
+    for page in list(pages) + list(dialog_pages):
         l_hash = hashes_by_theme["light"].get(page)
         d_hash = hashes_by_theme["dark"].get(page)
         if l_hash and d_hash and l_hash == d_hash:

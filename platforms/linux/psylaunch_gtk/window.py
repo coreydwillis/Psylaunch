@@ -167,10 +167,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         brand_lbl.set_margin_start(8)
         sidebar_box.append(brand_lbl)
 
-        self.search_entry = Gtk.SearchEntry(placeholder_text=self.ui.get("ui.search.placeholder", "Search settings"))
+        self.search_entry = Gtk.SearchEntry(placeholder_text=self.ui["ui.search.placeholder"])
         self.search_entry.update_property(
             [Gtk.AccessibleProperty.LABEL],
-            [self.ui.get("ui.search.placeholder", "Search settings")],
+            [self.ui["ui.search.placeholder"]],
         )
         self.search_entry.connect("search-changed", self._on_search_changed)
         sidebar_box.append(self.search_entry)
@@ -196,15 +196,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         right_box.set_vexpand(True)
 
         header = Adw.HeaderBar()
-        self.btn_back = Gtk.Button(label=self.ui.get("ui.nav.back", "Back"))
-        self.btn_back.update_property([Gtk.AccessibleProperty.LABEL], [self.ui.get("ui.nav.back", "Back")])
+        self.btn_back = Gtk.Button(label=self.ui["ui.nav.back"])
+        self.btn_back.update_property([Gtk.AccessibleProperty.LABEL], [self.ui["ui.nav.back"]])
         self.btn_back.set_visible(False)
         self.btn_back.connect("clicked", lambda _b: self.show_page("home"))
         header.pack_start(self.btn_back)
-        self.header_title = Gtk.Label(label=self.ui.get("ui.nav.home", "Home"))
+        self.header_title = Gtk.Label(label=self.ui["ui.nav.home"])
         self.header_title.add_css_class("heading")
         header.set_title_widget(self.header_title)
-        self.btn_restore = Gtk.Button(label=self.ui.get("ui.tab.restore_defaults", "Restore Defaults"))
+        self.btn_restore = Gtk.Button(label=self.ui["ui.tab.restore_defaults"])
         self.btn_restore.set_visible(False)
         self.btn_restore.connect("clicked", self._on_restore_clicked)
         header.pack_end(self.btn_restore)
@@ -290,12 +290,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         hero.append(hero_text)
 
         menu_model = Gio.Menu()
-        menu_model.append(self.ui.get("ui.home.menu.settings", "Settings"), "win.settings")
-        menu_model.append(self.ui.get("ui.home.menu.whats_new", "What's New"), "win.whats-new")
-        menu_model.append(self.ui.get("ui.home.menu.problem_report", "Report a Problem"), "win.problem-report")
-        menu_model.append(self.ui.get("ui.home.menu.open_game_folder", "Open Game Folder"), "win.open-game-folder")
-        menu_model.append(self.ui.get("ui.home.menu.about", "About"), "win.about")
-        menu_btn = Gtk.MenuButton(label=self.ui.get("ui.home.menu", "Menu"), menu_model=menu_model, valign=Gtk.Align.CENTER)
+        menu_model.append(self.ui["ui.home.menu.settings"], "win.settings")
+        menu_model.append(self.ui["ui.home.menu.whats_new"], "win.whats-new")
+        menu_model.append(self.ui["ui.home.menu.problem_report"], "win.problem-report")
+        menu_model.append(self.ui["ui.home.menu.open_game_folder"], "win.open-game-folder")
+        menu_model.append(self.ui["ui.home.menu.about"], "win.about")
+        menu_btn = Gtk.MenuButton(label=self.ui["ui.home.menu"], menu_model=menu_model, valign=Gtk.Align.CENTER)
         self.menu_btn = menu_btn
         hero.append(menu_btn)
         col.append(hero)
@@ -306,10 +306,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.update_bar = Gtk.InfoBar(visible=False)
         self.update_label = Gtk.Label(label="", xalign=0.0, wrap=True, hexpand=True)
         self.update_bar.add_child(self.update_label)
-        self.btn_update_notes = Gtk.Button(label=self.ui.get("ui.update.whats_new", "What's New"))
+        self.btn_update_notes = Gtk.Button(label=self.ui["ui.update.whats_new"])
         self.btn_update_notes.connect("clicked", lambda _b: self._on_whats_new())
         self.update_bar.add_action_widget(self.btn_update_notes, 1)
-        self.btn_update_action = Gtk.Button(label=self.ui.get("ui.update.open_release", "Open Release Page"))
+        self.btn_update_action = Gtk.Button(label=self.ui["ui.update.open_release"])
         self.btn_update_action.connect("clicked", lambda _b: self._on_update_action())
         self.update_bar.add_action_widget(self.btn_update_action, 2)
         col.append(self.update_bar)
@@ -367,7 +367,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         # Game copy footer
         footer_group = Adw.PreferencesGroup()
         self.footer_row = Adw.ActionRow(title="", subtitle="", title_lines=0, subtitle_lines=0, use_markup=False)
-        self.btn_choose_game = Gtk.Button(label=self.ui.get("ui.home.choose_game", "Choose Game"), valign=Gtk.Align.CENTER)
+        self.btn_choose_game = Gtk.Button(label=self.ui["ui.home.choose_game"], valign=Gtk.Align.CENTER)
         self.btn_choose_game.connect("clicked", self._on_choose_game)
         self.footer_row.add_suffix(self.btn_choose_game)
         footer_group.add(self.footer_row)
@@ -510,7 +510,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._hosting_groups.append(group)
 
         start_group = Adw.PreferencesGroup()
-        start_btn = Gtk.Button(label=self.ui.get("ui.hosting.start", "Start Hosting"))
+        start_btn = Gtk.Button(label=self.ui["ui.hosting.start"])
         start_btn.add_css_class("suggested-action")
         start_btn.connect("clicked", lambda _b: self._start_game(launch_mode="multiplayer_host"))
         start_group.add(start_btn)
@@ -560,10 +560,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             launch_label = self.manifest.home.launch_title
             self.launch_btn.set_sensitive(True)
         elif self._launch_state == "starting":
-            launch_label = self.ui.get("ui.home.starting", "Starting...")
+            launch_label = self.ui["ui.home.starting"]
             self.launch_btn.set_sensitive(False)
         else:
-            launch_label = self.ui.get("ui.home.running", "Running")
+            launch_label = self.ui["ui.home.running"]
             self.launch_btn.set_sensitive(False)
         self.launch_title_lbl.set_label(launch_label)
         self.launch_btn.update_property([Gtk.AccessibleProperty.LABEL], [launch_label])
@@ -592,7 +592,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.sidebar_sep.set_visible(not is_home)
         self.btn_back.set_visible(not is_home)
         if is_home:
-            self.header_title.set_label(self.ui.get("ui.nav.home", "Home"))
+            self.header_title.set_label(self.ui["ui.nav.home"])
             self.btn_restore.set_visible(False)
         else:
             tab = self.manifest.tab_by_id(page_id)
@@ -613,7 +613,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         hits = search_settings(self.manifest, query, limit=12)
         if not hits:
             empty = Gtk.ListBoxRow(sensitive=False)
-            empty.set_child(Gtk.Label(label=self.ui.get("ui.search.empty", "No matching settings"), xalign=0.0))
+            empty.set_child(Gtk.Label(label=self.ui["ui.search.empty"], xalign=0.0))
             self.search_results_list.append(empty)
         else:
             for hit in hits:
@@ -698,9 +698,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if gog.found:
             if not gog.complete:
                 missing = ", ".join(gog.missing_parts)
-                self._set_status(f"{self.ui.get('ui.installer.missing_parts', 'Missing GOG installer .bin parts')}: {missing}")
+                self._set_status(f"{self.ui["ui.installer.missing_parts"]}: {missing}")
                 return
-            self._set_status(self.ui.get("ui.installer.extracting", "Unpacking GOG offline installer..."))
+            self._set_status(self.ui["ui.installer.extracting"])
 
             def _extract() -> None:
                 try:
@@ -711,7 +711,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
                 def _done() -> bool:
                     self.session.set_game_dir(dest)
-                    self._set_status(self.ui.get("ui.installer.complete", "Game unpacked to user folder"))
+                    self._set_status(self.ui["ui.installer.complete"])
                     self._refresh_all()
                     return False
 
@@ -733,7 +733,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _on_choose_game(self, _btn) -> None:
         dlg = Gtk.Window(
-            title=self.ui.get("ui.home.choose_game", "Choose Game"),
+            title=self.ui["ui.home.choose_game"],
             transient_for=self,
             modal=True,
             default_width=360,
@@ -742,7 +742,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
         def _pick_folder(_b) -> None:
             dlg.close()
-            fd = Gtk.FileDialog(title=self.ui.get("ui.installer.choose_folder", "Select Game Folder"))
+            fd = Gtk.FileDialog(title=self.ui["ui.installer.choose_folder"])
 
             def _done(d, res) -> None:
                 try:
@@ -756,15 +756,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
         def _pick_installer(_b) -> None:
             dlg.close()
-            fd = Gtk.FileDialog(title=self.ui.get("ui.installer.choose_installer", "Select GOG Installer (.exe)"))
+            fd = Gtk.FileDialog(title=self.ui["ui.installer.choose_installer"])
             filters = Gio.ListStore.new(Gtk.FileFilter)
             exe_filter = Gtk.FileFilter()
-            exe_filter.set_name("GOG Installer (*.exe)")
+            exe_filter.set_name(self.ui["ui.installer.filter_exe"])
             exe_filter.add_pattern("*.exe")
             exe_filter.add_pattern("*.EXE")
             filters.append(exe_filter)
             all_filter = Gtk.FileFilter()
-            all_filter.set_name("All Files")
+            all_filter.set_name(self.ui["ui.installer.filter_all"])
             all_filter.add_pattern("*")
             filters.append(all_filter)
             fd.set_filters(filters)
@@ -780,12 +780,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
             fd.open(self, None, _done)
 
-        btn_folder = Gtk.Button(label=self.ui.get("ui.installer.choose_folder", "Select Game Folder"))
+        btn_folder = Gtk.Button(label=self.ui["ui.installer.choose_folder"])
         btn_folder.add_css_class("suggested-action")
         btn_folder.connect("clicked", _pick_folder)
-        btn_inst = Gtk.Button(label=self.ui.get("ui.installer.choose_installer", "Select GOG Installer (.exe)"))
+        btn_inst = Gtk.Button(label=self.ui["ui.installer.choose_installer"])
         btn_inst.connect("clicked", _pick_installer)
-        btn_cancel = Gtk.Button(label=self.ui.get("ui.prep.cancel", "Cancel"))
+        btn_cancel = Gtk.Button(label=self.ui["ui.prep.cancel"])
         btn_cancel.connect("clicked", lambda _b: dlg.close())
         box.append(btn_folder)
         box.append(btn_inst)
@@ -806,7 +806,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         )
         out_path = self.session.data_dir / "problem-report.txt"
         write_problem_report(out_path, report)
-        self._set_status(f"{self.ui.get('ui.report.saved', 'Saved redacted problem report')}: {out_path.name}")
+        self._set_status(f"{self.ui["ui.report.saved"]}: {out_path.name}")
 
     def _can_self_install_update(self) -> tuple[bool, ReleaseAsset | None]:
         upd = self._available_update
@@ -826,12 +826,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self.update_bar.set_visible(False)
             self.update_label.set_label("")
             return
-        prefix = self.ui.get("ui.update.available", "Update available")
+        prefix = self.ui["ui.update.available"]
         self.update_label.set_label(f"{prefix}: {update.tag}")
         can_install, _ = self._can_self_install_update()
         action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
         fallback = "Install & Restart" if can_install else "Open Release Page"
-        self.btn_update_action.set_label(self.ui.get(action_key, fallback))
+        self.btn_update_action.set_label(self.ui[action_key])
         self.update_bar.set_visible(True)
 
     def _on_check_for_updates(self, *, quiet: bool = False) -> None:
@@ -839,7 +839,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         up_cap = self.manifest.capabilities.get("updater") or {}
         if not repo or not up_cap.get("enabled"):
             if not quiet:
-                self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
+                self._set_status(self.ui["ui.update.up_to_date"])
             return
         prefix = str(up_cap.get("assetPrefix") or "")
         include_pre = self.session.get_value("update_channel") == "prerelease"
@@ -870,7 +870,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 if found is None:
                     self.set_available_update(None)
                     if not quiet:
-                        self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
+                        self._set_status(self.ui["ui.update.up_to_date"])
                 else:
                     self.set_available_update(found)
                 return False
@@ -894,7 +894,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             install_dir = self._install_path
             dl_path = self.session.data_dir / "updates" / asset.name
             self._set_update_busy(True)
-            self._set_status(f"{self.ui.get('ui.update.available', 'Update available')}: {upd.tag}")
+            self._set_status(f"{self.ui["ui.update.available"]}: {upd.tag}")
 
             def _fail(msg: str) -> bool:
                 self._set_update_busy(False)
@@ -942,7 +942,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _on_whats_new(self) -> None:
         if self._available_update is not None:
-            whats_new = self.ui.get("ui.update.whats_new", "What's New")
+            whats_new = self.ui["ui.update.whats_new"]
             dlg = Gtk.Window(
                 title=f"{whats_new} ({self._available_update.tag})",
                 transient_for=self,
@@ -960,10 +960,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             can_install, _ = self._can_self_install_update()
             action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
             action_fb = "Install & Restart" if can_install else "Open Release Page"
-            btn_open = Gtk.Button(label=self.ui.get(action_key, action_fb))
+            btn_open = Gtk.Button(label=self.ui[action_key])
             btn_open.set_sensitive(not self._update_in_progress)
             btn_open.connect("clicked", lambda _b: self._on_update_action())
-            btn_close = Gtk.Button(label=self.ui.get("ui.prep.close", "Close"))
+            btn_close = Gtk.Button(label=self.ui["ui.prep.close"])
             btn_close.connect("clicked", lambda _b: dlg.close())
             btns.append(btn_open)
             btns.append(btn_close)
@@ -992,7 +992,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._active_prep = coord
 
         dlg = Gtk.Window(
-            title=self.ui.get("ui.prep.title", "First-Run Preparation"),
+            title=self.ui["ui.prep.title"],
             transient_for=self,
             modal=True,
             default_width=460,
@@ -1000,15 +1000,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         )
         self._prep_dialog = dlg
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
-        step_lbl = Gtk.Label(label=self.ui.get("ui.prep.starting", "Preparing game files..."), xalign=0.0, wrap=True)
+        step_lbl = Gtk.Label(label=self.ui["ui.prep.starting"], xalign=0.0, wrap=True)
         step_lbl.add_css_class("heading")
         msg_lbl = Gtk.Label(label="", xalign=0.0, wrap=True)
         msg_lbl.add_css_class("dim-label")
         bar = Gtk.ProgressBar(show_text=True, fraction=0.0)
         btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
-        btn_export = Gtk.Button(label=self.ui.get("ui.prep.export_log", "Export Failure Log"), visible=False)
-        btn_hide = Gtk.Button(label=self.ui.get("ui.prep.hide", "Hide"))
-        btn_cancel = Gtk.Button(label=self.ui.get("ui.prep.cancel", "Cancel"))
+        btn_export = Gtk.Button(label=self.ui["ui.prep.export_log"], visible=False)
+        btn_hide = Gtk.Button(label=self.ui["ui.prep.hide"])
+        btn_cancel = Gtk.Button(label=self.ui["ui.prep.cancel"])
         finished = [False]
         btn_hide.connect("clicked", lambda _b: dlg.set_visible(False))
 
@@ -1024,7 +1024,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         def _export(_b) -> None:
             out = self.session.data_dir / "prepare-failure.log"
             coord.export_failure_log(out, extra_secrets=self.session.collect_secret_values())
-            self._set_status(f"{self.ui.get('ui.prep.export_log', 'Export Failure Log')}: {out.name}")
+            self._set_status(f"{self.ui["ui.prep.export_log"]}: {out.name}")
 
         btn_export.connect("clicked", _export)
         btns.append(btn_export)
@@ -1063,16 +1063,16 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     bar.set_fraction(1.0)
                     self._prep_dialog = None
                     dlg.close()
-                    self._set_status(self.ui.get("ui.home.status.ready", "Ready to launch"))
+                    self._set_status(self.ui["ui.home.status.ready"])
                 elif res.canceled:
                     self._prep_dialog = None
                     dlg.close()
-                    self._set_status(self.ui.get("ui.prep.canceled", "Preparation canceled"))
+                    self._set_status(self.ui["ui.prep.canceled"])
                 else:
-                    step_lbl.set_label(self.ui.get("ui.prep.failed", "Preparation failed"))
+                    step_lbl.set_label(self.ui["ui.prep.failed"])
                     msg_lbl.set_label(res.error_message)
                     btn_export.set_visible(True)
-                    btn_cancel.set_label(self.ui.get("ui.prep.close", "Close"))
+                    btn_cancel.set_label(self.ui["ui.prep.close"])
                 return False
 
             GLib.idle_add(_finish)
@@ -1109,7 +1109,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _confirm_preflight_warnings(self, plan: Any) -> None:
         dlg = Gtk.Window(
-            title=self.ui.get("ui.launch.warnings.title", "Launch Warnings"),
+            title=self.ui["ui.launch.warnings.title"],
             transient_for=self,
             modal=True,
             default_width=460,
@@ -1126,9 +1126,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         box.append(body)
         btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btns.set_halign(Gtk.Align.END)
-        cancel_btn = Gtk.Button(label=self.ui.get("ui.launch.warnings.cancel", "Cancel"))
+        cancel_btn = Gtk.Button(label=self.ui["ui.launch.warnings.cancel"])
         cancel_btn.connect("clicked", lambda _b: dlg.close())
-        cont_btn = Gtk.Button(label=self.ui.get("ui.launch.warnings.continue", "Continue"))
+        cont_btn = Gtk.Button(label=self.ui["ui.launch.warnings.continue"])
         cont_btn.add_css_class("suggested-action")
         cont_btn.connect("clicked", lambda _b: (dlg.close(), self._spawn_launch_plan(plan)))
         btns.append(cancel_btn)
@@ -1313,42 +1313,147 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                             )
         return problems
 
-    def _save_png(self, out_path: Path) -> None:
-        picture = Gtk.WidgetPaintable.new(self)
+    def _save_png(self, out_path: Path, widget: Gtk.Widget | None = None) -> None:
+        target = widget or self
+        picture = Gtk.WidgetPaintable.new(target)
         w, h = picture.get_intrinsic_width(), picture.get_intrinsic_height()
         if w <= 0 or h <= 0:
-            w, h = self.get_width(), self.get_height()
+            w, h = target.get_width(), target.get_height()
         snap = Gtk.Snapshot()
         picture.snapshot(snap, w, h)
         node = snap.to_node()
         if node is None:
             raise RuntimeError(f"GTK snapshot produced empty render node for {out_path.name}")
-        tex = self.get_renderer().render_texture(node, Graphene.Rect().init(0, 0, w, h))
+        renderer = target.get_renderer() if hasattr(target, "get_renderer") and target.get_renderer() is not None else self.get_renderer()
+        tex = renderer.render_texture(node, Graphene.Rect().init(0, 0, w, h))
         tex.save_to_png(str(out_path))
+
+    def _build_dialog_for_snapshot(self, dlg_name: str) -> Gtk.Window:
+        if dlg_name == "rebind":
+            from .controls import ControlBinding, _open_rebind_dialog
+
+            binding = ControlBinding(
+                id="snapshot_rebind",
+                type="rebind_table",
+                title=self.ui["ui.rebind.configure"],
+                subtitle="",
+                choices=(),
+                unit="",
+                button_label=self.ui["ui.rebind.configure"],
+                placeholder="",
+                picker_mode="",
+                min_value=None,
+                max_value=None,
+                step=None,
+                builtin_action=None,
+                action_id=None,
+                getter=lambda: {"jump": "space", "interact": "e"},
+                setter=lambda _v: None,
+                is_visible=lambda: True,
+                is_enabled=lambda: True,
+            )
+            return _open_rebind_dialog(self, binding, self.ui, lambda: None)
+
+        if dlg_name == "choose-game":
+            dlg = Gtk.Window(
+                title=self.ui["ui.home.choose_game"],
+                transient_for=self,
+                modal=True,
+                default_width=400,
+            )
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            box.append(Gtk.Button(label=self.ui["ui.installer.choose_folder"]))
+            box.append(Gtk.Button(label=self.ui["ui.installer.choose_installer"]))
+            dlg.set_child(box)
+            dlg.present()
+            return dlg
+
+        if dlg_name == "prep":
+            dlg = Gtk.Window(
+                title=self.ui["ui.prep.title"],
+                transient_for=self,
+                modal=True,
+                default_width=460,
+            )
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            box.append(Gtk.Label(label=self.ui["ui.prep.starting"], xalign=0, wrap=True))
+            pb = Gtk.ProgressBar(show_text=True, fraction=0.45)
+            box.append(pb)
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_row.set_halign(Gtk.Align.END)
+            btn_row.append(Gtk.Button(label=self.ui["ui.prep.hide"]))
+            btn_row.append(Gtk.Button(label=self.ui["ui.prep.cancel"]))
+            box.append(btn_row)
+            dlg.set_child(box)
+            dlg.present()
+            return dlg
+
+        dlg = Gtk.Window(
+            title=f"{self.ui['ui.update.whats_new']} (v0.1.0)",
+            transient_for=self,
+            modal=True,
+            default_width=480,
+            default_height=340,
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14, margin_bottom=14, margin_start=14, margin_end=14)
+        tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, vexpand=True)
+        tv.get_buffer().set_text(f"{self.manifest.product_name} v0.1.0")
+        box.append(tv)
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_halign(Gtk.Align.END)
+        btn_row.append(Gtk.Button(label=self.ui["ui.update.open_release"]))
+        btn_row.append(Gtk.Button(label=self.ui["ui.prep.close"]))
+        box.append(btn_row)
+        dlg.set_child(box)
+        dlg.present()
+        return dlg
 
     def run_snapshots(self, out_dir: Path, on_done) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         resolved_theme = "dark" if Adw.StyleManager.get_default().get_dark() else "light"
         pages = ["home"] + [tab.id for tab in self.manifest.tabs if self.session.is_visible(tab.visible_when)]
+        dialogs = ["rebind", "choose-game", "prep", "whats-new"]
         problems: list[str] = []
         idx = [0]
+        d_idx = [0]
+
+        def _finish() -> bool:
+            report = {
+                "ok": len(problems) == 0,
+                "platform": "linux",
+                "theme": resolved_theme,
+                "scale": 1.0,
+                "pages": pages,
+                "dialogs": dialogs,
+                "problems": problems,
+            }
+            (out_dir / f"linux-layout-{resolved_theme}.json").write_text(
+                json.dumps(report, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            on_done(0 if not problems else 1)
+            return False
+
+        def _tick_dialog() -> bool:
+            if d_idx[0] >= len(dialogs):
+                return _finish()
+            dname = dialogs[d_idx[0]]
+            d_idx[0] += 1
+            dlg = self._build_dialog_for_snapshot(dname)
+
+            def _cap_dlg() -> bool:
+                problems.extend(self._walk_layout_problems(dlg, f"dialog-{dname}"))
+                self._save_png(out_dir / f"linux-dialog-{dname}-{resolved_theme}.png", widget=dlg)
+                dlg.close()
+                GLib.timeout_add(120, _tick_dialog)
+                return False
+
+            GLib.timeout_add(250, _cap_dlg)
+            return False
 
         def _tick() -> bool:
             if idx[0] >= len(pages):
-                report = {
-                    "ok": len(problems) == 0,
-                    "platform": "linux",
-                    "theme": resolved_theme,
-                    "scale": 1.0,
-                    "pages": pages,
-                    "problems": problems,
-                }
-                (out_dir / f"linux-layout-{resolved_theme}.json").write_text(
-                    json.dumps(report, indent=2) + "\n",
-                    encoding="utf-8",
-                )
-                on_done(0 if not problems else 1)
-                return False
+                return _tick_dialog()
 
             page_id = pages[idx[0]]
             self.show_page(page_id)
@@ -1447,7 +1552,7 @@ class PsylaunchApp(Adw.Application):
                             win._refresh_all()
                         elif len(verified) > 1:
                             dlg = Gtk.Window(
-                                title=win.ui.get("ui.home.choose_game", "Choose Game"),
+                                title=win.ui["ui.home.choose_game"],
                                 transient_for=win,
                                 modal=True,
                                 default_width=460,

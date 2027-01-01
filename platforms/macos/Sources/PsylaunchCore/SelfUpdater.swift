@@ -14,6 +14,15 @@ public struct ReleaseUpdate: Equatable {
     public let htmlURL: String
     public let prerelease: Bool
     public let assets: [ReleaseAsset]
+
+    public init(tag: String, title: String, notes: String, htmlURL: String, prerelease: Bool, assets: [ReleaseAsset]) {
+        self.tag = tag
+        self.title = title
+        self.notes = notes
+        self.htmlURL = htmlURL
+        self.prerelease = prerelease
+        self.assets = assets
+    }
 }
 
 public struct InstallMode: Equatable {

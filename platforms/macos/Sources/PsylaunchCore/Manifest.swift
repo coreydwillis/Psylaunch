@@ -529,6 +529,16 @@ public enum ManifestLoader {
         )
     }
 
+    public static func uiText(_ uiStrings: [String: String], _ key: String, _ params: [String: String] = [:]) -> String {
+        guard var text = uiStrings[key] else {
+            preconditionFailure("Missing uiString: \(key)")
+        }
+        for (k, v) in params {
+            text = text.replacingOccurrences(of: "{\(k)}", with: v)
+        }
+        return text
+    }
+
     public static func evaluatePredicate(
         _ pred: [String: Any]?,
         getSetting: (String) -> Any?,

@@ -177,7 +177,7 @@ struct GenericControlRow: View {
             let currentPath = (desc.getValue() as? String) ?? (desc.builtinAction == "choose_game_folder" && vm.editionStatus.ready ? vm.effectiveGameDir.path : "")
             LabeledContent {
                 HStack(spacing: 8) {
-                    Button(vm.ui("ui.path.browse", fallback: "Browse")) {
+                    Button(vm.ui("ui.path.browse")) {
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = desc.pickerMode == "directory"
                         panel.canChooseFiles = desc.pickerMode != "directory"
@@ -188,7 +188,7 @@ struct GenericControlRow: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    Button(vm.ui("ui.path.open_folder", fallback: "Open Folder")) {
+                    Button(vm.ui("ui.path.open_folder")) {
                         let target = currentPath.isEmpty ? vm.effectiveGameDir : URL(fileURLWithPath: currentPath)
                         NSWorkspace.shared.activateFileViewerSelecting([target])
                     }
@@ -222,7 +222,7 @@ struct GenericControlRow: View {
             }
         case "rebind_table":
             LabeledContent {
-                Button(vm.ui("ui.rebind.configure", fallback: "Configure Bindings")) {
+                Button(vm.ui("ui.rebind.configure")) {
                     showRebindSheet = true
                 }
                 .buttonStyle(.bordered)
@@ -275,7 +275,7 @@ struct GenericControlRow: View {
         return VStack(alignment: .leading, spacing: 6) {
             labelStack
             if items.isEmpty {
-                Text(vm.ui("ui.list.empty", fallback: "No items configured"))
+                Text(vm.ui("ui.list.empty"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -302,7 +302,7 @@ struct GenericControlRow: View {
                             Text(label).fixedSize(horizontal: false, vertical: true)
                             Spacer()
                         }
-                        Button(vm.ui("ui.list.move_up", fallback: "Move Up")) {
+                        Button(vm.ui("ui.list.move_up")) {
                             guard idx > 0 else { return }
                             var copy = items
                             copy.swapAt(idx, idx - 1)
@@ -311,7 +311,7 @@ struct GenericControlRow: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(idx == 0)
-                        Button(vm.ui("ui.list.move_down", fallback: "Move Down")) {
+                        Button(vm.ui("ui.list.move_down")) {
                             guard idx + 1 < items.count else { return }
                             var copy = items
                             copy.swapAt(idx, idx + 1)
@@ -415,7 +415,7 @@ private final class RebindCaptureController: ObservableObject {
     }
 }
 
-private struct RebindSheetView: View {
+struct RebindSheetView: View {
     let desc: GenericControlDescriptor
     @ObservedObject var vm: LauncherViewModel
     @Environment(\.dismiss) private var dismiss
@@ -467,7 +467,7 @@ private struct RebindSheetView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(desc.title).font(.headline)
             if keys.isEmpty {
-                Text(vm.ui("ui.rebind.default_summary", fallback: "Default bindings"))
+                Text(vm.ui("ui.rebind.default_summary"))
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(keys, id: \.self) { action in
@@ -475,7 +475,7 @@ private struct RebindSheetView: View {
                         Text(action)
                         Spacer()
                         let cur = bindings[action] ?? ""
-                        Button(capturingAction == action ? "..." : (cur.isEmpty ? "Unbound" : cur)) {
+                        Button(capturingAction == action ? "..." : (cur.isEmpty ? vm.ui("ui.rebind.unbound") : cur)) {
                             startCapture(action: action)
                         }
                         .font(.callout.monospaced())
@@ -484,9 +484,9 @@ private struct RebindSheetView: View {
                 }
             }
             HStack(spacing: 8) {
-                TextField("Action", text: $newActionName)
+                TextField(vm.ui("ui.rebind.action_placeholder"), text: $newActionName)
                     .textFieldStyle(.roundedBorder)
-                Button("Add") {
+                Button(vm.ui("ui.rebind.add")) {
                     let trimmed = newActionName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
                     if bindings[trimmed] == nil {
@@ -499,7 +499,7 @@ private struct RebindSheetView: View {
             }
             HStack {
                 Spacer()
-                Button("Close") {
+                Button(vm.ui("ui.rebind.close")) {
                     stopCapture()
                     dismiss()
                 }

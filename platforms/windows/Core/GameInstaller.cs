@@ -523,10 +523,9 @@ namespace Psylaunch
             return null;
         }
 
-        static string Ui(ResolvedManifest manifest, string key, string fallback)
+        static string Ui(ResolvedManifest manifest, string key)
         {
-            string v;
-            return manifest.UiStrings != null && manifest.UiStrings.TryGetValue(key, out v) && v != null ? v : fallback;
+            return ManifestLoader.UiText(manifest.UiStrings, key);
         }
 
         static EditionVerification MakeEdition(IDictionary<string, object> ed, ResolvedManifest manifest)
@@ -539,10 +538,10 @@ namespace Psylaunch
             if (manifest.Editions != null && manifest.Editions.TryGetValue(edId, out mapped) && !string.IsNullOrEmpty(mapped))
                 label = mapped;
             if (st == "supported")
-                return new EditionVerification { Ready = true, Status = "supported", EditionId = edId, Title = Ui(manifest, "ui.home.status.ready", "Ready to launch"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
+                return new EditionVerification { Ready = true, Status = "supported", EditionId = edId, Title = Ui(manifest, "ui.home.status.ready"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
             if (st == "compatible")
-                return new EditionVerification { Ready = true, Status = "compatible", EditionId = edId, Title = Ui(manifest, "ui.home.status.compatible", "Compatible game copy"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
-            return new EditionVerification { Ready = false, Status = "unsupported", EditionId = edId, Title = Ui(manifest, "ui.home.status.unsupported", "Unsupported or encrypted game copy"), Subtitle = label };
+                return new EditionVerification { Ready = true, Status = "compatible", EditionId = edId, Title = Ui(manifest, "ui.home.status.compatible"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
+            return new EditionVerification { Ready = false, Status = "unsupported", EditionId = edId, Title = Ui(manifest, "ui.home.status.unsupported"), Subtitle = label };
         }
 
         public static EditionVerification VerifyGameEdition(
@@ -552,7 +551,7 @@ namespace Psylaunch
             string dataDir = null,
             bool invokeAdapter = false)
         {
-            string missingTitle = Ui(manifest, "ui.home.status.missing_game", "No game folder selected");
+            string missingTitle = Ui(manifest, "ui.home.status.missing_game");
             List<string> missing;
             if (!HasFileMarkers(gameDir, manifest, out missing))
                 return new EditionVerification { Ready = false, Status = "missing", Title = missingTitle, Subtitle = "", MissingFiles = missing };
@@ -572,12 +571,12 @@ namespace Psylaunch
                         string mapped;
                         if (!string.IsNullOrEmpty(edId) && manifest.Editions != null && manifest.Editions.TryGetValue(edId, out mapped)) label = mapped;
                         if (st == "supported")
-                            return new EditionVerification { Ready = true, Status = st, EditionId = edId, Title = Ui(manifest, "ui.home.status.ready", "Ready to launch"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
+                            return new EditionVerification { Ready = true, Status = st, EditionId = edId, Title = Ui(manifest, "ui.home.status.ready"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
                         if (st == "compatible")
-                            return new EditionVerification { Ready = true, Status = st, EditionId = edId, Title = Ui(manifest, "ui.home.status.compatible", "Compatible game copy"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
+                            return new EditionVerification { Ready = true, Status = st, EditionId = edId, Title = Ui(manifest, "ui.home.status.compatible"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
                         if (st == "unsupported")
-                            return new EditionVerification { Ready = false, Status = st, EditionId = edId, Title = Ui(manifest, "ui.home.status.unsupported", "Unsupported or encrypted game copy"), Subtitle = string.IsNullOrEmpty(label) ? summary : label };
-                        return new EditionVerification { Ready = true, Status = "unknown", Title = Ui(manifest, "ui.home.status.unknown_edition", "Unverified game copy"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
+                            return new EditionVerification { Ready = false, Status = st, EditionId = edId, Title = Ui(manifest, "ui.home.status.unsupported"), Subtitle = string.IsNullOrEmpty(label) ? summary : label };
+                        return new EditionVerification { Ready = true, Status = "unknown", Title = Ui(manifest, "ui.home.status.unknown_edition"), Subtitle = string.IsNullOrEmpty(label) ? "<GAME_DIR>" : label };
                     }
                 }
                 catch { }
@@ -621,8 +620,8 @@ namespace Psylaunch
             }
             if (hashed.Count == 0 && fallback.Count > 0) return MakeEdition(fallback[0], manifest);
             if (hashed.Count > 0)
-                return new EditionVerification { Ready = true, Status = "unknown", Title = Ui(manifest, "ui.home.status.unknown_edition", "Unverified game copy"), Subtitle = "<GAME_DIR>" };
-            return new EditionVerification { Ready = true, Status = "supported", Title = Ui(manifest, "ui.home.status.ready", "Ready to launch"), Subtitle = "<GAME_DIR>" };
+                return new EditionVerification { Ready = true, Status = "unknown", Title = Ui(manifest, "ui.home.status.unknown_edition"), Subtitle = "<GAME_DIR>" };
+            return new EditionVerification { Ready = true, Status = "supported", Title = Ui(manifest, "ui.home.status.ready"), Subtitle = "<GAME_DIR>" };
         }
 
         public const int MaxGogBinParts = 128;

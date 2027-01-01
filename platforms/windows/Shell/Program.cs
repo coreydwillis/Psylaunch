@@ -332,6 +332,8 @@ namespace Psylaunch.Shell
                             return form.SaveSnapshots(snapDir);
                         }
                         var pipeCts = useSingleInstance ? new System.Threading.CancellationTokenSource() : null;
+                        var pipeLock = new object();
+                        var pendingPipeInvites = new List<string>();
                         if (useSingleInstance)
                         {
                             var pipeThread = new System.Threading.Thread(() =>
@@ -354,6 +356,10 @@ namespace Psylaunch.Shell
                                                         if (!string.IsNullOrEmpty(line))
                                                             form.HandleIncomingInviteRaw(line);
                                                     }));
+                                                }
+                                                else if (!form.IsDisposed && !string.IsNullOrEmpty(line))
+                                                {
+                                                    lock (pipeLock) { pendingPipeInvites.Add(line); }
                                                 }
                                             }
                                         }
@@ -378,6 +384,14 @@ namespace Psylaunch.Shell
                                 form.StartDiscordListenerIfNeeded();
                                 if (cliInvite != null)
                                     form.HandleIncomingInvite(cliInvite);
+                                List<string> queued;
+                                lock (pipeLock)
+                                {
+                                    queued = new List<string>(pendingPipeInvites);
+                                    pendingPipeInvites.Clear();
+                                }
+                                foreach (string raw in queued)
+                                    form.HandleIncomingInviteRaw(raw);
                             };
                         }
                         Application.Run(form);

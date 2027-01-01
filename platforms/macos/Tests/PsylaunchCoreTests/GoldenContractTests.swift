@@ -897,6 +897,9 @@ final class GoldenContractTests: XCTestCase {
 
         let payload = JoinIpc.buildJoinSessionPayload(invite: inv, protocolVersion: 2)
         XCTAssertNotNil(PsyNetFiles.validateSession(payload))
+        var badFp = payload
+        badFp["room"] = ["code": "JOIN99", "fingerprint": "bad fp!"]
+        XCTAssertNil(PsyNetFiles.validateSession(badFp))
         XCTAssertEqual(payload["role"] as? String, "join")
         let launchInv = JoinIpc.buildJoinLaunchInvite(inv)
         XCTAssertEqual(launchInv["code"] as? String, "JOIN99")

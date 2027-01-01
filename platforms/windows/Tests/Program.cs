@@ -1331,6 +1331,9 @@ namespace PsylaunchTests
 
             var sessionPayload = JoinIpc.BuildJoinSessionPayload(inv, "demo", 2);
             Assert(PsyNetFiles.ValidateSession(sessionPayload, 0) != null, "BuildJoinSessionPayload valid");
+            var badFp = new Dictionary<string, object>(sessionPayload);
+            badFp["room"] = new Dictionary<string, object> { { "code", "JOIN99" }, { "fingerprint", "bad fp!" } };
+            Assert(PsyNetFiles.ValidateSession(badFp, 0) == null, "Invalid fingerprint should fail");
             var launchInv = JoinIpc.BuildJoinLaunchInvite(inv);
             Assert((string)launchInv["code"] == "JOIN99", "BuildJoinLaunchInvite code");
 

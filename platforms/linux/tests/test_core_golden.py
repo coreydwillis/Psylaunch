@@ -967,6 +967,8 @@ class LinuxCoreGoldenTests(unittest.TestCase):
 
         payload = build_join_session_payload(inv, protocol_version=2)
         self.assertIsNotNone(PsyNetFiles.validate_session(payload))
+        bad_fp = dict(payload, room={"code": "JOIN99", "fingerprint": "bad fp!"})
+        self.assertIsNone(PsyNetFiles.validate_session(bad_fp))
         self.assertEqual(payload["role"], "join")
         self.assertEqual(payload["room"]["fingerprint"], "FP123")
         launch_inv = build_join_launch_invite(inv)

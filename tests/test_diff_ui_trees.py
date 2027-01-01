@@ -45,8 +45,10 @@ class DiffUiTreesTests(unittest.TestCase):
     def test_label_mismatch_fails(self) -> None:
         trees = _make_three_trees()
         trees["macos"]["tabs"][0]["sections"][0]["controls"][0]["title"] = "Wrong Label"
+        trees["linux"]["backButton"]["label"] = "Return"
         errors, _ = diff_ui_trees.diff_trees(trees, DEMO_DIR, STD_PATH)
         self.assertTrue(any("control[display/screen/resolution].title" in e for e in errors), errors)
+        self.assertTrue(any("backButton.label" in e for e in errors), errors)
 
     def test_order_mismatch_fails(self) -> None:
         trees = _make_three_trees()

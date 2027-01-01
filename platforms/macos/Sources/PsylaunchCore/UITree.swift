@@ -267,28 +267,8 @@ public enum UITreeBuilder {
     }
 
     public static func detectGameEditionStatus(session: RuntimeSession) -> (ready: Bool, title: String, subtitle: String) {
-        let manifest = session.manifest
-        let ui = manifest.uiStrings
-        let installerCap = manifest.capabilities["installer"] as? [String: Any]
-        let markers = (installerCap?["fileMarkers"] as? [String]) ?? []
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: session.gameDir.path, isDirectory: &isDir) && isDir.boolValue
-        let ready = exists && markers.allSatisfy { FileManager.default.fileExists(atPath: session.gameDir.appendingPathComponent($0).path) }
-        guard ready else {
-            return (false, ui["ui.home.status.missing_game"] ?? "No game folder selected", "")
-        }
-        var editionLabel = ""
-        if let eds = installerCap?["editions"] as? [[String: Any]] {
-            for rawEd in eds {
-                if (rawEd["status"] as? String) == "supported",
-                   let edId = rawEd["id"] as? String,
-                   let lbl = manifest.editions[edId] {
-                    editionLabel = lbl
-                    break
-                }
-            }
-        }
-        return (true, ui["ui.home.status.ready"] ?? "Ready to launch", editionLabel.isEmpty ? "<GAME_DIR>" : editionLabel)
+        let res = GameInstaller.verifyGameEdition(gameDir: session.gameDir, manifest: session.manifest, invokeAdapter: false)
+        return (res.ready, res.title, res.subtitle)
     }
 
     public static func buildUITree(
@@ -309,17 +289,8 @@ public enum UITreeBuilder {
             : (ui["ui.home.status.missing_game"] ?? "No game folder selected")
         let statusSub = ready ? (editionSubtitle ?? detected.subtitle) : ""
 
-        var navItems: [[String: Any]] = [
-            [
-                "id": "home",
-                "title": ui["ui.nav.home"] ?? "Home",
-                "kind": "home",
-                "visible": true,
-                "tabOrder": 0,
-                "accessibleLabel": ui["ui.nav.home"] ?? "Home",
-            ],
-        ]
-        var navOrder = 1
+        var navItems: [[String: Any]] = []
+        var navOrder = 0
 
         var tabsOut: [[String: Any]] = []
         for tab in manifest.tabs {
@@ -459,6 +430,11 @@ public enum UITreeBuilder {
                 "version": manifest.productVersion,
             ],
             "navigation": navItems,
+            "backButton": [
+                "visible": true,
+                "label": ui["ui.nav.back"] ?? "Back",
+                "accessibleLabel": ui["ui.nav.back"] ?? "Back",
+            ],
             "search": [
                 "visible": true,
                 "placeholder": ui["ui.search.placeholder"] ?? "Search settings",

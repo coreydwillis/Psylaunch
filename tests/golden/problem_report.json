@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "redactionCases": [
+    {
+      "id": "paths_and_usernames",
+      "home": "/home/player_one",
+      "gameDir": "/mnt/games/Starlight Odyssey",
+      "dataDir": "/home/player_one/.local/share/psylaunch/starlight_odyssey",
+      "extraSecrets": ["ephemeral_secret_abc"],
+      "customPatterns": ["STARLIGHT_TOKEN=[^\\s]+"],
+      "input": "Loaded from /home/player_one/.local/share/psylaunch/starlight_odyssey/settings.json\nGame at /mnt/games/Starlight Odyssey/starlight_core.pak\nOther mac path /Users/alice/Games/Starlight\nOther linux path /home/bob/Downloads/setup.exe\nDeck SD path /run/media/deck/SDCARD/Games\nWindows path C:\\Users\\carol\\AppData\\Local\\Starlight\nUsing secret ephemeral_secret_abc and STARLIGHT_TOKEN=tok_live_999\n",
+      "mustContain": [
+        "<DATA_DIR>",
+        "<GAME_DIR>",
+        "/Users/(user)/Games",
+        "/home/(user)/Downloads",
+        "/run/media/(user)/SDCARD",
+        "C:\\Users\\(user)\\AppData",
+        "[REDACTED]"
+      ],
+      "mustNotContain": [
+        "player_one",
+        "alice",
+        "bob",
+        "carol",
+        "deck",
+        "ephemeral_secret_abc",
+        "tok_live_999"
+      ]
+    },
+    {
+      "id": "network_invites_and_credentials",
+      "home": "",
+      "gameDir": "",
+      "dataDir": "",
+      "extraSecrets": [],
+      "customPatterns": [],
+      "input": "Connecting to 192.168.1.42:27779 via relay\nIPv6 host 2001:db8::8a2e:370:7334 and link-local fe80::1\nInvite starlightodyssey://join/SECRET_ROOM_99\nShare code CAMP-482@relay.example.org:27779#pw\nDirect PSY-1A2B-3C4D-5E6F\nDiscord https://discord.gg/fakeInvite123\npassword=hunter2\ntoken: tok_abc_12345\nsecret=shh_quiet\nroom_code=MYSECRETROOM\nContact pilot@example.org steam 76561198012345678\n",
+      "mustContain": [
+        "<IP>",
+        "<INVITE>",
+        "(password)",
+        "<EMAIL>",
+        "<STEAM_ID>"
+      ],
+      "mustNotContain": [
+        "192.168.1.42",
+        "2001:db8::8a2e:370:7334",
+        "fe80::1",
+        "SECRET_ROOM_99",
+        "CAMP-482",
+        "PSY-1A2B-3C4D-5E6F",
+        "fakeInvite123",
+        "hunter2",
+        "tok_abc_12345",
+        "shh_quiet",
+        "MYSECRETROOM",
+        "pilot@example.org",
+        "76561198012345678"
+      ]
+    }
+  ]
+}

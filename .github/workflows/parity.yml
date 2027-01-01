@@ -24,8 +24,9 @@ jobs:
           python-version: '3.12'
       - name: Check Python syntax and stdlib-only Gate 1 tests
         run: |
-          python3 -m compileall -q tools demo-game tests platforms/linux
+          python3 -m compileall -q tools demo-game examples tests platforms/linux
           python3 tools/lint_manifest.py demo-game --check-platform-docs demo-game/PLATFORMS.md
+          python3 tools/lint_manifest.py examples/starlight-odyssey --check-platform-docs examples/starlight-odyssey/PLATFORMS.md
           python3 tools/lint_manifest.py tests/fixtures/stress-strings
           python3 -m unittest discover -s tests -v
       - name: Run full Draft 2020-12 validation with jsonschema
@@ -63,13 +64,19 @@ jobs:
           NO_AT_BRIDGE: '1'
         run: |
           OUT="$RUNNER_TEMP/parity-linux"
-          mkdir -p "$OUT/demo" "$OUT/stress"
+          mkdir -p "$OUT/demo" "$OUT/stress" "$OUT/showcase"
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
             --demo demo-game --theme light --dump-ui-tree "$OUT/ui-tree-linux.json" \
+            2>&1 | tee -a "$OUT/linux-ui.log"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+            --demo examples/starlight-odyssey --theme light --dump-ui-tree "$OUT/ui-tree-showcase-linux.json" \
             2>&1 | tee -a "$OUT/linux-ui.log"
           for theme in light dark; do
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
               --demo demo-game --theme "$theme" --snapshot "$OUT/demo" \
+              2>&1 | tee -a "$OUT/linux-ui.log"
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
+              --demo examples/starlight-odyssey --theme "$theme" --snapshot "$OUT/showcase" \
               2>&1 | tee -a "$OUT/linux-ui.log"
             dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" platforms/linux/psylaunch-linux \
               --demo tests/fixtures/stress-strings --theme "$theme" --snapshot "$OUT/stress" \
@@ -77,6 +84,7 @@ jobs:
           done
           ! grep -E "Traceback|CRITICAL|Failed to set text" "$OUT/linux-ui.log"
           python3 tools/check_snapshots.py --manifest demo-game --platform linux --dir "$OUT/demo"
+          python3 tools/check_snapshots.py --manifest examples/starlight-odyssey --platform linux --dir "$OUT/showcase"
           python3 tools/check_snapshots.py --manifest tests/fixtures/stress-strings --platform linux --dir "$OUT/stress"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -100,14 +108,17 @@ jobs:
         run: |
           BIN="platforms/macos/.build/debug/PsylaunchMac"
           OUT="$RUNNER_TEMP/parity-macos"
-          mkdir -p "$OUT/demo" "$OUT/stress"
+          mkdir -p "$OUT/demo" "$OUT/stress" "$OUT/showcase"
           "$BIN" --demo demo-game --play --dry-run --launch-plan-out "$OUT/launch-plan-macos.json"
           "$BIN" --demo demo-game --theme light --dump-ui-tree "$OUT/ui-tree-macos.json"
+          "$BIN" --demo examples/starlight-odyssey --theme light --dump-ui-tree "$OUT/ui-tree-showcase-macos.json"
           for theme in light dark; do
             "$BIN" --demo demo-game --theme "$theme" --snapshot "$OUT/demo"
+            "$BIN" --demo examples/starlight-odyssey --theme "$theme" --snapshot "$OUT/showcase"
             "$BIN" --demo tests/fixtures/stress-strings --theme "$theme" --snapshot "$OUT/stress"
           done
           python3 tools/check_snapshots.py --manifest demo-game --platform macos --dir "$OUT/demo"
+          python3 tools/check_snapshots.py --manifest examples/starlight-odyssey --platform macos --dir "$OUT/showcase"
           python3 tools/check_snapshots.py --manifest tests/fixtures/stress-strings --platform macos --dir "$OUT/stress"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -133,7 +144,7 @@ jobs:
         run: ./platforms/windows/test_core_netfx.ps1
       - name: Run C# 7.3 core golden tests (.NET 8)
         run: dotnet run --project platforms/windows/Tests/PsylaunchCoreTests.csproj
-      - name: Build Psylaunch.exe and run shell Gate 2/4 checks (100%, 150%, 200% DPI + stress)
+      - name: Build Psylaunch.exe and run shell Gate 2/4 checks (100%, 150%, 200% DPI + stress + showcase)
         shell: pwsh
         run: ./platforms/windows/test_shell_netfx.ps1 -OutputDirectory "$env:RUNNER_TEMP/parity-windows"
       - uses: actions/upload-artifact@v7
@@ -173,6 +184,13 @@ jobs:
             --windows "$RUNNER_TEMP/parity/windows/ui-tree-windows.json" \
             --summary-out "$RUNNER_TEMP/gate2-summary.md"
           cat "$RUNNER_TEMP/gate2-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/diff_ui_trees.py \
+            --manifest examples/starlight-odyssey \
+            --linux "$RUNNER_TEMP/parity/linux/ui-tree-showcase-linux.json" \
+            --macos "$RUNNER_TEMP/parity/macos/ui-tree-showcase-macos.json" \
+            --windows "$RUNNER_TEMP/parity/windows/ui-tree-showcase-windows.json" \
+            --summary-out "$RUNNER_TEMP/gate2-showcase-summary.md"
+          cat "$RUNNER_TEMP/gate2-showcase-summary.md" >> "$GITHUB_STEP_SUMMARY"
           python3 tools/check_snapshots.py \
             --manifest demo-game \
             --all-platforms "$RUNNER_TEMP/parity" \

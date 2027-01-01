@@ -173,16 +173,42 @@ def main(argv: list[str] | None = None) -> int:
         )
         session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir, adapter_runner=runner)
 
+        if not is_demo:
+            from psylaunch_core import UpdateTransactionManager
+
+            tx_mgr = UpdateTransactionManager(data_dir)
+            tx_status = tx_mgr.on_startup_check()
+            if tx_status == "rolled_back":
+                sys.stderr.write("Psylaunch rolled back a previous update after repeated startup failures.\n")
+            elif tx_status == "rollback_failed":
+                repo = str(manifest.product.get("repository") or "coreydwillis/Psylaunch")
+                sys.stderr.write(
+                    "Psylaunch could not automatically roll back a failed update. "
+                    f"Reinstall from https://github.com/{repo}/releases or remove {tx_mgr.state_path} after verifying your installation.\n"
+                )
+                return 1
+
         if args.play:
-            return run_headless_play(
+            rc = run_headless_play(
                 session,
                 runner,
                 dry_run=bool(args.dry_run),
                 launch_plan_out=args.launch_plan_out,
             )
+            if not is_demo and rc == 0:
+                tx_mgr.mark_startup_healthy()
+            return rc
 
         # Defer GTK import so headless --play works without X11/Wayland or PyGObject
         from .window import run_gtk_app
+
+        env_install = os.environ.get("PSYLAUNCH_INSTALL_DIR", "").strip()
+        if env_install:
+            install_path: Path | None = Path(env_install).resolve()
+        elif getattr(sys, "frozen", False):
+            install_path = Path(sys.executable).resolve().parent
+        else:
+            install_path = None
 
         return run_gtk_app(
             session=session,
@@ -190,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
             theme=theme,
             dump_ui_tree=args.dump_ui_tree,
             snapshot_dir=args.snapshot,
+            is_demo=is_demo,
+            install_path=install_path,
         )
     finally:
         for td in temp_holder:

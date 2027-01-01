@@ -198,9 +198,34 @@ func runCLI() -> Int32 {
         }
 
         let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
+        let txManager = UpdateTransactionManager(dataDir: dataDir)
+        if !opts.isDemo {
+            let txStatus = txManager.onStartupCheck()
+            if txStatus == "rolled_back" {
+                FileHandle.standardError.write(Data("Psylaunch rolled back a previous update after repeated startup failures.\n".utf8))
+            } else if txStatus == "rollback_failed" {
+                let repo = (manifest.product["repository"] as? String) ?? "coreydwillis/Psylaunch"
+                let msg = "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/\(repo)/releases or remove \(txManager.stateURL.path) after verifying your installation."
+                FileHandle.standardError.write(Data((msg + "\n").utf8))
+                if !opts.play && opts.dumpUITree == nil && opts.snapshotDir == nil {
+                    MainActor.assumeIsolated {
+                        let alert = NSAlert()
+                        alert.alertStyle = .critical
+                        alert.messageText = manifest.productName
+                        alert.informativeText = msg
+                        alert.runModal()
+                    }
+                }
+                return 1
+            }
+        }
 
         if opts.play {
-            return try runHeadlessPlay(session: session, runner: runner, dryRun: opts.dryRun, planOut: opts.launchPlanOut)
+            let rc = try runHeadlessPlay(session: session, runner: runner, dryRun: opts.dryRun, planOut: opts.launchPlanOut)
+            if !opts.isDemo && rc == 0 {
+                txManager.markStartupHealthy()
+            }
+            return rc
         }
 
         return try MainActor.assumeIsolated { () -> Int32 in
@@ -227,6 +252,11 @@ func runCLI() -> Int32 {
             let window = SnapshotRenderer.makeWindow(vm: vm)
             window.makeKeyAndOrderFront(nil)
             app.activate(ignoringOtherApps: true)
+            if !opts.isDemo {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
+                    txManager.markStartupHealthy()
+                }
+            }
             app.run()
             return 0
         }

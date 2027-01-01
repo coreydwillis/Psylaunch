@@ -21,11 +21,13 @@ namespace Psylaunch.Shell
         readonly Timer _procTimer = new Timer { Interval = 250 };
 
         readonly Panel _sidebar;
+        readonly Panel _sideDivider;
         readonly InkLabel _brandLbl;
-        readonly TextBox _searchBox;
+        readonly FluentTextBox _searchBox;
         readonly Panel _searchResults;
         readonly Panel _navContainer;
         readonly Panel _header;
+        readonly FluentButton _btnBack;
         readonly InkLabel _headerTitle;
         readonly FluentButton _btnRestore;
         readonly Panel _contentHost;
@@ -43,12 +45,45 @@ namespace Psylaunch.Shell
         string _activePage = "home";
         bool _updateVisible = false;
         string _updateMessage = "";
+        ReleaseUpdate _availableUpdate;
+        bool _updateInProgress;
+
+        bool CanSelfInstallUpdate(out ReleaseAsset asset)
+        {
+            asset = null;
+            if (_availableUpdate == null) return false;
+            if (!SelfUpdater.DetectInstallMode(AppDomain.CurrentDomain.BaseDirectory).CanSelfInstall) return false;
+            object upObj, prefObj;
+            var upCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("updater", out upObj) ? upObj as IDictionary<string, object> : null;
+            string prefix = upCap != null && upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
+            var cand = SelfUpdater.SelectPlatformAsset(_availableUpdate, "windows", prefix);
+            if (cand == null || !cand.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            asset = cand;
+            return true;
+        }
 
         public void SetUpdateBanner(bool visible, string message)
         {
             _updateVisible = visible;
             _updateMessage = message ?? "";
+            ReleaseAsset asset;
+            bool canSelfInstall = CanSelfInstallUpdate(out asset);
+            string actionLabel = canSelfInstall
+                ? Ui("ui.update.install_restart", "Install & Restart")
+                : Ui("ui.update.open_release", "Open Release Page");
+            _homePanel.ConfigureUpdateActions(visible && _availableUpdate != null, Ui("ui.update.whats_new", "What's New"), actionLabel);
             RefreshAll();
+        }
+
+        public void SetAvailableUpdate(ReleaseUpdate update)
+        {
+            _availableUpdate = update;
+            if (update == null)
+            {
+                SetUpdateBanner(false, "");
+                return;
+            }
+            SetUpdateBanner(true, Ui("ui.update.available", "Update available") + ": " + update.Tag);
         }
 
         public LauncherForm(RuntimeSession session, GameAdapterRunner runner, string themeArg)
@@ -68,9 +103,14 @@ namespace Psylaunch.Shell
             DoubleBuffered = true;
 
             _sidebar = new Panel { BackColor = Theme.Window, Dock = DockStyle.Left, Width = Theme.S(228) };
-            var sideDivider = new Panel { BackColor = Theme.Divider, Dock = DockStyle.Left, Width = 1 };
+            _sideDivider = new Panel { BackColor = Theme.Divider, Dock = DockStyle.Left, Width = 1 };
             _brandLbl = new InkLabel { Text = _manifest.ProductName, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
-            _searchBox = new TextBox { Font = Theme.Body, AccessibleName = Ui("ui.search.placeholder", "Search settings") };
+            _searchBox = new FluentTextBox
+            {
+                Font = Theme.Body,
+                PlaceholderText = Ui("ui.search.placeholder", "Search settings"),
+                AccessibleName = Ui("ui.search.placeholder", "Search settings"),
+            };
             _searchBox.TextChanged += (s, e) => RefreshSearchResults();
             _searchResults = new Panel { BackColor = Theme.Card, Visible = false, AutoScroll = true };
             _navContainer = new Panel { BackColor = Theme.Window, AutoScroll = true };
@@ -82,10 +122,19 @@ namespace Psylaunch.Shell
             var rightHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
             _header = new Panel { Dock = DockStyle.Top, Height = Theme.S(52), BackColor = Theme.Window };
             var hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Divider };
+            _btnBack = new FluentButton
+            {
+                Text = Ui("ui.nav.back", "Back"),
+                AccessibleName = Ui("ui.nav.back", "Back"),
+                Visible = false,
+            };
+            _btnBack.Width = _btnBack.IdealWidth(76);
+            _btnBack.Click += (s, e) => ShowPage("home");
             _headerTitle = new InkLabel { Text = Ui("ui.nav.home", "Home"), Font = Theme.Subtitle, Ink = Ink.Primary, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
             _btnRestore = new FluentButton { Text = Ui("ui.tab.restore_defaults", "Restore Defaults"), Visible = false };
             _btnRestore.Width = _btnRestore.IdealWidth(128);
             _btnRestore.Click += (s, e) => RestoreCurrentTabDefaults();
+            _header.Controls.Add(_btnBack);
             _header.Controls.Add(_headerTitle);
             _header.Controls.Add(_btnRestore);
             _header.Controls.Add(hdrLine);
@@ -100,7 +149,7 @@ namespace Psylaunch.Shell
             rightHost.Controls.Add(_header);
 
             Controls.Add(rightHost);
-            Controls.Add(sideDivider);
+            Controls.Add(_sideDivider);
             Controls.Add(_sidebar);
 
             _homePanel = new HomePanel(_manifest) { Dock = DockStyle.Fill };
@@ -108,6 +157,9 @@ namespace Psylaunch.Shell
             _homePanel.RowClicked += OnHomeRowClicked;
             _homePanel.ChooseGameClicked += OnChooseGame;
             _homePanel.MenuClicked += ShowOverflowMenu;
+            _homePanel.UpdateNotesClicked += OpenGuide;
+            _homePanel.UpdateActionClicked += OpenUpdateAction;
+            _homePanel.FileDropped += HandleSelectedSource;
             _contentHost.Controls.Add(_homePanel);
 
             BuildNavigationAndTabs();
@@ -160,17 +212,6 @@ namespace Psylaunch.Shell
 
         void BuildNavigationAndTabs()
         {
-            var homeNav = new NavItem
-            {
-                PageId = "home",
-                Text = Ui("ui.nav.home", "Home"),
-                Glyph = Theme.GlyphHome,
-                AccessibleName = Ui("ui.nav.home", "Home"),
-            };
-            homeNav.Click += (s, e) => ShowPage("home");
-            _navItems["home"] = homeNav;
-            _navContainer.Controls.Add(homeNav);
-
             foreach (var tab in _manifest.Tabs)
             {
                 string tid = tab.Id;
@@ -412,9 +453,13 @@ namespace Psylaunch.Shell
                 }
             }
 
+            _btnBack.Width = _btnBack.IdealWidth(76);
+            _btnBack.SetBounds(Theme.S(14), (_header.ClientSize.Height - _btnBack.Height) / 2, _btnBack.Width, _btnBack.Height);
             _btnRestore.SetBounds(_header.ClientSize.Width - _btnRestore.Width - Theme.S(18), (_header.ClientSize.Height - _btnRestore.Height) / 2, _btnRestore.Width, _btnRestore.Height);
-            int hdrW = Math.Max(Theme.S(100), (_btnRestore.Visible ? _btnRestore.Left : _header.ClientSize.Width) - Theme.S(30));
-            _headerTitle.SetBounds(Theme.S(18), 0, hdrW, _header.ClientSize.Height - 1);
+            int titleX = _btnBack.Visible ? _btnBack.Right + Theme.S(12) : Theme.S(18);
+            int titleRight = _btnRestore.Visible ? _btnRestore.Left - Theme.S(12) : _header.ClientSize.Width - Theme.S(18);
+            int hdrW = Math.Max(Theme.S(100), titleRight - titleX);
+            _headerTitle.SetBounds(titleX, 0, hdrW, _header.ClientSize.Height - 1);
             LayoutActivePage();
         }
 
@@ -467,11 +512,16 @@ namespace Psylaunch.Shell
         public void ShowPage(string pageId)
         {
             _activePage = pageId;
-            _homePanel.Visible = (pageId == "home");
+            bool isHome = pageId == "home";
+            _homePanel.Visible = isHome;
+            _sidebar.Visible = !isHome;
+            _sideDivider.Visible = !isHome;
+            _header.Visible = !isHome;
+            _btnBack.Visible = !isHome;
             foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
             foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
 
-            if (pageId == "home")
+            if (isHome)
             {
                 _headerTitle.Text = Ui("ui.nav.home", "Home");
                 _btnRestore.Visible = false;
@@ -544,7 +594,9 @@ namespace Psylaunch.Shell
         {
             if (binding.BuiltinAction == "open_game_folder") OpenFolder(EffectiveGameDir());
             else if (binding.BuiltinAction == "open_saves_folder") OpenFolder(_session.DataDir);
-            else if (binding.BuiltinAction == "generate_problem_report") SetStatus(Ui("ui.home.menu.problem_report", "Report a Problem"));
+            else if (binding.BuiltinAction == "generate_problem_report") GenerateProblemReport();
+            else if (binding.BuiltinAction == "check_for_updates") CheckForUpdates();
+            else if ((binding.ActionId == "prepare_install" || binding.ActionId == "prepare_recomp") && _runner != null) StartPreparation();
             else if (!string.IsNullOrEmpty(binding.ActionId) && _runner != null)
             {
                 var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", binding.ActionId } };
@@ -557,11 +609,149 @@ namespace Psylaunch.Shell
             }
         }
 
+        void GenerateProblemReport()
+        {
+            var ed = GameInstaller.VerifyGameEdition(EffectiveGameDir(), _manifest, null, null, false);
+            string report = ProblemReportGenerator.Generate(
+                _manifest,
+                _session.DataDir,
+                EffectiveGameDir(),
+                ed.Status,
+                ed.Subtitle,
+                _session.AllSettingsSnapshot(false),
+                _session.CollectSecretValues());
+            string outPath = Path.Combine(_session.DataDir, "problem-report.txt");
+            ProblemReportGenerator.Write(outPath, report);
+            SetStatus(Ui("ui.report.saved", "Saved redacted problem report") + ": problem-report.txt");
+        }
+
+        void CheckForUpdates()
+        {
+            object repoObj, upObj;
+            string repo = _manifest.Product != null && _manifest.Product.TryGetValue("repository", out repoObj) && repoObj is string ? (string)repoObj : "";
+            var upCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("updater", out upObj) ? upObj as IDictionary<string, object> : null;
+            object enObj, prefObj;
+            bool enabled = upCap != null && upCap.TryGetValue("enabled", out enObj) && enObj is bool && (bool)enObj;
+            if (string.IsNullOrEmpty(repo) || !enabled)
+            {
+                SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
+                return;
+            }
+            string prefix = upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
+            bool includePre = string.Equals(_session.GetValue("update_channel") as string, "prerelease", StringComparison.Ordinal);
+            string currentTag = "v" + _manifest.ProductVersion;
+            var t = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    var found = SelfUpdater.CheckForUpdates(repo, currentTag, prefix, includePre, null);
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (found == null)
+                        {
+                            SetAvailableUpdate(null);
+                            SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
+                        }
+                        else
+                        {
+                            SetAvailableUpdate(found);
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                }
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        void OpenUpdateAction()
+        {
+            if (_updateInProgress) return;
+            var upd = _availableUpdate;
+            if (upd == null) return;
+            ReleaseAsset asset;
+            if (CanSelfInstallUpdate(out asset))
+            {
+                _updateInProgress = true;
+                _homePanel.SetUpdateBusy(true);
+                string dlPath = Path.Combine(_session.DataDir, "updates", asset.Name);
+                string installDir = AppDomain.CurrentDomain.BaseDirectory;
+                string dataDir = _session.DataDir;
+                string exePath = Application.ExecutablePath;
+                int currentPid = Process.GetCurrentProcess().Id;
+                string[] rawArgs = Environment.GetCommandLineArgs();
+                var forwardArgs = new List<string>();
+                for (int i = 1; i < rawArgs.Length; i++) forwardArgs.Add(rawArgs[i]);
+                SetStatus(Ui("ui.update.available", "Update available") + ": " + upd.Tag);
+                var t = new System.Threading.Thread(() =>
+                {
+                    bool handoffScheduled = false;
+                    try
+                    {
+                        SelfUpdater.VerifyAndDownloadAsset(upd, asset, dlPath);
+                        new UpdateTransactionManager(dataDir).ScheduleOutOfProcessInstallerUpdate(
+                            dlPath, installDir, exePath, forwardArgs, upd.Tag, currentPid);
+                        handoffScheduled = true;
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() => Application.Exit()));
+                    }
+                    catch (Exception ex)
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            _updateInProgress = false;
+                            _homePanel.SetUpdateBusy(false);
+                            SetStatus(ex.Message);
+                        }));
+                    }
+                    finally
+                    {
+                        if (!handoffScheduled)
+                        {
+                            try { if (File.Exists(dlPath)) File.Delete(dlPath); } catch { }
+                        }
+                    }
+                }) { IsBackground = true };
+                t.Start();
+                return;
+            }
+            if (SelfUpdater.IsTrustedGitHubUrl(upd.HtmlUrl))
+                Process.Start(new ProcessStartInfo(upd.HtmlUrl) { UseShellExecute = true });
+        }
+
+        void StartPreparation()
+        {
+            if (_runner == null) return;
+            object prObj;
+            var prCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("problemReport", out prObj) ? prObj as IDictionary<string, object> : null;
+            var patterns = new List<string>();
+            object pObj;
+            if (prCap != null && prCap.TryGetValue("redactPatterns", out pObj) && pObj is IList<object>)
+                foreach (var p in (IList<object>)pObj) if (p is string) patterns.Add((string)p);
+            var coord = new PreparationCoordinator(_session.DataDir, EffectiveGameDir(), null, patterns);
+            using (var dlg = new PrepProgressDialog(coord, _runner, _session.DataDir, _session.AllSettingsSnapshot(false), _session.CollectSecretValues(), _manifest.UiStrings, SetStatus))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
         void ShowOverflowMenu(Control anchor)
         {
             var menu = new ContextMenuStrip();
+            menu.Items.Add(Ui("ui.home.menu.settings", "Settings"), null, (s, e) =>
+            {
+                foreach (var tab in _manifest.Tabs)
+                {
+                    if (_session.IsVisible(tab.VisibleWhen)) { ShowPage(tab.Id); return; }
+                }
+            });
             menu.Items.Add(Ui("ui.home.menu.whats_new", "What's New"), null, (s, e) => OpenGuide());
-            menu.Items.Add(Ui("ui.home.menu.problem_report", "Report a Problem"), null, (s, e) => SetStatus(Ui("ui.home.menu.problem_report", "Report a Problem")));
+            menu.Items.Add(Ui("ui.home.menu.problem_report", "Report a Problem"), null, (s, e) => GenerateProblemReport());
             menu.Items.Add(Ui("ui.home.menu.open_game_folder", "Open Game Folder"), null, (s, e) => OpenFolder(EffectiveGameDir()));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Ui("ui.home.menu.about", "About"), null, (s, e) => MessageBox.Show(this, _manifest.ProductName + " v" + _manifest.ProductVersion + "\n" + _manifest.ProductSubtitle, _manifest.ProductName));
@@ -570,6 +760,16 @@ namespace Psylaunch.Shell
 
         void OpenGuide()
         {
+            if (_availableUpdate != null)
+            {
+                ReleaseAsset asset;
+                string actionLabel = CanSelfInstallUpdate(out asset)
+                    ? Ui("ui.update.install_restart", "Install & Restart")
+                    : Ui("ui.update.open_release", "Open Release Page");
+                using (var dlg = new WhatsNewDialog(_availableUpdate, _manifest.UiStrings, OpenUpdateAction, actionLabel))
+                    dlg.ShowDialog(this);
+                return;
+            }
             object linksObj;
             if (_manifest.Product != null && _manifest.Product.TryGetValue("links", out linksObj) && linksObj is IDictionary<string, object>)
             {
@@ -585,15 +785,50 @@ namespace Psylaunch.Shell
                 Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
         }
 
+        void HandleSelectedSource(string picked)
+        {
+            if (string.IsNullOrEmpty(picked)) return;
+            var gog = GameInstaller.InspectGogInstaller(picked, _manifest);
+            if (gog.Found)
+            {
+                if (!gog.Complete)
+                {
+                    SetStatus(Ui("ui.installer.missing_parts", "Missing GOG installer .bin parts") + ": " + string.Join(", ", gog.MissingParts.ToArray()));
+                    return;
+                }
+                SetStatus(Ui("ui.installer.extracting", "Unpacking GOG offline installer..."));
+                var t = new System.Threading.Thread(() =>
+                {
+                    try
+                    {
+                        string dest = GameInstaller.ExtractGogInstaller(picked, _manifest);
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            _session.SetGameDir(dest);
+                            SetStatus(Ui("ui.installer.complete", "Game unpacked to user folder"));
+                            RefreshAll();
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                    }
+                }) { IsBackground = true };
+                t.Start();
+                return;
+            }
+            string resolved = GameInstaller.ResolveChosenGameDir(picked, _manifest) ?? picked;
+            _session.SetGameDir(resolved);
+            SetStatus(resolved);
+            RefreshAll();
+        }
+
         void OnChooseGame()
         {
             string picked = FolderPicker.Pick(this, Ui("ui.home.choose_game", "Choose Game"), EffectiveGameDir(), true);
-            if (!string.IsNullOrEmpty(picked))
-            {
-                _session.SetGameDir(picked);
-                SetStatus(picked);
-                RefreshAll();
-            }
+            if (!string.IsNullOrEmpty(picked)) HandleSelectedSource(picked);
         }
 
         void SetStatus(string message)

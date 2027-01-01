@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    { "id": "mission", "titleKey": "hosting.group.mission" },
+    { "id": "safety", "titleKey": "hosting.group.safety" }
+  ],
+  "modes": [
+    { "id": "coop", "nameKey": "hosting.mode.coop.name", "helpKey": "hosting.mode.coop.help", "picksWorld": true },
+    { "id": "relay_race", "nameKey": "hosting.mode.relay_race.name", "helpKey": "hosting.mode.relay_race.help", "picksWorld": true }
+  ],
+  "worlds": [
+    { "id": "atlas_station", "nameKey": "hosting.world.atlas_station", "groupKey": "hosting.group.mission" },
+    { "id": "amber_crater", "nameKey": "hosting.world.amber_crater", "groupKey": "hosting.group.mission" },
+    { "id": "ice_ring", "nameKey": "hosting.world.ice_ring", "groupKey": "hosting.group.mission" }
+  ],
+  "rules": [
+    {
+      "key": "shared_loot",
+      "labelKey": "hosting.rule.shared_loot",
+      "helpKey": "hosting.rule.shared_loot.help",
+      "groupKey": "hosting.group.mission",
+      "type": "toggle",
+      "default": true,
+      "modes": ["coop"]
+    },
+    {
+      "key": "friendly_collision",
+      "labelKey": "hosting.rule.friendly_collision",
+      "groupKey": "hosting.group.safety",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "beacon_minutes",
+      "labelKey": "hosting.rule.beacon_minutes",
+      "groupKey": "hosting.group.mission",
+      "type": "number",
+      "default": 10,
+      "min": 5,
+      "max": 15,
+      "whole": true,
+      "choices": [
+        { "value": 5, "labelKey": "hosting.rule.beacon_5" },
+        { "value": 10, "labelKey": "hosting.rule.beacon_10" },
+        { "value": 15, "labelKey": "hosting.rule.beacon_15" }
+      ],
+      "modes": ["relay_race"]
+    },
+    {
+      "key": "atmosphere_mode",
+      "labelKey": "hosting.rule.atmosphere",
+      "groupKey": "hosting.group.safety",
+      "type": "choice",
+      "default": "standard",
+      "choices": [
+        { "value": "standard", "labelKey": "hosting.rule.atmosphere.standard" },
+        {
+          "value": "volumetric",
+          "labelKey": "hosting.rule.atmosphere.volumetric",
+          "platforms": ["windows", "linux"],
+          "platformReason": "Uses compute-shader nebula rendering on desktop Vulkan and Direct3D."
+        }
+      ]
+    }
+  ]
+}

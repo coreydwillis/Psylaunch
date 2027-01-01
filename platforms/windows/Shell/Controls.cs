@@ -395,10 +395,10 @@ namespace Psylaunch.Shell
 
             if (type == "text" || type == "secret")
             {
-                var box = new TextBox
+                var box = new FluentTextBox
                 {
                     Font = Theme.Body,
-                    Size = new Size(Theme.S(210), Theme.S(26)),
+                    Size = new Size(Theme.S(210), Theme.S(28)),
                     UseSystemPasswordChar = (type == "secret"),
                 };
                 box.TextChanged += (s, e) => apply(box.Text);
@@ -797,11 +797,11 @@ namespace Psylaunch.Shell
                     Padding = new Padding(Theme.S(14)),
                 };
                 var addBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(48), BackColor = Theme.Card };
-                var txtAction = new TextBox
+                var txtAction = new FluentTextBox
                 {
                     Font = Theme.Body,
                     Location = new Point(Theme.S(14), Theme.S(10)),
-                    Size = new Size(Theme.S(330), Theme.S(26)),
+                    Size = new Size(Theme.S(330), Theme.S(28)),
                     AccessibleName = "Action name",
                 };
                 var btnAdd = new FluentButton

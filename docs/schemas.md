@@ -17,6 +17,16 @@ Psylaunch uses Draft 2020-12 JSON Schemas under `schemas/` to validate every man
 - Renaming, removing or changing the meaning of required fields bumps the version number and ships with a migration guide in release notes.
 - Consumers pin exact releases in `psylaunch.lock.json` and review upgrades through automated draft PRs.
 
+## Phase 3 Optional Capability Fields
+
+Under `schemaVersion: 1`, games may add optional lifecycle declarations without breaking existing manifests:
+
+- `capabilities.installer.gogGameIds`: numeric GOG game IDs to check in registry or store metadata.
+- `capabilities.installer.installDirNames`: safe relative folder/bundle names (no absolute paths or `..` segments) used when scanning Steam, GOG, Wine, CrossOver, Whisky, Heroic, Lutris, and Bottles.
+- `capabilities.installer.locators`: declarative `{ source, platforms?, paths }` rules supporting `~`, `$GAMES`, `$LOCALAPPDATA`, `$APPDATA`, `$PROGRAMFILES`, `$PROGRAMFILES_X86`, and `$DRIVE_C` tokens (no `..` segments).
+- `capabilities.problemReport.logFiles`: safe relative log file paths under the launcher data directory to tail into redacted Problem Reports.
+- `capabilities.problemReport.maxLogLines`: integer cap (`20` to `10000`, default `500`) for tailed log output.
+
 ## Running Gate 1 Offline
 
 ```sh

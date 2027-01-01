@@ -144,11 +144,15 @@ class GameAdapterRunner:
         payload: dict[str, Any] | None = None,
         secrets: list[str] | None = None,
         timeout_ms: int | None = None,
+        cancel_event: threading.Event | None = None,
         on_progress: Callable[[float, str, str], None] | None = None,
     ) -> AdapterResult:
         cmd = self._resolved_command("prepare_install")
         body = self._build_request("prepare_install", game_dir, data_dir, settings, payload)
         limit_sec = (self.timeout_ms if timeout_ms is None else timeout_ms) / 1000.0
+
+        if cancel_event is not None and cancel_event.is_set():
+            return AdapterResult(ok=False, error_code="canceled", error_message="Preparation canceled", recoverable=True)
 
         try:
             proc = subprocess.Popen(
@@ -173,11 +177,34 @@ class GameAdapterRunner:
         stderr_thread.start()
 
         timed_out = False
+        canceled = False
+        stop_watch = threading.Event()
 
         def _kill_on_timeout() -> None:
             nonlocal timed_out
             timed_out = True
             proc.kill()
+
+        def _watch_cancel() -> None:
+            nonlocal canceled
+            while not stop_watch.is_set():
+                if cancel_event is not None and cancel_event.is_set():
+                    canceled = True
+                    try:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=0.3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                    except OSError:
+                        pass
+                    return
+                stop_watch.wait(0.05)
+
+        cancel_thread: threading.Thread | None = None
+        if cancel_event is not None:
+            cancel_thread = threading.Thread(target=_watch_cancel, daemon=True)
+            cancel_thread.start()
 
         timer = threading.Timer(limit_sec, _kill_on_timeout)
         timer.start()
@@ -188,6 +215,10 @@ class GameAdapterRunner:
                 proc.stdin.close()
             if proc.stdout is not None:
                 for line in proc.stdout:
+                    if cancel_event is not None and cancel_event.is_set():
+                        canceled = True
+                        proc.kill()
+                        break
                     line = line.strip()
                     if not line:
                         continue
@@ -205,15 +236,22 @@ class GameAdapterRunner:
                         done_event = event
             proc.wait()
         except json.JSONDecodeError as exc:
-            proc.kill()
-            proc.wait()
-            raise AdapterError(f"prepare_install emitted invalid NDJSON: {exc}") from exc
+            if canceled or (cancel_event is not None and cancel_event.is_set()):
+                proc.kill()
+                proc.wait()
+            else:
+                proc.kill()
+                proc.wait()
+                raise AdapterError(f"prepare_install emitted invalid NDJSON: {exc}") from exc
         except AdapterError:
             proc.kill()
             proc.wait()
             raise
         finally:
+            stop_watch.set()
             timer.cancel()
+            if cancel_thread is not None:
+                cancel_thread.join(timeout=1.0)
             stderr_thread.join(timeout=2.0)
             if proc.stdout is not None:
                 proc.stdout.close()
@@ -221,6 +259,14 @@ class GameAdapterRunner:
                 proc.stderr.close()
 
         safe_stderr = redact_text("".join(stderr_chunks), secrets)
+        if canceled or (cancel_event is not None and cancel_event.is_set()):
+            return AdapterResult(
+                ok=False,
+                error_code="canceled",
+                error_message="Preparation canceled",
+                recoverable=True,
+                stderr=safe_stderr,
+            )
         if timed_out:
             raise AdapterError(f"Game adapter hook 'prepare_install' timed out after {limit_sec:.2f}s")
         if proc.returncode != 0:

@@ -177,6 +177,11 @@ def diff_trees(
         if len({json.dumps(v, sort_keys=True) for v in vals.values()}) > 1:
             errors.append(f"search.{field}: mismatch across OSes: {vals}")
 
+    for field in ("visible", "label", "accessibleLabel"):
+        vals = {p: (trees[p].get("backButton") or {}).get(field) for p in PLATFORMS}
+        if len({json.dumps(v, sort_keys=True) for v in vals.values()}) > 1:
+            errors.append(f"backButton.{field}: mismatch across OSes: {vals}")
+
     # Navigation parity
     nav_by_os: dict[str, dict[str, dict[str, Any]]] = {}
     nav_order_ids: dict[str, list[str]] = {}
@@ -192,10 +197,9 @@ def diff_trees(
     all_nav_ids = sorted({nid for d in nav_by_os.values() for nid in d})
     for nid in all_nav_ids:
         present = {p for p in PLATFORMS if nid in nav_by_os[p]}
-        if nid != "home":
-            expected = _allowed_for(allowed_map, f"tab:{nid}")
-            if present != expected:
-                errors.append(f"Undeclared cross-OS presence drift for navigation tab {nid!r}: got {sorted(present)}, expected {sorted(expected)}")
+        expected = _allowed_for(allowed_map, f"tab:{nid}")
+        if present != expected:
+            errors.append(f"Undeclared cross-OS presence drift for navigation tab {nid!r}: got {sorted(present)}, expected {sorted(expected)}")
         if len(present) > 1:
             for field in ("title", "kind", "visible", "accessibleLabel"):
                 vals = {p: nav_by_os[p][nid].get(field) for p in sorted(present)}

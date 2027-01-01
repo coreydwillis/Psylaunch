@@ -358,7 +358,30 @@
             },
             "gogBinParts": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 128
+            },
+            "gogGameIds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^\\d+$"
+              }
+            },
+            "installDirNames": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$))[^\\0]+$"
+              }
+            },
+            "locators": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/locatorRule"
+              }
             },
             "steamAppId": {
               "type": "string",
@@ -368,7 +391,8 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$))[^\\0]+$"
               }
             },
             "editions": {
@@ -441,6 +465,55 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "logFiles": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/relativePath"
+              }
+            },
+            "maxLogLines": {
+              "type": "integer",
+              "minimum": 20,
+              "maximum": 10000,
+              "default": 500
+            }
+          }
+        }
+      }
+    },
+    "locatorRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "paths"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "native",
+            "steam",
+            "gog",
+            "crossover",
+            "whisky",
+            "heroic",
+            "lutris",
+            "bottles",
+            "wine"
+          ]
+        },
+        "platforms": {
+          "$ref": "#/$defs/platformList"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "pattern": "(^|[\\\\/])\\.\\.([\\\\/]|$)"
             }
           }
         }

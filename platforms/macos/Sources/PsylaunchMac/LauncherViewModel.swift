@@ -23,8 +23,17 @@ final class LauncherViewModel: ObservableObject {
     @Published var revision: Int = 0
     @Published var updateVisible: Bool = false
     @Published var updateMessage: String = ""
+    @Published var availableUpdate: ReleaseUpdate? = nil
+    @Published var showingWhatsNew: Bool = false
+    @Published var showingPrep: Bool = false
+    @Published var prepProgress: Double = 0.0
+    @Published var prepStep: String = ""
+    @Published var prepMessage: String = ""
+    @Published var prepFailed: Bool = false
+    @Published var prepFinished: Bool = false
     @Published var activeRebindTitle: String? = nil
 
+    private var activePrep: PreparationCoordinator? = nil
     private var gameProcess: Process? = nil
     private var activeObserver: NSObjectProtocol? = nil
 
@@ -153,6 +162,199 @@ final class LauncherViewModel: ObservableObject {
         bump()
     }
 
+    func generateProblemReport() {
+        let ed = GameInstaller.verifyGameEdition(gameDir: effectiveGameDir, manifest: manifest, invokeAdapter: false)
+        let report = ProblemReportGenerator.generate(
+            manifest: manifest,
+            dataDir: session.dataDir,
+            gameDir: effectiveGameDir,
+            editionStatus: ed.status,
+            editionLabel: ed.subtitle,
+            settings: session.allSettingsSnapshot(includeSecrets: false),
+            extraSecrets: session.collectSecretValues()
+        )
+        let outURL = session.dataDir.appendingPathComponent("problem-report.txt")
+        do {
+            try ProblemReportGenerator.write(report, to: outURL)
+            statusMessage = "\(ui("ui.report.saved", fallback: "Saved redacted problem report")): \(outURL.lastPathComponent)"
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+        bump()
+    }
+
+    func setAvailableUpdate(_ update: ReleaseUpdate?) {
+        availableUpdate = update
+        if let update {
+            updateMessage = "\(ui("ui.update.available", fallback: "Update available")): \(update.tag)"
+            updateVisible = true
+        } else {
+            updateMessage = ""
+            updateVisible = false
+        }
+        bump()
+    }
+
+    func checkForUpdates() {
+        guard let repo = manifest.product["repository"] as? String, !repo.isEmpty,
+              let upCap = manifest.capabilities["updater"] as? [String: Any],
+              JsonValues.asBool(upCap["enabled"]) == true else {
+            statusMessage = ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+            return
+        }
+        let prefix = (upCap["assetPrefix"] as? String) ?? ""
+        let includePre = (session.getValue("update_channel") as? String) == "prerelease"
+        let currentTag = "v\(manifest.productVersion)"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let found = try SelfUpdater.checkForUpdates(repository: repo, currentTag: currentTag, assetPrefix: prefix, includePrereleases: includePre)
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let found {
+                        self.setAvailableUpdate(found)
+                    } else {
+                        self.setAvailableUpdate(nil)
+                        self.statusMessage = self.ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+                    }
+                }
+            } catch {
+                Task { @MainActor in
+                    self?.statusMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var updaterAssetPrefix: String {
+        let upCap = manifest.capabilities["updater"] as? [String: Any]
+        return (upCap?["assetPrefix"] as? String) ?? ""
+    }
+
+    var canSelfInstallUpdate: Bool {
+        guard let upd = availableUpdate else { return false }
+        let mode = SelfUpdater.detectInstallMode(installURL: Bundle.main.bundleURL)
+        guard mode.canSelfInstall else { return false }
+        return SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) != nil
+    }
+
+    @Published var updateInProgress = false
+
+    func openUpdateAction() {
+        guard !updateInProgress, let upd = availableUpdate else { return }
+        let targetApp = Bundle.main.bundleURL
+        let mode = SelfUpdater.detectInstallMode(installURL: targetApp)
+        if mode.canSelfInstall,
+           let asset = SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) {
+            updateInProgress = true
+            let dlURL = session.dataDir.appendingPathComponent("updates/\(asset.name)")
+            let txMgr = UpdateTransactionManager(dataDir: session.dataDir)
+            statusMessage = ui("ui.update.available", fallback: "Update available") + ": \(upd.tag)"
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                defer { try? FileManager.default.removeItem(at: dlURL) }
+                do {
+                    _ = try SelfUpdater.verifyAndDownloadAsset(update: upd, asset: asset, destURL: dlURL)
+                    _ = try txMgr.applyDmgUpdate(dmgURL: dlURL, targetAppURL: targetApp, newVersion: upd.tag)
+                    Task { @MainActor in
+                        guard let self else { return }
+                        let config = NSWorkspace.OpenConfiguration()
+                        config.createsNewApplicationInstance = true
+                        NSWorkspace.shared.openApplication(at: targetApp, configuration: config) { _, launchError in
+                            Task { @MainActor in
+                                if let launchError {
+                                    self.updateInProgress = false
+                                    self.statusMessage = launchError.localizedDescription
+                                    self.bump()
+                                } else {
+                                    NSApp.terminate(nil)
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    Task { @MainActor in
+                        self?.updateInProgress = false
+                        self?.statusMessage = error.localizedDescription
+                    }
+                }
+            }
+            return
+        }
+        guard let url = URL(string: upd.htmlURL), SelfUpdater.isTrustedGitHubURL(upd.htmlURL) else { return }
+        if !mode.canSelfInstall && !mode.reason.isEmpty {
+            statusMessage = mode.reason
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    func startPreparation() {
+        guard let runner = adapterRunner else { return }
+        if activePrep != nil {
+            showingPrep = true
+            return
+        }
+        let prCap = manifest.capabilities["problemReport"] as? [String: Any]
+        let patterns = (prCap?["redactPatterns"] as? [String]) ?? []
+        let coord = PreparationCoordinator(dataDir: session.dataDir, gameDir: effectiveGameDir, customPatterns: patterns)
+        activePrep = coord
+        prepProgress = 0.0
+        prepStep = ui("ui.prep.starting", fallback: "Preparing game files...")
+        prepMessage = ""
+        prepFailed = false
+        prepFinished = false
+        showingPrep = true
+
+        let settings = session.allSettingsSnapshot(includeSecrets: false)
+        let secrets = session.collectSecretValues()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let res = coord.run(runner: runner, settings: settings, secrets: secrets) { frac, msg, step in
+                Task { @MainActor in
+                    self?.prepProgress = max(0.0, min(1.0, frac))
+                    if !step.isEmpty { self?.prepStep = step }
+                    self?.prepMessage = msg
+                }
+            }
+            Task { @MainActor in
+                guard let self else { return }
+                self.prepFinished = true
+                if res.ok {
+                    self.prepProgress = 1.0
+                    self.showingPrep = false
+                    self.activePrep = nil
+                    self.statusMessage = self.ui("ui.home.status.ready", fallback: "Ready to launch")
+                } else if res.canceled {
+                    self.showingPrep = false
+                    self.activePrep = nil
+                    self.statusMessage = self.ui("ui.prep.canceled", fallback: "Preparation canceled")
+                } else {
+                    self.prepFailed = true
+                    self.prepStep = self.ui("ui.prep.failed", fallback: "Preparation failed")
+                    self.prepMessage = res.errorMessage
+                }
+                self.bump()
+            }
+        }
+    }
+
+    func cancelOrClosePrep() {
+        if prepFinished {
+            showingPrep = false
+            activePrep = nil
+        } else {
+            activePrep?.cancel()
+        }
+    }
+
+    func exportPrepFailureLog() {
+        guard let coord = activePrep else { return }
+        let outURL = session.dataDir.appendingPathComponent("prepare-failure.log")
+        do {
+            try coord.exportFailureLog(to: outURL, extraSecrets: session.collectSecretValues())
+            statusMessage = "\(ui("ui.prep.export_log", fallback: "Export Failure Log")): \(outURL.lastPathComponent)"
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
     func runAction(builtinAction: String?, actionId: String?) {
         if builtinAction == "open_game_folder" {
             openGameFolder()
@@ -163,7 +365,15 @@ final class LauncherViewModel: ObservableObject {
             return
         }
         if builtinAction == "generate_problem_report" {
-            statusMessage = ui("ui.home.menu.problem_report", fallback: "Report a Problem")
+            generateProblemReport()
+            return
+        }
+        if builtinAction == "check_for_updates" {
+            checkForUpdates()
+            return
+        }
+        if actionId == "prepare_install" || actionId == "prepare_recomp" {
+            startPreparation()
             return
         }
         if let actionId, let runner = adapterRunner {
@@ -207,15 +417,41 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func selectGameFolder(_ url: URL) {
-        session.setGameDir(url)
-        statusMessage = url.path
+        let gog = GameInstaller.inspectGogInstaller(at: url, manifest: manifest)
+        if gog.found {
+            guard gog.complete else {
+                statusMessage = "\(ui("ui.installer.missing_parts", fallback: "Missing GOG installer .bin parts")): \(gog.missingParts.joined(separator: ", "))"
+                return
+            }
+            statusMessage = ui("ui.installer.extracting", fallback: "Unpacking GOG offline installer...")
+            let manifestCopy = manifest
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    let dest = try GameInstaller.extractGogInstaller(at: url, manifest: manifestCopy)
+                    Task { @MainActor in
+                        self?.session.setGameDir(dest)
+                        self?.statusMessage = self?.ui("ui.installer.complete", fallback: "Game unpacked to user folder") ?? ""
+                        self?.bump()
+                    }
+                } catch {
+                    Task { @MainActor in
+                        self?.statusMessage = error.localizedDescription
+                        self?.bump()
+                    }
+                }
+            }
+            return
+        }
+        let resolved = GameInstaller.resolveChosenGameDir(url, manifest: manifest) ?? url
+        session.setGameDir(resolved)
+        statusMessage = resolved.path
         bump()
     }
 
     func chooseGameFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = manifest.capabilityEnabled("installer")
         panel.allowsMultipleSelection = false
         panel.title = ui("ui.home.choose_game", fallback: "Choose Game")
         if panel.runModal() == .OK, let url = panel.url {
@@ -266,6 +502,10 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func openGuideLink() {
+        if availableUpdate != nil {
+            showingWhatsNew = true
+            return
+        }
         if let links = manifest.product["links"] as? [String: String],
            let guide = links["guide"],
            let url = URL(string: guide),

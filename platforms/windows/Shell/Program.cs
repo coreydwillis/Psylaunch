@@ -187,9 +187,32 @@ namespace Psylaunch.Shell
                 Directory.CreateDirectory(gameDir);
 
                 var session = new RuntimeSession(manifest, dataDir, gameDir, runner);
+                var txManager = new UpdateTransactionManager(dataDir);
+                if (!isDemo)
+                {
+                    string txStatus = txManager.OnStartupCheck();
+                    if (txStatus == "rolled_back")
+                        Console.Error.WriteLine("Psylaunch rolled back a previous update after repeated startup failures.");
+                    else if (txStatus == "rollback_failed")
+                    {
+                        object repoObj;
+                        string repo = manifest.Product != null && manifest.Product.TryGetValue("repository", out repoObj) && repoObj is string
+                            ? (string)repoObj : "coreydwillis/Psylaunch";
+                        string msg = "Psylaunch could not automatically roll back a failed update. Reinstall from https://github.com/"
+                            + repo + "/releases or remove " + txManager.StatePath + " after verifying your installation.";
+                        Console.Error.WriteLine(msg);
+                        if (!play && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir))
+                            MessageBox.Show(msg, manifest.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return 1;
+                    }
+                }
 
                 if (play)
-                    return RunHeadlessPlay(session, runner, dryRun, planOut);
+                {
+                    int rc = RunHeadlessPlay(session, runner, dryRun, planOut);
+                    if (!isDemo && rc == 0) txManager.MarkStartupHealthy();
+                    return rc;
+                }
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -208,6 +231,10 @@ namespace Psylaunch.Shell
                         form.Show();
                         Application.DoEvents();
                         return form.SaveSnapshots(snapDir);
+                    }
+                    if (!isDemo)
+                    {
+                        form.Shown += (s, e) => txManager.MarkStartupHealthy();
                     }
                     Application.Run(form);
                     return 0;

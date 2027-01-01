@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "semverComparisons": [
+    { "a": "1.2.0", "b": "1.2.1", "expected": -1 },
+    { "a": "v1.2.0", "b": "1.2.0", "expected": 0 },
+    { "a": "1.2.0", "b": "1.2.0-rc.1", "expected": 1 },
+    { "a": "1.2.0-rc.1", "b": "1.2.0-beta.2", "expected": 1 },
+    { "a": "1.2.0-beta.2", "b": "1.2.0-alpha.9", "expected": 1 },
+    { "a": "1.2.0-alpha.10", "b": "1.2.0-alpha.2", "expected": 1 },
+    { "a": "2.0.0-alpha.1", "b": "1.9.9", "expected": 1 }
+  ],
+  "singleOsTestTags": [
+    { "tag": "v1.3.0-windows", "isSingleOs": true },
+    { "tag": "v1.3.0-macos", "isSingleOs": true },
+    { "tag": "v1.3.0-linux-test", "isSingleOs": true },
+    { "tag": "v1.3.0-flatpak", "isSingleOs": true },
+    { "tag": "v1.3.0-ci.4", "isSingleOs": true },
+    { "tag": "v1.3.0-nightly", "isSingleOs": true },
+    { "tag": "v1.3.0-dev.1", "isSingleOs": true },
+    { "tag": "v1.3.0-alpha.2", "isSingleOs": false },
+    { "tag": "v1.3.0-beta.1", "isSingleOs": false },
+    { "tag": "v1.3.0-rc.1", "isSingleOs": false },
+    { "tag": "v1.3.0", "isSingleOs": false }
+  ],
+  "trustedUrls": [
+    { "url": "https://api.github.com/repos/coreydwillis/Psylaunch/releases", "trusted": true },
+    { "url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.3.0", "trusted": true },
+    { "url": "https://objects.githubusercontent.com/github-production-release-asset/123", "trusted": true },
+    { "url": "https://release-assets.githubusercontent.com/assets/abc", "trusted": true },
+    { "url": "https://github-releases.githubusercontent.com/assets/xyz", "trusted": true },
+    { "url": "http://api.github.com/repos/coreydwillis/Psylaunch/releases", "trusted": false },
+    { "url": "https://user:pass@github.com/coreydwillis/Psylaunch/releases", "trusted": false },
+    { "url": "https://evil.example.com/github.com/releases", "trusted": false },
+    { "url": "https://github.com.evil.example.com/file.tar.xz", "trusted": false },
+    { "url": "file:///etc/passwd", "trusted": false }
+  ],
+  "sha256Sums": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  starlight_odyssey_linux.tar.xz\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *starlight_odyssey_macos.dmg\ncccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  starlight_odyssey_windows_setup.exe\n",
+  "releaseSelection": {
+    "currentTag": "v1.2.0",
+    "assetPrefix": "starlight_odyssey_",
+    "releases": [
+      {
+        "tag_name": "v1.5.0",
+        "draft": true,
+        "prerelease": false,
+        "name": "Draft Release",
+        "body": "Hidden draft",
+        "html_url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.5.0",
+        "assets": [
+          { "name": "starlight_odyssey_linux.tar.xz", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.5.0/starlight_odyssey_linux.tar.xz" }
+        ]
+      },
+      {
+        "tag_name": "v1.4.0-windows",
+        "draft": false,
+        "prerelease": true,
+        "name": "Windows Test Build",
+        "body": "Single OS test tag",
+        "html_url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.4.0-windows",
+        "assets": [
+          { "name": "starlight_odyssey_windows_setup.exe", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.4.0-windows/starlight_odyssey_windows_setup.exe" }
+        ]
+      },
+      {
+        "tag_name": "v1.4.0-beta.1",
+        "draft": false,
+        "prerelease": true,
+        "name": "Beta 1",
+        "body": "Beta notes",
+        "html_url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.4.0-beta.1",
+        "assets": [
+          { "name": "starlight_odyssey_linux.tar.xz", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.4.0-beta.1/starlight_odyssey_linux.tar.xz" },
+          { "name": "starlight_odyssey_macos.dmg", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.4.0-beta.1/starlight_odyssey_macos.dmg" },
+          { "name": "starlight_odyssey_windows_setup.exe", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.4.0-beta.1/starlight_odyssey_windows_setup.exe" },
+          { "name": "SHA256SUMS", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.4.0-beta.1/SHA256SUMS" }
+        ]
+      },
+      {
+        "tag_name": "v1.3.5",
+        "draft": false,
+        "prerelease": false,
+        "name": "Other Product",
+        "body": "Wrong asset prefix",
+        "html_url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.3.5",
+        "assets": [
+          { "name": "unrelated_tool_linux.tar.xz", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.3.5/unrelated_tool_linux.tar.xz" }
+        ]
+      },
+      {
+        "tag_name": "v1.3.0",
+        "draft": false,
+        "prerelease": false,
+        "name": "Starlight 1.3.0",
+        "body": "Stable release notes",
+        "html_url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.3.0",
+        "assets": [
+          { "name": "starlight_odyssey_linux.tar.xz", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.3.0/starlight_odyssey_linux.tar.xz" },
+          { "name": "starlight_odyssey_macos.dmg", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.3.0/starlight_odyssey_macos.dmg" },
+          { "name": "starlight_odyssey_windows_setup.exe", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.3.0/starlight_odyssey_windows_setup.exe" },
+          { "name": "SHA256SUMS", "browser_download_url": "https://github.com/coreydwillis/Psylaunch/releases/download/v1.3.0/SHA256SUMS" }
+        ]
+      }
+    ],
+    "expectedStableTag": "v1.3.0",
+    "expectedPrereleaseTag": "v1.4.0-beta.1"
+  }
+}

@@ -24,7 +24,7 @@ jobs:
           - language: python
             os: ubuntu-24.04
           - language: csharp
-            os: ubuntu-24.04
+            os: windows-latest
           - language: swift
             os: macos-15
 
@@ -43,9 +43,12 @@ jobs:
         with:
           languages: ${{ matrix.language }}
 
-      - name: Build C# core
+      - name: Build C# core and Windows WinForms shell
         if: matrix.language == 'csharp'
-        run: dotnet build platforms/windows/Tests/PsylaunchCoreTests.csproj --no-restore || dotnet build platforms/windows/Tests/PsylaunchCoreTests.csproj
+        shell: pwsh
+        run: |
+          dotnet build platforms/windows/Tests/PsylaunchCoreTests.csproj
+          ./platforms/windows/build.ps1
 
       - name: Build Swift package
         if: matrix.language == 'swift'

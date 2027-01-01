@@ -22,6 +22,23 @@ class TestGate5Canaries(unittest.TestCase):
             self.assertTrue((mdir / "launcher.json").is_file(), f"Missing {mdir}")
             run_gate5_canaries.run_canary_lint(mdir)
 
+    def test_validate_github_canary_allowlist_and_sha(self) -> None:
+        sha = "a" * 40
+        self.assertEqual(
+            run_gate5_canaries.validate_github_canary(
+                {"id": "bt", "repo": "coreydwillis/brain-tumbler", "commit": sha}
+            ),
+            ("coreydwillis/brain-tumbler", sha),
+        )
+        with self.assertRaises(ValueError):
+            run_gate5_canaries.validate_github_canary(
+                {"id": "evil", "repo": "evil/untrusted", "commit": sha}
+            )
+        with self.assertRaises(ValueError):
+            run_gate5_canaries.validate_github_canary(
+                {"id": "bt", "repo": "coreydwillis/brain-tumbler", "commit": "main"}
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

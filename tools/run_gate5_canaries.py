@@ -5,10 +5,38 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+ALLOWED_CANARY_REPOS = frozenset({
+    "coreydwillis/brain-tumbler",
+    "coreydwillis/DCotE-Launcher",
+})
+_SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def validate_github_canary(entry: dict) -> tuple[str, str]:
+    repo = str(entry.get("repo", ""))
+    commit = str(entry.get("commit", ""))
+    if repo not in ALLOWED_CANARY_REPOS:
+        raise ValueError(f"Unapproved Gate 5 canary repo {repo!r}; allowed: {sorted(ALLOWED_CANARY_REPOS)}")
+    if not _SHA1_RE.fullmatch(commit):
+        raise ValueError(f"Gate 5 canary {entry.get('id')} requires a full 40-char hex commit SHA, got {commit!r}")
+    return repo, commit
+
+
+def checkout_github_canaries(canaries: list[dict], checkouts_dir: Path) -> None:
+    checkouts_dir.mkdir(parents=True, exist_ok=True)
+    for entry in canaries:
+        if entry.get("type") != "github":
+            continue
+        repo, commit = validate_github_canary(entry)
+        dest = checkouts_dir / entry["id"]
+        if not dest.exists():
+            subprocess.check_call(["git", "clone", "--no-checkout", f"https://github.com/{repo}.git", str(dest)])
+        subprocess.check_call(["git", "-C", str(dest), "checkout", "--detach", commit])
 
 
 def load_canaries(config_path: Path) -> list[dict]:
@@ -32,13 +60,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--platform", choices=("linux", "macos", "windows"), default="linux")
     parser.add_argument("--bin", default=None, help="Path to platform shell binary (for macos/windows)")
     parser.add_argument("--checkouts-dir", default=str(ROOT / ".canary-checkouts"), help="Base directory containing checked-out github canaries")
+    parser.add_argument("--checkout-only", action="store_true", help="Validate and checkout enabled github canaries, then exit")
     parser.add_argument("--out-dir", default="canary-out")
     args = parser.parse_args(argv)
 
-    out_dir = Path(args.out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
     checkouts_dir = Path(args.checkouts_dir).resolve()
     canaries = load_canaries(Path(args.config))
+    if args.checkout_only:
+        checkout_github_canaries(canaries, checkouts_dir)
+        return 0
+
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
     if not canaries:
         print("No enabled Gate 5 canaries configured.")
         return 0
@@ -46,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     for entry in canaries:
         cid = entry["id"]
         if entry.get("type") == "github":
+            validate_github_canary(entry)
             mdir = (checkouts_dir / cid / entry["manifestDir"]).resolve()
         else:
             mdir = Path(entry["manifestDir"])

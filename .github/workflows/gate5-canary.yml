@@ -34,17 +34,7 @@ jobs:
           sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 dbus-x11 xvfb
       - name: Checkout pinned GitHub canaries
         run: |
-          /usr/bin/python3 - <<'PY'
-          import json, pathlib, subprocess
-          cfg = json.loads(pathlib.Path("canaries/canaries.json").read_text())
-          base = pathlib.Path(".canary-checkouts")
-          base.mkdir(exist_ok=True)
-          for c in cfg["canaries"]:
-              if c.get("enabled") and c.get("type") == "github":
-                  dest = base / c["id"]
-                  subprocess.check_call(["git", "clone", "--no-checkout", f"https://github.com/{c['repo']}.git", str(dest)])
-                  subprocess.check_call(["git", "-C", str(dest), "checkout", "--detach", c["commit"]])
-          PY
+          /usr/bin/python3 tools/run_gate5_canaries.py --checkout-only --checkouts-dir .canary-checkouts
       - name: Run Gate 5 Linux canaries
         run: |
           dbus-run-session -- xvfb-run -a /usr/bin/python3 tools/run_gate5_canaries.py --platform linux --checkouts-dir .canary-checkouts --out-dir "$RUNNER_TEMP/canary-linux"
@@ -60,17 +50,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Checkout pinned GitHub canaries
         run: |
-          python3 - <<'PY'
-          import json, pathlib, subprocess
-          cfg = json.loads(pathlib.Path("canaries/canaries.json").read_text())
-          base = pathlib.Path(".canary-checkouts")
-          base.mkdir(exist_ok=True)
-          for c in cfg["canaries"]:
-              if c.get("enabled") and c.get("type") == "github":
-                  dest = base / c["id"]
-                  subprocess.check_call(["git", "clone", "--no-checkout", f"https://github.com/{c['repo']}.git", str(dest)])
-                  subprocess.check_call(["git", "-C", str(dest), "checkout", "--detach", c["commit"]])
-          PY
+          python3 tools/run_gate5_canaries.py --checkout-only --checkouts-dir .canary-checkouts
       - name: Build PsylaunchMac and run Gate 5 macOS canaries
         run: |
           swift build --package-path platforms/macos
@@ -90,19 +70,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Checkout pinned GitHub canaries
-        shell: bash
+        shell: pwsh
         run: |
-          python - <<'PY'
-          import json, pathlib, subprocess
-          cfg = json.loads(pathlib.Path("canaries/canaries.json").read_text())
-          base = pathlib.Path(".canary-checkouts")
-          base.mkdir(exist_ok=True)
-          for c in cfg["canaries"]:
-              if c.get("enabled") and c.get("type") == "github":
-                  dest = base / c["id"]
-                  subprocess.check_call(["git", "clone", "--no-checkout", f"https://github.com/{c['repo']}.git", str(dest)])
-                  subprocess.check_call(["git", "-C", str(dest), "checkout", "--detach", c["commit"]])
-          PY
+          python tools/run_gate5_canaries.py --checkout-only --checkouts-dir .canary-checkouts
       - name: Build Psylaunch.exe and run Gate 5 Windows canaries
         shell: pwsh
         run: |
@@ -132,6 +102,9 @@ jobs:
         with:
           name: gate5-canary-windows
           path: ${{ runner.temp }}/canary/windows
+      - name: Checkout pinned GitHub canaries
+        run: |
+          python3 tools/run_gate5_canaries.py --checkout-only --checkouts-dir .canary-checkouts
       - name: Diff 3-OS canary UI trees
         run: |
           python3 - <<'PY'
@@ -150,11 +123,7 @@ jobs:
                   if not p.is_file():
                       raise FileNotFoundError(f"Missing canary UI tree for {cid}: {p}")
               if c.get("type") == "github":
-                  dest = pathlib.Path(".canary-checkouts") / cid
-                  dest.parent.mkdir(parents=True, exist_ok=True)
-                  subprocess.check_call(["git", "clone", "--no-checkout", f"https://github.com/{c['repo']}.git", str(dest)])
-                  subprocess.check_call(["git", "-C", str(dest), "checkout", "--detach", c["commit"]])
-                  mdir = str(dest / mdir)
+                  mdir = str(pathlib.Path(".canary-checkouts") / cid / mdir)
               subprocess.check_call([
                   sys.executable, "tools/diff_ui_trees.py",
                   "--manifest", mdir,

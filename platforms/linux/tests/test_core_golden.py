@@ -940,6 +940,96 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_join_ipc_and_discord_framing(self) -> None:
+        import socket
+        import threading
+        from psylaunch_core import (
+            DISCORD_OP_FRAME,
+            DISCORD_OP_HANDSHAKE,
+            DiscordJoinListener,
+            PsyNetEndpoint,
+            PsyNetFiles,
+            build_join_launch_invite,
+            build_join_session_payload,
+            decode_discord_frame,
+            encode_discord_frame,
+            extract_invite_arg,
+            invite_uses_custom_server,
+            parse_discord_activity_join,
+        )
+
+        inv = extract_invite_arg(["--foo", "braintumbler://198.51.100.9:27779/JOIN99#FP123"], allowed_schemes=["braintumbler"])
+        self.assertIsNotNone(inv)
+        self.assertEqual(inv.code, "JOIN99")
+        self.assertEqual(inv.fingerprint, "FP123")
+        self.assertTrue(invite_uses_custom_server(inv, PsyNetEndpoint("127.0.0.1", 27779, "default", False)))
+        self.assertFalse(invite_uses_custom_server(inv, PsyNetEndpoint("198.51.100.9", 27779, "default", False)))
+
+        payload = build_join_session_payload(inv, protocol_version=2)
+        self.assertIsNotNone(PsyNetFiles.validate_session(payload))
+        bad_fp = dict(payload, room={"code": "JOIN99", "fingerprint": "bad fp!"})
+        self.assertIsNone(PsyNetFiles.validate_session(bad_fp))
+        self.assertEqual(payload["role"], "join")
+        self.assertEqual(payload["room"]["fingerprint"], "FP123")
+        launch_inv = build_join_launch_invite(inv)
+        self.assertEqual(launch_inv["code"], "JOIN99")
+
+        frame = encode_discord_frame(
+            DISCORD_OP_FRAME,
+            {"cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": {"secret": "ABCD@127.0.0.1:27779"}},
+        )
+        op, obj, consumed = decode_discord_frame(frame)
+        self.assertEqual(op, DISCORD_OP_FRAME)
+        self.assertEqual(consumed, len(frame))
+        parsed_inv = parse_discord_activity_join(obj)
+        self.assertIsNotNone(parsed_inv)
+        self.assertEqual(parsed_inv.code, "ABCD")
+
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = str(Path(td) / "discord-ipc-0")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(1)
+            received: list[str] = []
+            got_event = threading.Event()
+
+            def serve() -> None:
+                conn, _ = srv.accept()
+                with conn:
+                    hs_data = conn.recv(4096)
+                    hs_op, hs_obj, _ = decode_discord_frame(hs_data)
+                    if hs_op == DISCORD_OP_HANDSHAKE and hs_obj.get("client_id") == "123456789":
+                        conn.sendall(encode_discord_frame(DISCORD_OP_FRAME, {"cmd": "DISPATCH", "evt": "READY"}))
+                        sub_data = conn.recv(4096)
+                        _, sub_obj, _ = decode_discord_frame(sub_data)
+                        if sub_obj.get("cmd") == "SUBSCRIBE" and sub_obj.get("evt") == "ACTIVITY_JOIN":
+                            conn.sendall(
+                                encode_discord_frame(
+                                    DISCORD_OP_FRAME,
+                                    {
+                                        "cmd": "DISPATCH",
+                                        "evt": "ACTIVITY_JOIN",
+                                        "data": {"secret": "braintumbler://127.0.0.1:27779/DISC1#F1"},
+                                    },
+                                )
+                            )
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            listener = DiscordJoinListener(
+                "123456789",
+                lambda i: (received.append(i.code), got_event.set()),
+                allowed_schemes=["braintumbler"],
+                ipc_paths=[sock_path],
+            )
+            listener.start()
+            try:
+                self.assertTrue(got_event.wait(timeout=3.0))
+                self.assertEqual(received, ["DISC1"])
+            finally:
+                listener.stop()
+                srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

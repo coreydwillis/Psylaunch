@@ -739,6 +739,65 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
+    private var discordListener: DiscordJoinListener?
+
+    func startDiscordListenerIfNeeded() {
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else { return }
+        let discordId = (manifest.product["discordAppId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !discordId.isEmpty, discordListener == nil else { return }
+        let scheme = (manifest.product["uriScheme"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = scheme.isEmpty ? nil : [scheme]
+        let listener = DiscordJoinListener(appId: discordId, allowedSchemes: allowed) { [weak self] inv in
+            DispatchQueue.main.async {
+                self?.handleIncomingInvite(inv)
+            }
+        }
+        discordListener = listener
+        listener.start()
+    }
+
+    func handleIncomingInviteRaw(_ raw: String) {
+        let scheme = (manifest.product["uriScheme"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = scheme.isEmpty ? nil : [scheme]
+        if let inv = PsyNetClient.parseInvite(raw, allowedSchemes: allowed) {
+            handleIncomingInvite(inv)
+        }
+    }
+
+    func handleIncomingInvite(_ invite: PsyNetInvite) {
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else { return }
+
+        let proceed = { [weak self] in
+            guard let self = self else { return }
+            if let proc = self.gameProcess, proc.isRunning {
+                let pv = (mp["protocolVersion"] as? Int) ?? 1
+                let gid = (mp["psynetGameId"] as? String) ?? "demo"
+                _ = try? PsyNetFiles.writeSession(
+                    dataDir: self.session.dataDir,
+                    session: JoinIpc.buildJoinSessionPayload(invite: invite, gameId: gid, protocolVersion: pv)
+                )
+            } else {
+                self.launchGame(launchMode: "multiplayer_join", invite: JoinIpc.buildJoinLaunchInvite(invite))
+            }
+        }
+
+        let configured = PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: session.dataDir)
+        if JoinIpc.inviteUsesCustomServer(invite, configured: configured) {
+            let alert = NSAlert()
+            alert.messageText = manifest.productName
+            alert.informativeText = ManifestLoader.uiText(manifest.uiStrings, "ui.psynet.server_changed", ["server": invite.server])
+            alert.addButton(withTitle: ui("ui.launch.warnings.continue"))
+            alert.addButton(withTitle: ui("ui.launch.warnings.cancel"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                proceed()
+            }
+        } else {
+            proceed()
+        }
+    }
+
     func buildUITree() -> [String: Any] {
         let status = editionStatus
         return UITreeBuilder.buildUITree(

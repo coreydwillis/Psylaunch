@@ -1553,8 +1553,83 @@ namespace Psylaunch.Shell
             ShowPage(_activePage);
         }
 
+        private DiscordJoinListener _discordListener;
+
+        public void StartDiscordListenerIfNeeded()
+        {
+            object mpObj;
+            if (_manifest.Capabilities == null || !_manifest.Capabilities.TryGetValue("multiplayer", out mpObj)) return;
+            var mp = mpObj as IDictionary<string, object>;
+            object enObj;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
+            object dObj;
+            string discordId = (_manifest.Product != null && _manifest.Product.TryGetValue("discordAppId", out dObj)) ? (dObj as string ?? string.Empty).Trim() : string.Empty;
+            if (string.IsNullOrEmpty(discordId) || _discordListener != null) return;
+            object uObj;
+            string scheme = (_manifest.Product != null && _manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
+            string[] allowed = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
+            _discordListener = new DiscordJoinListener(discordId, inv =>
+            {
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke((Action)(() => HandleIncomingInvite(inv)));
+                }
+                catch (Exception) { }
+            }, allowed);
+            _discordListener.Start();
+        }
+
+        public void HandleIncomingInviteRaw(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return;
+            object uObj;
+            string scheme = (_manifest.Product != null && _manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
+            string[] allowed = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
+            var inv = PsyNetClient.ParseInvite(raw, PsyNetClient.DefaultPort, allowed);
+            if (inv != null) HandleIncomingInvite(inv);
+        }
+
+        public void HandleIncomingInvite(PsyNetInvite invite)
+        {
+            if (invite == null) return;
+            object mpObj;
+            if (_manifest.Capabilities == null || !_manifest.Capabilities.TryGetValue("multiplayer", out mpObj)) return;
+            var mp = mpObj as IDictionary<string, object>;
+            object enObj;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
+
+            var configured = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir);
+            if (JoinIpc.InviteUsesCustomServer(invite, configured))
+            {
+                string msg = ManifestLoader.UiText(_manifest.UiStrings, "ui.psynet.server_changed", new KeyValuePair<string, string>("server", invite.Server));
+                if (MessageBox.Show(this, msg, _manifest.ProductName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                    return;
+            }
+
+            if (_gameProc != null && !_gameProc.HasExited)
+            {
+                long pv = 1;
+                object pvObj;
+                if (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
+                    pv = Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture));
+                object gidObj;
+                string gid = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? (string)gidObj : "demo";
+                PsyNetFiles.WriteSession(_session.DataDir, JoinIpc.BuildJoinSessionPayload(invite, gid, pv));
+            }
+            else
+            {
+                StartGame("multiplayer_join", JoinIpc.BuildJoinLaunchInvite(invite));
+            }
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            if (_discordListener != null)
+            {
+                _discordListener.Stop();
+                _discordListener = null;
+            }
             _procTimer.Stop();
             _procTimer.Dispose();
             base.OnFormClosed(e);

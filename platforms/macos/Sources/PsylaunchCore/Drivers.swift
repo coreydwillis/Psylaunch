@@ -1197,7 +1197,29 @@ public enum PsyNetFiles {
         guard let server = dict["server"] as? [String: Any] else { return nil }
         guard let host = server["host"] as? String, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard let port = JsonValues.asInt(server["port"]), port >= 1 && port <= 65535 else { return nil }
-        guard dict["room"] is [String: Any] else { return nil }
+        guard let room = dict["room"] as? [String: Any] else { return nil }
+        let allowedRoomKeys: Set<String> = ["code", "name", "public", "hasPassword", "fingerprint"]
+        guard Set(room.keys).isSubset(of: allowedRoomKeys) else { return nil }
+        if let code = room["code"] {
+            guard let s = code as? String, !s.isEmpty, s.count <= 32 else { return nil }
+        }
+        if let name = room["name"] {
+            guard let s = name as? String, !s.isEmpty, s.count <= 64 else { return nil }
+        }
+        if let pub = room["public"] {
+            guard pub is Bool else { return nil }
+        }
+        if let hasPw = room["hasPassword"] {
+            guard hasPw is Bool else { return nil }
+        }
+        if let fpObj = room["fingerprint"] {
+            guard let fp = fpObj as? String, !fp.isEmpty, fp.count <= 128 else { return nil }
+            let ok = fp.unicodeScalars.allSatisfy { s in
+                (s.value >= 65 && s.value <= 90) || (s.value >= 97 && s.value <= 122) ||
+                (s.value >= 48 && s.value <= 57) || s.value == 58 || s.value == 95 || s.value == 45
+            }
+            if !ok { return nil }
+        }
         guard let created = parseUtc(dict["createdAtUtc"]) else { return nil }
         if maxAgeSeconds > 0 && now.timeIntervalSince(created) > maxAgeSeconds {
             return nil

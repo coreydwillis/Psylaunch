@@ -171,6 +171,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--launch-plan-out", help="Write assembled launch plan JSON to this path")
     parser.add_argument("--dump-ui-tree", metavar="PATH", help="Build UI, dump canonical UI-tree JSON, and exit")
     parser.add_argument("--snapshot", metavar="DIR", help="Render PNG snapshots and layout report JSON, then exit")
+    parser.add_argument("--join", help="Join invite code or custom URI")
+    parser.add_argument("uri", nargs="?", help="Optional custom URI invite")
     return parser.parse_args(argv)
 
 
@@ -249,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_dir=args.snapshot,
             is_demo=is_demo,
             install_path=install_path,
+            raw_argv=(argv if argv is not None else sys.argv[1:]),
         )
     finally:
         for td in temp_holder:

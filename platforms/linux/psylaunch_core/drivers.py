@@ -1170,8 +1170,23 @@ class PsyNetFiles:
         port = server.get("port")
         if not isinstance(host, str) or not host.strip() or not cls._is_int(port) or not (1 <= port <= 65535):
             return None
-        if not isinstance(doc.get("room"), dict):
+        room = doc.get("room")
+        if not isinstance(room, dict) or not set(room.keys()).issubset({"code", "name", "public", "hasPassword", "fingerprint"}):
             return None
+        if "code" in room and (not isinstance(room["code"], str) or not (1 <= len(room["code"]) <= 32)):
+            return None
+        if "name" in room and (not isinstance(room["name"], str) or not (1 <= len(room["name"]) <= 64)):
+            return None
+        if "public" in room and not isinstance(room["public"], bool):
+            return None
+        if "hasPassword" in room and not isinstance(room["hasPassword"], bool):
+            return None
+        if "fingerprint" in room:
+            fp = room["fingerprint"]
+            if not isinstance(fp, str) or not (1 <= len(fp) <= 128) or not all(
+                ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in (":", "_", "-") for ch in fp
+            ):
+                return None
         created = cls._parse_utc(doc.get("createdAtUtc"))
         if created is None:
             return None

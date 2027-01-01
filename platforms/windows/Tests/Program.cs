@@ -1322,6 +1322,39 @@ namespace PsylaunchTests
             }
         }
 
+        static void TestJoinIpcAndDiscordFraming()
+        {
+            var inv = JoinIpc.ExtractInviteArg(new[] { "--foo", "braintumbler://198.51.100.9:27779/JOIN99#FP123" }, new[] { "braintumbler" });
+            Assert(inv != null && inv.Code == "JOIN99" && inv.Fingerprint == "FP123", "ExtractInviteArg URI");
+            Assert(JoinIpc.InviteUsesCustomServer(inv, new PsyNetEndpoint { Host = "127.0.0.1", Port = 27779, Source = "default", IsCustom = false }), "custom server true");
+            Assert(!JoinIpc.InviteUsesCustomServer(inv, new PsyNetEndpoint { Host = "198.51.100.9", Port = 27779, Source = "default", IsCustom = false }), "custom server false");
+
+            var sessionPayload = JoinIpc.BuildJoinSessionPayload(inv, "demo", 2);
+            Assert(PsyNetFiles.ValidateSession(sessionPayload, 0) != null, "BuildJoinSessionPayload valid");
+            var badFp = new Dictionary<string, object>(sessionPayload);
+            badFp["room"] = new Dictionary<string, object> { { "code", "JOIN99" }, { "fingerprint", "bad fp!" } };
+            Assert(PsyNetFiles.ValidateSession(badFp, 0) == null, "Invalid fingerprint should fail");
+            var launchInv = JoinIpc.BuildJoinLaunchInvite(inv);
+            Assert((string)launchInv["code"] == "JOIN99", "BuildJoinLaunchInvite code");
+
+            byte[] frame = JoinIpc.EncodeDiscordFrame(
+                JoinIpc.DiscordOpFrame,
+                new Dictionary<string, object>
+                {
+                    { "cmd", "DISPATCH" },
+                    { "evt", "ACTIVITY_JOIN" },
+                    { "data", new Dictionary<string, object> { { "secret", "ABCD@127.0.0.1:27779" } } }
+                });
+            uint op;
+            Dictionary<string, object> obj;
+            int consumed;
+            Assert(JoinIpc.TryDecodeDiscordFrame(frame, frame.Length, out op, out obj, out consumed), "TryDecodeDiscordFrame");
+            Assert(op == JoinIpc.DiscordOpFrame && consumed == frame.Length, "Discord frame op/len");
+            var parsedInv = JoinIpc.ParseDiscordActivityJoin(obj);
+            Assert(parsedInv != null && parsedInv.Code == "ABCD", "ParseDiscordActivityJoin");
+            Console.WriteLine("PASS join_ipc_and_discord_framing");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1362,6 +1395,7 @@ namespace PsylaunchTests
                 TestCanonicalInputNamesAndRebindConflicts();
                 TestControllerNavProcessor();
                 TestPsyNetProtocolAndClient(root);
+                TestJoinIpcAndDiscordFraming();
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

@@ -1556,7 +1556,37 @@ namespace Psylaunch
             if (!server.TryGetValue("host", out v) || !(v is string) || string.IsNullOrWhiteSpace((string)v)) return null;
             long port;
             if (!server.TryGetValue("port", out v) || !TryStrictInt(v, out port) || port < 1 || port > 65535) return null;
-            if (!dict.TryGetValue("room", out v) || !(v is IDictionary<string, object>)) return null;
+            if (!dict.TryGetValue("room", out v)) return null;
+            var room = v as IDictionary<string, object>;
+            if (room == null) return null;
+            foreach (string rk in room.Keys)
+            {
+                if (rk != "code" && rk != "name" && rk != "public" && rk != "hasPassword" && rk != "fingerprint") return null;
+            }
+            object rv;
+            if (room.TryGetValue("code", out rv))
+            {
+                var s = rv as string;
+                if (s == null || s.Length < 1 || s.Length > 32) return null;
+            }
+            if (room.TryGetValue("name", out rv))
+            {
+                var s = rv as string;
+                if (s == null || s.Length < 1 || s.Length > 64) return null;
+            }
+            if (room.TryGetValue("public", out rv) && !(rv is bool)) return null;
+            if (room.TryGetValue("hasPassword", out rv) && !(rv is bool)) return null;
+            if (room.TryGetValue("fingerprint", out rv))
+            {
+                var fp = rv as string;
+                if (fp == null || fp.Length < 1 || fp.Length > 128) return null;
+                for (int i = 0; i < fp.Length; i++)
+                {
+                    char ch = fp[i];
+                    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ':' || ch == '_' || ch == '-'))
+                        return null;
+                }
+            }
             DateTimeOffset created;
             if (!dict.TryGetValue("createdAtUtc", out v) || !TryParseUtc(v, out created)) return null;
             if (maxAgeSeconds > 0)

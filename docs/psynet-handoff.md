@@ -11,14 +11,14 @@ This document defines the shared theme token contract and session/status file ha
 ### Token Groups
 
 - `colors.light`, `colors.dark`, `colors.highContrast`:
-  - Surfaces: `window`, `surface`, `surfaceAlt`, `card`, `cardStroke`, `divider`
-  - Text: `textPrimary`, `textSecondary`, `textTertiary`, `onAccent`
+  - Surfaces: `window`, `surface`, `surfaceAlt`, `card`, `border`, `divider`
+  - Text: `textPrimary`, `textSecondary`, `onAccent`
   - Accent and focus: `accent`, `accentHover`, `accentPressed`, `focusRing`
   - Status: `good`, `warn`, `bad`
   - Hero and pill: `heroStart`, `heroEnd`, `heroText`, `heroSubtext`, `pillBackground`, `pillForeground`
 - `spacing`: `xs` (4), `sm` (8), `md` (12), `lg` (16), `xl` (24)
-- `radius`: `sm` (6), `md` (10), `lg` (12), `pill` (999)
-- `typography`: `titleSize` (20), `subtitleSize` (15), `bodySize` (14), `captionSize` (12), `monoFontFamily` (`monospace`)
+- `radius`: `sm` (4), `md` (8), `lg` (12), `pill` (999)
+- `typography`: `caption` (11), `body` (13), `bodyStrong` (13), `subtitle` (15), `title` (18), `heroTitle` (22)
 - `focusRing`: `width` (2), `offset` (2)
 
 ### Per-Game `product.theme` Overrides
@@ -35,19 +35,19 @@ A game `launcher.json` may specify optional `#RRGGBB` overrides under `product.t
 
 ## 2. Session and Status Files
 
-All PsyNet IPC files live in the launcher's `dataDir` (never inside the game install directory) and are capped at `65536` bytes.
+All PsyNet IPC files live in the launcher's `dataDir` (never inside the game install directory) and are capped at `65536` bytes. Issue #31 defines the schemas and `PsyNetFiles` I/O helpers across all 3 cores; issue #13 wires them into the game launch and exit lifecycle.
 
 | File | Schema | Owner (Writer) | Reader | TTL | Permissions |
 | --- | --- | --- | --- | --- | --- |
-| `psynet-session.json` | `schemas/psynet-session.schema.json` | Psylaunch (before game launch) | `psynet-ui` / game adapter | 300s (`createdAtUtc`) | `0600` (POSIX) |
+| `psynet-session.json` | `schemas/psynet-session.schema.json` | Psylaunch (before game launch, wired in #13) | `psynet-ui` / game adapter | 300s (`createdAtUtc`) | `0600` (POSIX) |
 | `psynet-status.json` | `schemas/psynet-status.schema.json` | `psynet-ui` / game adapter | Psylaunch | 60s (`updatedAtUtc`) | `0600` (POSIX) |
 
 ### Security and Lifecycle Rules
 
-1. **No passwords or secrets:** Neither `psynet-session.json` nor `psynet-status.json` may contain password, passcode, secret, or token keys (`hasPassword` boolean is allowed). `PsyNetFiles` in Python, Swift, and C# rejects any payload containing sensitive keys on both write and read.
+1. **No passwords or secrets:** Neither `psynet-session.json` nor `psynet-status.json` may contain password, passcode, secret, or token keys (`hasPassword` boolean is allowed). `PsyNetFiles` in Python, Swift, and C# rejects any payload containing sensitive keys on both write and read, and `schemas/psynet-session.schema.json` enforces `propertyNames` on `hosting.rules`.
 2. **Atomic writes:** Writers write to a temporary file in `dataDir`, set `0600` permissions on POSIX, and atomically replace the target file.
 3. **Symlink and size protection:** Readers reject symlinks (`ReparsePoint` on Windows) and files larger than `65536` bytes.
-4. **Staleness and cleanup:** Readers ignore files whose UTC timestamp exceeds the TTL (`300s` for `psynet-session.json`, `60s` for `psynet-status.json`), and Psylaunch deletes `psynet-session.json` when the game exits or when `delete_psynet_session` is called.
+4. **Staleness and cleanup:** Readers ignore files whose UTC timestamp exceeds the TTL (`300s` for `psynet-session.json`, `60s` for `psynet-status.json`), and `delete_psynet_session` / `DeleteSession` / `deleteSession` removes `psynet-session.json` on game exit (wired in #13).
 5. **Unknown `schemaVersion`:** Readers reject any `schemaVersion` other than `1`.
 
 ## 3. Legacy Game Adapter Translation

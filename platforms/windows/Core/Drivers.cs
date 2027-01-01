@@ -1474,14 +1474,39 @@ namespace Psylaunch
             );
         }
 
+        static readonly HashSet<string> AllowedSessionKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"
+        };
+        static readonly HashSet<string> AllowedStatusKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"
+        };
+
+        static bool IsValidGameId(string gameId)
+        {
+            if (string.IsNullOrEmpty(gameId) || gameId.Length > 16) return false;
+            for (int i = 0; i < gameId.Length; i++)
+            {
+                char ch = gameId[i];
+                if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'))
+                    return false;
+            }
+            return true;
+        }
+
         public static IDictionary<string, object> ValidateSession(object doc, int maxAgeSeconds = SessionTtlSeconds, DateTimeOffset? nowUtc = null)
         {
             var dict = doc as IDictionary<string, object>;
             if (dict == null || HasSensitiveKey(dict)) return null;
+            foreach (string k in dict.Keys)
+            {
+                if (!AllowedSessionKeys.Contains(k)) return null;
+            }
             object v;
             long sv;
             if (!dict.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;
-            if (!dict.TryGetValue("gameId", out v) || !(v is string) || string.IsNullOrWhiteSpace((string)v)) return null;
+            if (!dict.TryGetValue("gameId", out v) || !(v is string) || !IsValidGameId((string)v)) return null;
             long pv;
             if (!dict.TryGetValue("protocolVersion", out v) || !TryStrictInt(v, out pv) || pv < 1) return null;
             if (!dict.TryGetValue("role", out v) || !(v is string) || !ValidRoles.Contains((string)v)) return null;
@@ -1506,6 +1531,10 @@ namespace Psylaunch
         {
             var dict = doc as IDictionary<string, object>;
             if (dict == null || HasSensitiveKey(dict)) return null;
+            foreach (string k in dict.Keys)
+            {
+                if (!AllowedStatusKeys.Contains(k)) return null;
+            }
             object v;
             long sv;
             if (!dict.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;

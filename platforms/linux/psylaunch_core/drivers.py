@@ -1101,6 +1101,15 @@ class PsyNetFiles:
     def _is_int(val: Any) -> bool:
         return isinstance(val, int) and not isinstance(val, bool)
 
+    ALLOWED_SESSION_KEYS = frozenset({"schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"})
+    ALLOWED_STATUS_KEYS = frozenset({"schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"})
+
+    @staticmethod
+    def _is_valid_game_id(game_id: Any) -> bool:
+        if not isinstance(game_id, str) or not (1 <= len(game_id) <= 16):
+            return False
+        return all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ("_", "-") for ch in game_id)
+
     @classmethod
     def validate_session(
         cls,
@@ -1111,11 +1120,12 @@ class PsyNetFiles:
     ) -> dict[str, Any] | None:
         if not isinstance(doc, dict) or cls._has_sensitive_key(doc):
             return None
+        if not set(doc.keys()).issubset(cls.ALLOWED_SESSION_KEYS):
+            return None
         sv = doc.get("schemaVersion")
         if not cls._is_int(sv) or sv != 1:
             return None
-        game_id = doc.get("gameId")
-        if not isinstance(game_id, str) or not game_id.strip():
+        if not cls._is_valid_game_id(doc.get("gameId")):
             return None
         pv = doc.get("protocolVersion")
         if not cls._is_int(pv) or pv < 1:
@@ -1149,6 +1159,8 @@ class PsyNetFiles:
         now_utc: datetime | None = None,
     ) -> dict[str, Any] | None:
         if not isinstance(doc, dict) or cls._has_sensitive_key(doc):
+            return None
+        if not set(doc.keys()).issubset(cls.ALLOWED_STATUS_KEYS):
             return None
         sv = doc.get("schemaVersion")
         if not cls._is_int(sv) or sv != 1:

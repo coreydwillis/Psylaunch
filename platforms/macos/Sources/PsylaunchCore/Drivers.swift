@@ -1148,10 +1148,21 @@ public enum PsyNetFiles {
         return fmt.date(from: trimmed)
     }
 
+    private static let allowedSessionKeys: Set<String> = ["schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"]
+    private static let allowedStatusKeys: Set<String> = ["schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"]
+
+    private static func isValidGameId(_ gameId: String) -> Bool {
+        guard !gameId.isEmpty && gameId.count <= 16 else { return false }
+        return gameId.unicodeScalars.allSatisfy { sc in
+            (sc.value >= 97 && sc.value <= 122) || (sc.value >= 48 && sc.value <= 57) || sc == "_" || sc == "-"
+        }
+    }
+
     public static func validateSession(_ doc: Any?, maxAgeSeconds: TimeInterval = sessionTtlSeconds, now: Date = Date()) -> [String: Any]? {
         guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
+        guard Set(dict.keys).isSubset(of: allowedSessionKeys) else { return nil }
         guard JsonValues.asInt(dict["schemaVersion"]) == 1 else { return nil }
-        guard let gameId = dict["gameId"] as? String, !gameId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let gameId = dict["gameId"] as? String, isValidGameId(gameId) else { return nil }
         guard let pv = JsonValues.asInt(dict["protocolVersion"]), pv >= 1 else { return nil }
         guard let role = dict["role"] as? String, validRoles.contains(role) else { return nil }
         guard let server = dict["server"] as? [String: Any] else { return nil }
@@ -1167,6 +1178,7 @@ public enum PsyNetFiles {
 
     public static func validateStatus(_ doc: Any?, maxAgeSeconds: TimeInterval = statusTtlSeconds, now: Date = Date()) -> [String: Any]? {
         guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
+        guard Set(dict.keys).isSubset(of: allowedStatusKeys) else { return nil }
         guard JsonValues.asInt(dict["schemaVersion"]) == 1 else { return nil }
         guard let state = dict["state"] as? String, validStates.contains(state) else { return nil }
         guard let players = JsonValues.asInt(dict["players"]), players >= 0 else { return nil }
@@ -1193,7 +1205,12 @@ public enum PsyNetFiles {
         }
         let target = dataDir.appendingPathComponent(sessionFilename)
         try AtomicFiles.writeText(text, to: target)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        } catch {
+            try? FileManager.default.removeItem(at: target)
+            throw error
+        }
         return target
     }
 

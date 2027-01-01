@@ -230,7 +230,7 @@ struct MainLauncherView: View {
             .padding(.horizontal, 10)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+                    .fill(selected ? accentOverrideColor.opacity(0.18) : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -300,7 +300,7 @@ struct MainLauncherView: View {
                 if vm.updateVisible && !vm.updateMessage.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(accentOverrideColor)
                         Text(vm.updateMessage)
                             .font(.subheadline)
                         Spacer()
@@ -346,8 +346,8 @@ struct MainLauncherView: View {
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 3)
-                                        .background(Color.accentColor.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                                        .background(accentOverrideColor.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(accentOverrideColor)
                                 }
                                 Image(systemName: "chevron.right")
                                     .font(.caption)

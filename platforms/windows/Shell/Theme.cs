@@ -71,6 +71,8 @@ namespace Psylaunch.Shell
             Accent = a;
             AccentHover = Blend(a, Dark ? Color.White : Color.Black, 0.10);
             AccentPressed = Blend(a, Dark ? Color.Black : Color.White, 0.12);
+            double lum = 0.2126 * a.R + 0.7152 * a.G + 0.0722 * a.B;
+            OnAccent = lum > 140 ? Color.Black : Color.White;
             AccentText = a;
             Selection = Blend(a, Card, Dark ? 0.22 : 0.14);
         }

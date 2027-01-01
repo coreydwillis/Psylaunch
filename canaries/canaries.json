@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "canaries": [
+    {
+      "id": "demo-game",
+      "type": "local",
+      "manifestDir": "demo-game",
+      "enabled": true,
+      "notes": "Baseline in_game_lobby + hosting-options.json + controller bindings canary"
+    },
+    {
+      "id": "starlight-odyssey",
+      "type": "local",
+      "manifestDir": "examples/starlight-odyssey",
+      "enabled": true,
+      "notes": "Showcase launcher_room_browser + ordered_list + platformReason canary"
+    },
+    {
+      "id": "brain-tumbler",
+      "type": "github",
+      "repo": "coreydwillis/brain-tumbler",
+      "commit": "0000000000000000000000000000000000000000",
+      "manifestDir": "launcher/psylaunch",
+      "enabled": false,
+      "notes": "Enable with pinned commit SHA once brain-tumbler Psylaunch manifest lands on branch"
+    },
+    {
+      "id": "dcote-launcher",
+      "type": "github",
+      "repo": "coreydwillis/DCotE-Launcher",
+      "commit": "0000000000000000000000000000000000000000",
+      "manifestDir": "launcher/psylaunch",
+      "enabled": false,
+      "notes": "Enable with pinned commit SHA once DCotE-Launcher Psylaunch manifest lands on branch"
+    }
+  ]
+}

@@ -54,9 +54,13 @@ jobs:
     name: Parity CI (Gates 1-4)
     uses: ./.github/workflows/parity.yml
 
+  gate5:
+    name: Gate 5 - Consumer Canaries
+    uses: ./.github/workflows/gate5-canary.yml
+
   publish:
     name: Publish immutable GitHub Release
-    needs: [verify, gates]
+    needs: [verify, gates, gate5]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5

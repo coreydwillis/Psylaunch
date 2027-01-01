@@ -1,0 +1,117 @@
+name: Gate 5 - Consumer Canaries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "schemas/**"
+      - "core/**"
+      - "platforms/**"
+      - "canaries/**"
+      - "tools/**"
+  pull_request:
+    paths:
+      - "schemas/**"
+      - "core/**"
+      - "platforms/**"
+      - "canaries/**"
+      - "tools/**"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  canary-linux:
+    name: Gate 5 - Linux Canaries
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install GTK 4 + libadwaita + xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb
+      - name: Run Gate 5 Linux canaries
+        run: |
+          xvfb-run -a /usr/bin/python3 tools/run_gate5_canaries.py --platform linux --out-dir "$RUNNER_TEMP/canary-linux"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gate5-canary-linux
+          path: ${{ runner.temp }}/canary-linux
+
+  canary-macos:
+    name: Gate 5 - macOS Canaries
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build PsylaunchMac and run Gate 5 macOS canaries
+        run: |
+          swift build --package-path platforms/macos
+          BIN="$(swift build --package-path platforms/macos --show-bin-path)/PsylaunchMac"
+          python3 tools/run_gate5_canaries.py --platform macos --bin "$BIN" --out-dir "$RUNNER_TEMP/canary-macos"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gate5-canary-macos
+          path: ${{ runner.temp }}/canary-macos
+
+  canary-windows:
+    name: Gate 5 - Windows Canaries
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Build Psylaunch.exe and run Gate 5 Windows canaries
+        shell: pwsh
+        run: |
+          ./platforms/windows/build.ps1
+          $exe = Resolve-Path platforms/windows/out/Psylaunch.exe
+          python tools/run_gate5_canaries.py --platform windows --bin "$exe" --out-dir "$env:RUNNER_TEMP/canary-windows"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gate5-canary-windows
+          path: ${{ runner.temp }}/canary-windows
+
+  canary-diff:
+    name: Gate 5 - 3-OS Canary UI-Tree Diff
+    needs: [canary-linux, canary-macos, canary-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+        with:
+          name: gate5-canary-linux
+          path: ${{ runner.temp }}/canary/linux
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+        with:
+          name: gate5-canary-macos
+          path: ${{ runner.temp }}/canary/macos
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a34577df # v5
+        with:
+          name: gate5-canary-windows
+          path: ${{ runner.temp }}/canary/windows
+      - name: Diff 3-OS canary UI trees
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys
+          data = json.loads(pathlib.Path("canaries/canaries.json").read_text())
+          base = pathlib.Path("${{ runner.temp }}/canary")
+          for c in data["canaries"]:
+              if not c.get("enabled"):
+                  continue
+              cid = c["id"]
+              mdir = c["manifestDir"]
+              lin = base / "linux" / f"ui-tree-{cid}-linux.json"
+              mac = base / "macos" / f"ui-tree-{cid}-macos.json"
+              win = base / "windows" / f"ui-tree-{cid}-windows.json"
+              if lin.is_file() and mac.is_file() and win.is_file():
+                  subprocess.check_call([
+                      sys.executable, "tools/diff_ui_trees.py",
+                      "--manifest", mdir,
+                      "--linux", str(lin),
+                      "--macos", str(mac),
+                      "--windows", str(win),
+                  ])
+          PY

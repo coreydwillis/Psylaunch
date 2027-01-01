@@ -153,6 +153,8 @@ namespace Psylaunch
         public HostingSpec Hosting { get; set; }
         public List<ChoiceOption> ControllerPrompts { get; set; }
         public Dictionary<string, string> ProductTheme { get; set; }
+        public string Locale { get; set; }
+        public List<ChoiceOption> AvailableLocales { get; set; }
 
         public bool CapabilityEnabled(string name)
         {
@@ -306,23 +308,178 @@ namespace Psylaunch
             return key ?? "";
         }
 
-        public static ResolvedManifest Load(string manifestDir, string platform, string environment, string stdCatalogPath)
+        static readonly Dictionary<string, string> LocaleAutonyms = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "en", "English" },
+            { "en-US", "English (US)" },
+            { "en-GB", "English (UK)" },
+            { "de", "Deutsch" },
+            { "de-AT", "Deutsch (Österreich)" },
+            { "de-DE", "Deutsch (Deutschland)" },
+            { "es", "Español" },
+            { "fr", "Français" },
+            { "ja", "日本語" },
+            { "cs", "Čeština" },
+            { "it", "Italiano" },
+            { "pt", "Português" },
+            { "pt-BR", "Português (Brasil)" },
+            { "zh", "中文" },
+            { "ko", "한국어" },
+            { "ru", "Русский" },
+            { "pl", "Polski" },
+        };
+
+        public static string DetectOSLocale()
+        {
+            try
+            {
+                string name = System.Globalization.CultureInfo.CurrentUICulture != null ? System.Globalization.CultureInfo.CurrentUICulture.Name : "";
+                return string.IsNullOrWhiteSpace(name) ? null : name.Replace('_', '-');
+            }
+            catch { return null; }
+        }
+
+        public static List<string> BuildLocaleCandidates(string requested, string osLocale, string defaultLocale)
+        {
+            string reqTrim = (requested ?? "").Trim();
+            string eff = (!string.IsNullOrEmpty(reqTrim) && !string.Equals(reqTrim, "auto", StringComparison.OrdinalIgnoreCase))
+                ? reqTrim
+                : (string.IsNullOrEmpty(osLocale) ? defaultLocale : osLocale);
+            eff = (eff ?? "en").Replace('_', '-');
+            var parts = new List<string>();
+            foreach (string p in eff.Split('-'))
+                if (!string.IsNullOrEmpty(p)) parts.Add(p);
+            var outList = new List<string>();
+            for (int i = parts.Count; i >= 1; i--)
+            {
+                string cand = string.Join("-", parts.GetRange(0, i).ToArray());
+                if (!outList.Contains(cand)) outList.Add(cand);
+            }
+            if (!string.IsNullOrEmpty(defaultLocale) && !outList.Contains(defaultLocale))
+                outList.Add(defaultLocale);
+            return outList;
+        }
+
+        static void MergeStringCatalog(IDictionary<string, object> target, IDictionary<string, object> overlay, IDictionary<string, object> baseCat)
+        {
+            if (overlay == null) return;
+            foreach (var kv in overlay)
+            {
+                var baseKws = new List<string>();
+                object baseRaw;
+                if (baseCat != null && baseCat.TryGetValue(kv.Key, out baseRaw))
+                {
+                    var baseDict = baseRaw as IDictionary<string, object>;
+                    var rawKws = baseDict != null ? GetList(baseDict, "keywords") : null;
+                    if (rawKws != null)
+                        foreach (var item in rawKws)
+                            if (item is string && ((string)item).Length > 0) baseKws.Add((string)item);
+                }
+                if (kv.Value is string && ((string)kv.Value).Length > 0)
+                {
+                    if (baseKws.Count > 0)
+                    {
+                        var kwsObj = new List<object>();
+                        foreach (var bkw in baseKws) kwsObj.Add(bkw);
+                        target[kv.Key] = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "text", (string)kv.Value },
+                            { "keywords", kwsObj },
+                        };
+                    }
+                    else
+                    {
+                        target[kv.Key] = (string)kv.Value;
+                    }
+                }
+                else if (kv.Value is IDictionary<string, object>)
+                {
+                    var d = new Dictionary<string, object>((IDictionary<string, object>)kv.Value, StringComparer.Ordinal);
+                    string txt = GetString(d, "text", null);
+                    if (!string.IsNullOrEmpty(txt))
+                    {
+                        var kwsObj = new List<object>();
+                        var seen = new HashSet<string>(StringComparer.Ordinal);
+                        var rawKws = GetList(d, "keywords");
+                        if (rawKws != null)
+                            foreach (var item in rawKws)
+                                if (item is string && ((string)item).Length > 0 && seen.Add((string)item)) kwsObj.Add((string)item);
+                        foreach (var bkw in baseKws)
+                            if (seen.Add(bkw)) kwsObj.Add(bkw);
+                        if (kwsObj.Count > 0) d["keywords"] = kwsObj;
+                        target[kv.Key] = d;
+                    }
+                }
+            }
+        }
+
+        public static ResolvedManifest Load(string manifestDir, string platform, string environment, string stdCatalogPath, string locale = null)
         {
             string root = Path.GetFullPath(manifestDir);
             var launcher = LoadJsonObject(Path.Combine(root, "launcher.json"));
             string stringsRel = GetString(launcher, "stringsFile", "strings.json");
             var stringsDoc = LoadJsonObject(ResolveSafePath(root, stringsRel, "stringsFile"));
-            var strings = GetDict(stringsDoc, "strings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var baseStrings = GetDict(stringsDoc, "strings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var strings = new Dictionary<string, object>(baseStrings, StringComparer.Ordinal);
+
+            string defaultLocale = GetString(launcher, "defaultLocale", null) ?? GetString(stringsDoc, "locale", "en");
+            var stringsLocales = new Dictionary<string, string>(StringComparer.Ordinal);
+            var rawLoc = GetDict(launcher, "stringsLocales");
+            if (rawLoc != null)
+                foreach (var kv in rawLoc)
+                    if (kv.Value is string && ((string)kv.Value).Length > 0) stringsLocales[kv.Key] = (string)kv.Value;
 
             var stdDoc = LoadJsonObject(stdCatalogPath);
             var stdControls = GetDict(stdDoc, "controls") ?? new Dictionary<string, object>(StringComparer.Ordinal);
-            var stdStrings = GetDict(stdDoc, "defaultStrings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var baseStdStrings = GetDict(stdDoc, "defaultStrings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            var stdStrings = new Dictionary<string, object>(baseStdStrings, StringComparer.Ordinal);
             var stdUiStrings = GetDict(stdDoc, "uiStrings") ?? new Dictionary<string, object>(StringComparer.Ordinal);
             var stdDynamicChoices = GetDict(stdDoc, "dynamicChoices") ?? new Dictionary<string, object>(StringComparer.Ordinal);
+
+            string osLoc = DetectOSLocale();
+            var candidates = BuildLocaleCandidates(locale, osLoc, defaultLocale);
+            string coreLocalesDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(stdCatalogPath)), "locales");
 
             var uiStrings = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var kv in stdUiStrings)
                 if (kv.Value is string) uiStrings[kv.Key] = (string)kv.Value;
+
+            string resolvedLocale = defaultLocale;
+            for (int i = candidates.Count - 1; i >= 0; i--)
+            {
+                string cand = candidates[i];
+                if (string.Equals(cand, defaultLocale, StringComparison.OrdinalIgnoreCase)) continue;
+                string coreLocPath = Path.Combine(coreLocalesDir, cand + ".json");
+                if (File.Exists(coreLocPath))
+                {
+                    var coreLocDoc = LoadJsonObject(coreLocPath);
+                    var coreLocStrings = GetDict(coreLocDoc, "strings");
+                    MergeStringCatalog(stdStrings, coreLocStrings, baseStdStrings);
+                    if (coreLocStrings != null)
+                    {
+                        foreach (var kv in coreLocStrings)
+                        {
+                            if (!kv.Key.StartsWith("ui.", StringComparison.Ordinal)) continue;
+                            List<string> uiKws;
+                            string txt = StringEntry(kv.Key, coreLocStrings, new Dictionary<string, object>(StringComparer.Ordinal), false, out uiKws);
+                            if (!string.IsNullOrEmpty(txt)) uiStrings[kv.Key] = txt;
+                        }
+                    }
+                    resolvedLocale = cand;
+                }
+                string locRel = null;
+                foreach (var kv in stringsLocales)
+                {
+                    if (string.Equals(kv.Key, cand, StringComparison.OrdinalIgnoreCase)) { locRel = kv.Value; break; }
+                }
+                if (!string.IsNullOrEmpty(locRel))
+                {
+                    var locDoc = LoadJsonObject(ResolveSafePath(root, locRel, "stringsLocales." + cand));
+                    MergeStringCatalog(strings, GetDict(locDoc, "strings"), baseStrings);
+                    resolvedLocale = cand;
+                }
+            }
+
             foreach (var kv in strings)
             {
                 if (kv.Key.StartsWith("ui.", StringComparison.Ordinal))
@@ -331,6 +488,29 @@ namespace Psylaunch
                     string txt = StringEntry(kv.Key, strings, new Dictionary<string, object>(StringComparer.Ordinal), false, out uiKws);
                     if (!string.IsNullOrEmpty(txt)) uiStrings[kv.Key] = txt;
                 }
+            }
+
+            var availTags = new List<string> { defaultLocale };
+            var sortedLocKeys = new List<string>(stringsLocales.Keys);
+            sortedLocKeys.Sort(StringComparer.Ordinal);
+            foreach (string lk in sortedLocKeys)
+                if (!availTags.Contains(lk)) availTags.Add(lk);
+            if (stringsLocales.Count == 0 && Directory.Exists(coreLocalesDir))
+            {
+                var files = Directory.GetFiles(coreLocalesDir, "*.json");
+                Array.Sort(files, StringComparer.Ordinal);
+                foreach (string f in files)
+                {
+                    string stem = Path.GetFileNameWithoutExtension(f);
+                    if (!availTags.Contains(stem)) availTags.Add(stem);
+                }
+            }
+            var availableLocales = new List<ChoiceOption>();
+            foreach (string tag in availTags)
+            {
+                string label;
+                if (!LocaleAutonyms.TryGetValue(tag, out label)) label = tag;
+                availableLocales.Add(new ChoiceOption { Value = tag, Label = label });
             }
 
             List<string> unused;
@@ -737,6 +917,8 @@ namespace Psylaunch
                 Hosting = hostingSpec,
                 ControllerPrompts = controllerPrompts,
                 ProductTheme = productTheme,
+                Locale = resolvedLocale,
+                AvailableLocales = availableLocales,
             };
         }
 

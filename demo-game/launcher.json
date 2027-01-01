@@ -1,6 +1,12 @@
 {
   "schemaVersion": 1,
   "stringsFile": "strings.json",
+  "defaultLocale": "en",
+  "stringsLocales": {
+    "en": "strings.json",
+    "de": "strings.de.json",
+    "ja": "strings.ja.json"
+  },
   "hostingOptionsFile": "hosting-options.json",
   "product": {
     "id": "skyline_sample",
@@ -279,6 +285,7 @@
           "titleKey": "section.preferences",
           "controls": [
             { "id": "appearance", "use": "std.launcher.appearance" },
+            { "id": "language", "use": "std.launcher.language" },
             { "id": "update_channel", "use": "std.launcher.update_channel" },
             { "id": "check_updates_on_start", "use": "std.launcher.check_updates_on_start", "visibleWhen": { "capability": "updater", "equals": true } },
             { "id": "game_folder", "use": "std.game.install_location" },

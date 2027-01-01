@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "locale": "ja",
+  "strings": {
+    "product.name": "Skyline サンプル",
+    "product.eyebrow": "合成デモ (2026)",
+    "product.subtitle": "Psylaunch 用クリーンルーム参照フィクスチャ",
+    "edition.reference_demo": "合成デモビルド",
+    "home.launch.title": "起動",
+    "home.launch.subtitle": "合成デモハーネスを開始",
+    "home.join.title": "ゲームに参加",
+    "home.join.subtitle": "オンラインまたは LAN のサンプルセッションを探す",
+    "home.join.badge": "オンライン & LAN",
+    "home.host.title": "ゲームをホスト",
+    "home.host.subtitle": "デモセッションを設定してホストを開始",
+    "home.settings.title": "設定",
+    "home.settings.subtitle": "表示、操作、Mod、診断",
+    "tab.display": "表示",
+    "tab.controls": "操作 & Mod",
+    "tab.hosting": "ホスティング",
+    "tab.launcher": "ランチャー",
+    "section.screen": "画面",
+    "section.graphics": "グラフィック",
+    "section.accessibility": "アクセシビリティ & プロフィール",
+    "section.input": "入力 & Mod 順序",
+    "section.preferences": "ランチャー設定",
+    "control.gamescope.title": {
+      "text": "Gamescope コンポジター",
+      "keywords": ["steam deck", "wayland", "upscale"]
+    },
+    "control.gamescope.subtitle": "インストールされている場合、ネストされた Gamescope ウィンドウ内で起動します。",
+    "opt.aa.off": "オフ",
+    "opt.aa.msaa_4x": "4x MSAA",
+    "opt.aa.metalfx": "MetalFX アップスケール",
+    "control.profile_name.title": {
+      "text": "プレイヤー名",
+      "keywords": ["ニックネーム", "プロフィール"]
+    },
+    "control.profile_name.placeholder": "表示名を入力",
+    "control.access_token.title": {
+      "text": "セッショントークン",
+      "keywords": ["シークレット", "パスワード"]
+    },
+    "control.access_token.placeholder": "任意の一時トークン",
+    "control.mod_order.title": {
+      "text": "Mod パック",
+      "keywords": ["アドオン", "ロード順"]
+    },
+    "control.mod_order.subtitle": "合成サンプルパックの有効化と並べ替えを行います。",
+    "control.verify_files.title": "デモファイルを確認",
+    "control.verify_files.subtitle": "モック Game Adapter の検証アクションを実行します。",
+    "control.verify_files.button": "確認",
+    "hosting.group.match": "マッチルール",
+    "hosting.mode.coop.name": "協力パトロール",
+    "hosting.mode.coop.help": "合成ハブを一緒に探索します。",
+    "hosting.mode.time_trial.name": "タイムトライアル",
+    "hosting.mode.time_trial.help": "合成チェックポイントを駆け抜けます。",
+    "hosting.world.station_hub": "ステーションハブ",
+    "hosting.world.cloud_deck": "クラウドデッキ",
+    "hosting.rule.friendly_fire": "フレンドリーファイア",
+    "hosting.rule.round_seconds": "ラウンド時間",
+    "hosting.rule.round_60": "1:00",
+    "hosting.rule.round_180": "3:00",
+    "hosting.rule.weather": "天候モード",
+    "hosting.rule.weather.clear": "快晴",
+    "hosting.rule.weather.volumetric": "ボリュメトリックフォグ"
+  }
+}

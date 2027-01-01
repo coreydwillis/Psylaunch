@@ -18,7 +18,7 @@ class SearchHit:
 
 def words(text: str) -> list[str]:
     """Split text into lowercase alphanumeric tokens."""
-    return re.findall(r"[a-z0-9]+", (text or "").lower())
+    return re.findall(r"[^\W_]+", (text or "").lower())
 
 
 def search_settings(manifest: ResolvedManifest, query: str, limit: int = 12) -> list[SearchHit]:

@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 1,
+  "locale": "ja",
+  "strings": {
+    "ui.nav.home": "ホーム",
+    "ui.nav.back": "戻る",
+    "ui.search.placeholder": "設定を検索",
+    "ui.search.empty": "一致する設定がありません",
+    "ui.tab.restore_defaults": "初期設定に戻す",
+    "ui.home.menu": "メニュー",
+    "ui.home.menu.settings": "設定",
+    "ui.home.menu.whats_new": "新着情報",
+    "ui.home.menu.problem_report": "問題を報告",
+    "ui.home.menu.open_game_folder": "ゲームフォルダを開く",
+    "ui.home.menu.about": "このアプリについて",
+    "ui.home.status.ready": "起動準備完了",
+    "ui.home.status.missing_game": "ゲームフォルダが未選択",
+    "ui.home.choose_game": "ゲームを選択",
+    "ui.home.starting": "起動中...",
+    "ui.home.running": "実行中",
+    "ui.value.on": "オン",
+    "ui.value.off": "オフ",
+    "ui.path.browse": "参照",
+    "ui.path.open_folder": "フォルダを開く",
+    "ui.rebind.configure": "操作を設定",
+    "ui.rebind.default_summary": "初期設定の割り当て",
+    "ui.rebind.unbound": "未割り当て",
+    "ui.rebind.action_placeholder": "アクション名",
+    "ui.rebind.add": "追加",
+    "ui.rebind.close": "閉じる",
+    "ui.rebind.count_one": "{count} 件の割り当て",
+    "ui.rebind.count_other": "{count} 件の割り当て",
+    "ui.list.empty": "項目が設定されていません",
+    "ui.list.move_up": "上へ移動",
+    "ui.list.move_down": "下へ移動",
+    "ui.list.count_one": "{count} 件",
+    "ui.list.count_other": "{count} 件",
+    "ui.hosting.section_session": "セッション設定",
+    "ui.hosting.mode": "ゲームモード",
+    "ui.hosting.world": "ワールド",
+    "ui.hosting.start": "ホスト開始",
+    "ui.launch.warnings.title": "起動前の警告",
+    "ui.launch.warnings.continue": "続行",
+    "ui.launch.warnings.cancel": "キャンセル",
+    "ui.launch.exe_not_found": "実行ファイルが見つかりません: {executable}",
+    "ui.home.status.compatible": "互換性のあるゲームコピー",
+    "ui.home.status.unsupported": "非対応または暗号化されたゲームコピー",
+    "ui.home.status.unknown_edition": "未確認のゲームコピー",
+    "ui.installer.missing_parts": "GOG インストーラーの .bin ファイルが不足しています",
+    "ui.installer.missing_extractor": "GOG オフラインインストーラーを展開するには innoextract と unar をインストールしてください",
+    "ui.installer.extracting": "GOG オフラインインストーラーを展開中...",
+    "ui.installer.complete": "ユーザーフォルダに展開しました",
+    "ui.installer.choose_folder": "ゲームフォルダを選択",
+    "ui.installer.choose_installer": "GOG インストーラー (.exe) を選択",
+    "ui.installer.filter_exe": "GOG インストーラー (*.exe)",
+    "ui.installer.filter_all": "すべてのファイル",
+    "ui.prep.title": "初回セットアップ",
+    "ui.prep.starting": "ゲームファイルを準備中...",
+    "ui.prep.hide": "非表示",
+    "ui.prep.cancel": "キャンセル",
+    "ui.prep.close": "閉じる",
+    "ui.prep.export_log": "エラーログを書き出す",
+    "ui.prep.canceled": "準備がキャンセルされました",
+    "ui.prep.failed": "準備に失敗しました",
+    "ui.report.saved": "編集済み問題レポートを保存しました",
+    "ui.update.available": "アップデートがあります",
+    "ui.update.whats_new": "新着情報",
+    "ui.update.install_restart": "インストールして再起動",
+    "ui.update.open_release": "リリースページを開く",
+    "ui.update.up_to_date": "ランチャーは最新です",
+    "ui.update.readonly_macos": "アップデート前にアプリを /Applications に移動してください",
+    "ui.update.rolled_back": "起動失敗が続いたため、以前のバージョンへロールバックしました。",
+    "ui.update.rollback_failed": "自動ロールバックに失敗しました。https://github.com/{repo}/releases から再インストールするか、インストール確認後に {state_path} を削除してください。",
+    "ui.display.unavailable_suffix": "{label} (このディスプレイでは利用不可)",
+    "std.display.resolution.title": {
+      "text": "解像度",
+      "keywords": ["画面", "サイズ", "解像度"]
+    },
+    "std.display.resolution.subtitle": "表示解像度を設定します。既定ではネイティブ解像度を使用します。",
+    "std.display.resolution.auto": "自動",
+    "std.display.window_mode.title": {
+      "text": "ウィンドウモード",
+      "keywords": ["フルスクリーン", "ウィンドウ", "表示"]
+    },
+    "std.display.window_mode.fullscreen": "フルスクリーン",
+    "std.display.window_mode.windowed": "ウィンドウ",
+    "std.display.window_mode.borderless": "ボーダーレスウィンドウ",
+    "std.display.vsync.title": {
+      "text": "垂直同期 (VSync)",
+      "keywords": ["垂直同期", "ティアリング"]
+    },
+    "std.display.vsync.subtitle": "ディスプレイのリフレッシュレートに合わせてフレームを同期します。",
+    "std.display.frame_rate_cap.title": {
+      "text": "フレームレート上限",
+      "keywords": ["fps", "上限", "フレームレート"]
+    },
+    "std.display.fov.title": {
+      "text": "視野角 (FOV)",
+      "keywords": ["視野角", "カメラ"]
+    },
+    "std.display.gamma.title": {
+      "text": "ガンマ / 明るさ",
+      "keywords": ["明るさ", "ガンマ"]
+    },
+    "std.display.show_fps.title": {
+      "text": "フレームレート表示",
+      "keywords": ["fps", "カウンター"]
+    },
+    "std.graphics.anti_aliasing.title": {
+      "text": "アンチエイリアス",
+      "keywords": ["ジャギー", "平滑化"]
+    },
+    "std.graphics.anti_aliasing.off": "オフ",
+    "std.graphics.anisotropic_filtering.title": {
+      "text": "異方性フィルタリング",
+      "keywords": ["テクスチャ", "鮮明度"]
+    },
+    "std.graphics.anisotropic_filtering.off": "オフ",
+    "std.audio.master_volume.title": {
+      "text": "マスター音量",
+      "keywords": ["音量", "オーディオ"]
+    },
+    "std.audio.music_volume.title": {
+      "text": "音楽音量",
+      "keywords": ["BGM", "音楽"]
+    },
+    "std.audio.sfx_volume.title": {
+      "text": "効果音音量",
+      "keywords": ["効果音", "SE"]
+    },
+    "std.audio.speaker_mode.title": {
+      "text": "オーディオ出力",
+      "keywords": ["ステレオ", "ヘッドホン", "サラウンド"]
+    },
+    "std.audio.speaker_mode.headphones": "ヘッドホン / 空間オーディオ",
+    "std.audio.speaker_mode.surround": "5.1 サラウンド",
+    "std.accessibility.subtitles.title": {
+      "text": "字幕",
+      "keywords": ["字幕", "テキスト"]
+    },
+    "std.accessibility.subtitle_size.title": {
+      "text": "字幕サイズ",
+      "keywords": ["文字サイズ", "字幕"]
+    },
+    "std.accessibility.subtitle_color.title": {
+      "text": "字幕の色",
+      "keywords": ["色", "コントラスト"]
+    },
+    "std.accessibility.camera_shake.title": {
+      "text": "画面の揺れ",
+      "keywords": ["揺れ", "カメラ"]
+    },
+    "std.accessibility.flashes.title": {
+      "text": "フラッシュ強度",
+      "keywords": ["点滅", "光過敏"]
+    },
+    "std.controls.mouse_sensitivity.title": {
+      "text": "マウス感度",
+      "keywords": ["マウス", "感度"]
+    },
+    "std.controls.invert_y.title": {
+      "text": "上下視点を反転",
+      "keywords": ["反転", "カメラ"]
+    },
+    "std.controls.controller_enabled.title": {
+      "text": "コントローラーを有効化",
+      "keywords": ["ゲームパッド", "コントローラー"]
+    },
+    "std.controls.prompt_icons.title": {
+      "text": "ボタン表示アイコン",
+      "keywords": ["アイコン", "xbox", "playstation"]
+    },
+    "std.controls.prompt_icons.auto": "自動",
+    "std.controls.rebind_table.title": {
+      "text": "キー・コントローラー割り当て",
+      "keywords": ["キー設定", "割り当て"]
+    },
+    "std.launcher.appearance.title": {
+      "text": "外観",
+      "keywords": ["テーマ", "ダーク", "ライト"]
+    },
+    "std.launcher.appearance.system": "システム",
+    "std.launcher.appearance.light": "ライト",
+    "std.launcher.appearance.dark": "ダーク",
+    "std.launcher.language.title": {
+      "text": "言語",
+      "keywords": ["言語", "翻訳"]
+    },
+    "std.launcher.language.auto": "自動",
+    "std.launcher.update_channel.title": {
+      "text": "アップデートチャンネル",
+      "keywords": ["更新", "ベータ", "安定版"]
+    },
+    "std.launcher.update_channel.stable": "安定版",
+    "std.launcher.update_channel.prerelease": "プレリリース",
+    "std.launcher.check_updates_on_start.title": {
+      "text": "起動時にアップデートを確認",
+      "keywords": ["自動更新", "起動"]
+    },
+    "std.launcher.problem_report.title": {
+      "text": "問題レポートを作成",
+      "keywords": ["診断", "ログ", "レポート"]
+    },
+    "std.launcher.problem_report.subtitle": "ローカルパスやシークレットを除外した診断サマリーを作成します。",
+    "std.launcher.problem_report.button": "レポートを作成",
+    "std.game.install_location.title": {
+      "text": "ゲームフォルダ",
+      "keywords": ["インストール先", "フォルダ"]
+    },
+    "std.game.saves_folder.title": {
+      "text": "セーブデータ",
+      "keywords": ["セーブ", "フォルダ"]
+    },
+    "std.game.saves_folder.button": "フォルダを開く"
+  }
+}

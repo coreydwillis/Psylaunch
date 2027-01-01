@@ -80,6 +80,7 @@ namespace Psylaunch.Shell
             string stdArg = null;
             string envArg = "native";
             string themeArg = null;
+            string localeArg = null;
             float? scaleOverride = null;
             bool play = false;
             bool dryRun = false;
@@ -97,6 +98,7 @@ namespace Psylaunch.Shell
                 else if (a == "--std-catalog" && i + 1 < args.Length) stdArg = args[++i];
                 else if (a == "--environment" && i + 1 < args.Length) envArg = args[++i];
                 else if (a == "--theme" && i + 1 < args.Length) themeArg = args[++i];
+                else if (a == "--locale" && i + 1 < args.Length) localeArg = args[++i];
                 else if (a.StartsWith("/theme=", StringComparison.OrdinalIgnoreCase)) themeArg = a.Substring(7);
                 else if (a == "--light") themeArg = "light";
                 else if (a == "--dark") themeArg = "dark";
@@ -130,7 +132,10 @@ namespace Psylaunch.Shell
             string tempToClean = null;
             try
             {
-                var manifest = ManifestLoader.Load(manifestArg, "windows", envArg, stdPath);
+                string reqLocale = localeArg;
+                if (string.IsNullOrEmpty(reqLocale) && !string.IsNullOrEmpty(dataDirArg))
+                    reqLocale = new LauncherState(Path.GetFullPath(dataDirArg)).Language;
+                var manifest = ManifestLoader.Load(manifestArg, "windows", envArg, stdPath, reqLocale);
                 GameAdapterRunner runner = null;
                 if (manifest.Adapter != null)
                 {

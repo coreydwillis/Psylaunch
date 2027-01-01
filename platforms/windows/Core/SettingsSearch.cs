@@ -16,7 +16,7 @@ namespace Psylaunch
 
     public static class SettingsSearch
     {
-        static readonly Regex WordRegex = new Regex("[a-z0-9]+", RegexOptions.Compiled);
+        static readonly Regex WordRegex = new Regex(@"[\p{L}\p{N}]+", RegexOptions.Compiled);
 
         public static List<string> Words(string text)
         {

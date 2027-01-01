@@ -357,6 +357,7 @@ public final class LauncherState {
     public let url: URL
     public private(set) var gameDir: String = ""
     public private(set) var appearance: String = "system"
+    public private(set) var language: String = "auto"
     public private(set) var updateChannel: String = "stable"
     public private(set) var checkUpdatesOnStart: Bool = true
     public private(set) var lastUpdateCheckUtc: String = ""
@@ -373,6 +374,9 @@ public final class LauncherState {
         }
         if let gd = raw["gameDir"] as? String { gameDir = gd }
         if let app = raw["appearance"] as? String, ["system", "light", "dark"].contains(app) { appearance = app }
+        if let lang = raw["language"] as? String, !lang.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            language = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if let ch = raw["updateChannel"] as? String, ["stable", "prerelease"].contains(ch) { updateChannel = ch }
         if let cu = JsonValues.asBool(raw["checkUpdatesOnStart"]) { checkUpdatesOnStart = cu }
         if let lu = raw["lastUpdateCheckUtc"] as? String { lastUpdateCheckUtc = lu }
@@ -383,6 +387,7 @@ public final class LauncherState {
             "schemaVersion": 1,
             "gameDir": gameDir,
             "appearance": appearance,
+            "language": language,
             "updateChannel": updateChannel,
             "checkUpdatesOnStart": checkUpdatesOnStart,
             "lastUpdateCheckUtc": lastUpdateCheckUtc,
@@ -399,6 +404,12 @@ public final class LauncherState {
 
     public func setAppearance(_ value: String, save: Bool = true) throws {
         appearance = ["system", "light", "dark"].contains(value) ? value : "system"
+        if save { try self.save() }
+    }
+
+    public func setLanguage(_ value: String, save: Bool = true) throws {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        language = trimmed.isEmpty ? "auto" : trimmed
         if save { try self.save() }
     }
 
@@ -598,6 +609,16 @@ public final class RuntimeSession {
                 autoLabel: autoLabel
             )
         }
+        if ctrl.dynamicSource == "launcher_languages" {
+            var out = ctrl.choices
+            var seen = Set(out.compactMap { $0.value as? String })
+            for opt in manifest.availableLocales {
+                if let val = opt.value as? String, !val.isEmpty, seen.insert(val).inserted {
+                    out.append(opt)
+                }
+            }
+            return out
+        }
         if ctrl.dynamicSource == "controller_prompts" {
             var out = ctrl.choices
             var seen = Set(out.compactMap { $0.value as? String })
@@ -730,6 +751,7 @@ public final class RuntimeSession {
         guard let ctrl = manifest.controlsById[controlId] else { return nil }
         guard let bind = ctrl.bind else {
             if controlId == "appearance" { return launcherState.appearance }
+            if controlId == "language" { return launcherState.language }
             if controlId == "update_channel" { return launcherState.updateChannel }
             if controlId == "check_updates_on_start" { return launcherState.checkUpdatesOnStart }
             return memory[controlId] ?? ctrl.defaultValue
@@ -774,6 +796,10 @@ public final class RuntimeSession {
         guard let bind = ctrl.bind else {
             if controlId == "appearance" {
                 try launcherState.setAppearance((value as? String) ?? "system", save: save)
+                return
+            }
+            if controlId == "language" {
+                try launcherState.setLanguage((value as? String) ?? "auto", save: save)
                 return
             }
             if controlId == "update_channel" {

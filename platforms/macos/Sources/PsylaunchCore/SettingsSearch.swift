@@ -9,7 +9,7 @@ public struct SearchHit: Equatable {
 }
 
 public enum SettingsSearch {
-    private static let wordRegex = try! NSRegularExpression(pattern: "[a-z0-9]+")
+    private static let wordRegex = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
 
     public static func words(_ text: String) -> [String] {
         let lower = text.lowercased()

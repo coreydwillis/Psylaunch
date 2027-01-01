@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -194,6 +195,8 @@ class ResolvedManifest:
     hosting: HostingSpec | None = None
     controller_prompts: tuple[ChoiceOption, ...] = ()
     product_theme: dict[str, str] = field(default_factory=dict)
+    locale: str = "en"
+    available_locales: tuple[ChoiceOption, ...] = ()
 
     def capability_enabled(self, name: str) -> bool:
         entry = self.capabilities.get(name)
@@ -254,34 +257,160 @@ def _load_json_file(path: Path) -> dict[str, Any]:
     return data
 
 
+LOCALE_AUTONYMS: dict[str, str] = {
+    "en": "English",
+    "en-US": "English (US)",
+    "en-GB": "English (UK)",
+    "de": "Deutsch",
+    "de-AT": "Deutsch (Österreich)",
+    "de-DE": "Deutsch (Deutschland)",
+    "es": "Español",
+    "fr": "Français",
+    "ja": "日本語",
+    "cs": "Čeština",
+    "it": "Italiano",
+    "pt": "Português",
+    "pt-BR": "Português (Brasil)",
+    "zh": "中文",
+    "ko": "한국어",
+    "ru": "Русский",
+    "pl": "Polski",
+}
+
+
+def detect_os_locale() -> str | None:
+    for env_key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        raw = os.environ.get(env_key) or ""
+        if raw and raw.upper() not in ("C", "POSIX", "C.UTF-8"):
+            tag = raw.split(".", 1)[0].split("@", 1)[0].replace("_", "-")
+            if tag:
+                return tag
+    try:
+        import locale as _locale
+
+        loc = _locale.getlocale()[0]
+        if loc and loc.upper() not in ("C", "POSIX"):
+            return loc.split(".", 1)[0].replace("_", "-")
+    except Exception:
+        pass
+    return None
+
+
+def build_locale_candidates(requested: str | None, os_locale: str | None, default_locale: str) -> list[str]:
+    eff = requested.strip() if isinstance(requested, str) and requested.strip() and requested.strip().lower() != "auto" else (os_locale or default_locale)
+    eff = eff.replace("_", "-")
+    out: list[str] = []
+    parts = [p for p in eff.split("-") if p]
+    for i in range(len(parts), 0, -1):
+        cand = "-".join(parts[:i])
+        if cand not in out:
+            out.append(cand)
+    if default_locale and default_locale not in out:
+        out.append(default_locale)
+    return out
+
+
+def _merge_string_catalog(target: dict[str, Any], overlay: dict[str, Any], base: dict[str, Any]) -> None:
+    for k, v in overlay.items():
+        if not isinstance(k, str):
+            continue
+        base_entry = base.get(k)
+        base_kws = list(base_entry.get("keywords") or []) if isinstance(base_entry, dict) else []
+        if isinstance(v, str) and v:
+            if base_kws:
+                target[k] = {"text": v, "keywords": base_kws}
+            else:
+                target[k] = v
+        elif isinstance(v, dict) and isinstance(v.get("text"), str) and v.get("text"):
+            merged = dict(v)
+            kws = [str(kw) for kw in (v.get("keywords") or []) if isinstance(kw, str) and kw]
+            for bkw in base_kws:
+                if bkw not in kws:
+                    kws.append(bkw)
+            if kws:
+                merged["keywords"] = kws
+            target[k] = merged
+
+
 def load_manifest(
     manifest_dir: Path,
     platform: str = "linux",
     environment: str = "native",
     std_catalog_path: Path = DEFAULT_STD_PATH,
+    locale: str | None = None,
 ) -> ResolvedManifest:
     """Load and resolve a game manifest set for the requested platform and environment."""
     manifest_root = manifest_dir.resolve()
     launcher = _load_json_file(manifest_root / "launcher.json")
     strings_rel = launcher.get("stringsFile") or "strings.json"
     strings_doc = _load_json_file(resolve_safe_path(manifest_root, strings_rel, "stringsFile"))
-    strings = strings_doc.get("strings") or {}
+    base_strings = dict(strings_doc.get("strings") or {})
+    strings = dict(base_strings)
+
+    default_locale = str(launcher.get("defaultLocale") or strings_doc.get("locale") or "en")
+    raw_locales = launcher.get("stringsLocales")
+    strings_locales: dict[str, str] = {
+        str(k): str(v)
+        for k, v in (raw_locales.items() if isinstance(raw_locales, dict) else ())
+        if isinstance(k, str) and isinstance(v, str) and v
+    }
 
     std_doc = _load_json_file(std_catalog_path)
     std_controls = std_doc.get("controls") or {}
-    std_strings = std_doc.get("defaultStrings") or {}
-    std_ui_strings = std_doc.get("uiStrings") or {}
+    base_std_strings = dict(std_doc.get("defaultStrings") or {})
+    std_strings = dict(base_std_strings)
+    std_ui_strings = dict(std_doc.get("uiStrings") or {})
     std_dynamic_choices = std_doc.get("dynamicChoices") or {}
+
+    os_loc = detect_os_locale()
+    candidates = build_locale_candidates(locale, os_loc, default_locale)
+    core_locales_dir = std_catalog_path.parent / "locales"
 
     ui_strings: dict[str, str] = {}
     for k, v in std_ui_strings.items():
         if isinstance(k, str) and isinstance(v, str):
             ui_strings[k] = v
+
+    resolved_locale = default_locale
+    # Apply overlays from least specific to most specific (excluding default_locale base)
+    for cand in reversed(candidates):
+        if cand.lower() == default_locale.lower():
+            continue
+        core_loc_file = core_locales_dir / f"{cand}.json"
+        if core_loc_file.is_file():
+            core_loc_doc = _load_json_file(core_loc_file)
+            core_loc_strings = core_loc_doc.get("strings") or {}
+            _merge_string_catalog(std_strings, core_loc_strings, base_std_strings)
+            for k, v in core_loc_strings.items():
+                if isinstance(k, str) and k.startswith("ui."):
+                    txt = v.get("text") if isinstance(v, dict) else v
+                    if isinstance(txt, str) and txt:
+                        ui_strings[k] = txt
+            resolved_locale = cand
+        loc_rel = next((v for lk, v in strings_locales.items() if lk.lower() == cand.lower()), None)
+        if loc_rel:
+            loc_doc = _load_json_file(resolve_safe_path(manifest_root, loc_rel, f"stringsLocales.{cand}"))
+            _merge_string_catalog(strings, loc_doc.get("strings") or {}, base_strings)
+            resolved_locale = cand
+
     for k, v in strings.items():
         if isinstance(k, str) and k.startswith("ui."):
             txt, _ = _string_entry(k, strings, {}, False)
             if txt:
                 ui_strings[k] = txt
+
+    avail_tags: list[str] = [default_locale]
+    for lk in strings_locales.keys():
+        if lk not in avail_tags:
+            avail_tags.append(lk)
+    if not strings_locales and core_locales_dir.is_dir():
+        for p in sorted(core_locales_dir.glob("*.json")):
+            if p.stem not in avail_tags:
+                avail_tags.append(p.stem)
+    available_locales = tuple(
+        ChoiceOption(value=tag, label=LOCALE_AUTONYMS.get(tag, tag))
+        for tag in avail_tags
+    )
 
     product = dict(launcher.get("product") or {})
     product_icon_path: Path | None = None
@@ -547,6 +676,8 @@ def load_manifest(
         hosting=hosting_spec,
         controller_prompts=tuple(controller_prompts),
         product_theme=product_theme,
+        locale=resolved_locale,
+        available_locales=available_locales,
     )
 
 

@@ -76,4 +76,21 @@ foreach ($theme in "light", "dark") {
 & $py (Join-Path $root "tools\check_snapshots.py") --manifest $showcase --platform windows --expected-scale 1.0 --dir $showcaseDir
 if ($LASTEXITCODE -ne 0) { throw "Showcase snapshot validation failed" }
 
+# 6. Japanese (--locale ja) UI-tree dump and Light/Dark snapshots (100% DPI)
+$jaTree = Join-Path $OutputDirectory "ui-tree-ja-windows.json"
+$p = Start-Process $exe -ArgumentList "--demo", "`"$demo`"", "--locale", "ja", "--theme", "light", "--dump-ui-tree", "`"$jaTree`"" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Japanese --dump-ui-tree failed (exit $($p.ExitCode))" }
+$jaDir = Join-Path $OutputDirectory "ja"
+New-Item -ItemType Directory -Force -Path $jaDir | Out-Null
+foreach ($theme in "light", "dark") {
+    $p = Start-Process $exe -ArgumentList "--demo", "`"$demo`"", "--locale", "ja", "/theme=$theme", "/scale=1.0", "--snapshot", "`"$jaDir`"" -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        $layoutFile = Join-Path $jaDir "windows-layout-$theme.json"
+        if (Test-Path $layoutFile) { Write-Host (Get-Content $layoutFile -Raw) }
+        throw "Japanese snapshot failed ($theme, exit $($p.ExitCode))"
+    }
+}
+& $py (Join-Path $root "tools\check_snapshots.py") --manifest $demo --platform windows --expected-scale 1.0 --dir $jaDir
+if ($LASTEXITCODE -ne 0) { throw "Japanese snapshot validation failed" }
+
 Write-Host "ALL WINDOWS SHELL CHECKS PASSED"

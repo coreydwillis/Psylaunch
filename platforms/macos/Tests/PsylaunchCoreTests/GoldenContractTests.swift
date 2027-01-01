@@ -1177,7 +1177,7 @@ final class GoldenContractTests: XCTestCase {
             try FileManager.default.copyItem(at: mockDcoteDir, to: copyDir)
             let lp = copyDir.appendingPathComponent("launcher.json")
             let smManifest = try ManifestLoader.load(manifestDir: copyDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
-            let smSession = try RuntimeSession(manifest: smManifest, dataDir: td.appendingPathComponent("sm_data"), gameDir: nil)
+            let smSession = try RuntimeSession(manifest: smManifest, dataDir: td.appendingPathComponent("sm_data"), gameDir: td.appendingPathComponent("sm_game"))
             XCTAssertTrue(smSession.simpleModeSupported)
             XCTAssertFalse(smSession.getSimpleMode())
             try smSession.setSimpleMode(true, save: true)

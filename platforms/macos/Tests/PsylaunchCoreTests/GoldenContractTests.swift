@@ -724,7 +724,7 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertEqual(lobby.hostName, exp["host_name"] as? String)
             XCTAssertEqual(lobby.hasPassword, exp["has_password"] as? Bool)
             XCTAssertEqual(lobby.serverName, exp["server_name"] as? String)
-            XCTAssertEqual(lobby.version, exp["version"] as? String)
+            XCTAssertEqual(lobby.version, exp["version"] as? Int)
             XCTAssertEqual(lobby.pingMs, exp["ping_ms"] as? Int)
         }
 

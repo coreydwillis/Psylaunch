@@ -230,8 +230,7 @@ namespace Psylaunch.Shell
 
         string Ui(string key)
         {
-            string v;
-            return _manifest.UiStrings != null && _manifest.UiStrings.TryGetValue(key, out v) && v != null ? v : fallback;
+            return ManifestLoader.UiText(_manifest.UiStrings, key);
         }
 
         string EffectiveGameDir()

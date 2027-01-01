@@ -103,12 +103,34 @@ public struct RebindActionSpec {
     public let allowedDevices: [String]
     public let defaultBindings: [String: String]
     public let allowEmpty: Bool
+
+    public init(
+        id: String,
+        label: String,
+        group: String = "default",
+        allowedDevices: [String] = ["keyboard", "mouse", "wheel"],
+        defaultBindings: [String: String] = [:],
+        allowEmpty: Bool = true
+    ) {
+        self.id = id
+        self.label = label
+        self.group = group
+        self.allowedDevices = allowedDevices
+        self.defaultBindings = defaultBindings
+        self.allowEmpty = allowEmpty
+    }
 }
 
 public struct RebindPresetSpec {
     public let id: String
     public let label: String
     public let bindings: [String: [String: String]]
+
+    public init(id: String, label: String, bindings: [String: [String: String]] = [:]) {
+        self.id = id
+        self.label = label
+        self.bindings = bindings
+    }
 }
 
 public struct SectionSpec {

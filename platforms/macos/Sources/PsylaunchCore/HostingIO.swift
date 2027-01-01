@@ -255,4 +255,75 @@ public enum HostingIO {
             skippedFields: skipped
         )
     }
+
+    private static func cleanText(_ val: Any?, maxLen: Int = 64) -> String {
+        guard let s = val as? String else { return "" }
+        let scalars = s.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+        return String(String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxLen))
+    }
+
+    public static func parseLocalRooms(_ rawRooms: Any?, protocolVersion: Int = 1) -> [PsyNetLobby] {
+        guard let list = rawRooms as? [[String: Any]] else { return [] }
+        var out: [PsyNetLobby] = []
+        for item in list.prefix(64) {
+            let code = cleanText(item["code"], maxLen: 32)
+            let hostIp = cleanText(item["hostIp"], maxLen: 64)
+            guard !code.isEmpty, !hostIp.isEmpty,
+                  let port = JsonValues.asInt(item["port"]), port >= 1 && port <= 65535 else {
+                continue
+            }
+            let pInt = max(0, min(999, JsonValues.asInt(item["players"]) ?? 0))
+            let mpInt = max(1, min(999, JsonValues.asInt(item["maxPlayers"]) ?? 4))
+            let ver = max(1, JsonValues.asInt(item["version"]) ?? protocolVersion)
+            let ping = max(0, JsonValues.asInt(item["pingMs"]) ?? 0)
+            let hasPw = JsonValues.asBool(item["hasPassword"]) ?? false
+            let serverName = cleanText(item["serverName"], maxLen: 64)
+            out.append(PsyNetLobby(
+                code: code,
+                hostIp: hostIp,
+                port: port,
+                players: pInt,
+                maxPlayers: mpInt,
+                mode: cleanText(item["mode"], maxLen: 32),
+                level: cleanText(item["level"], maxLen: 64),
+                hostName: cleanText(item["hostName"], maxLen: 64),
+                hasPassword: hasPw,
+                serverName: serverName.isEmpty ? "LAN" : serverName,
+                version: ver,
+                pingMs: ping,
+                isCompatible: ver == protocolVersion
+            ))
+        }
+        return out
+    }
+
+    public static func mergeLobbies(_ relay: [PsyNetLobby], _ local: [PsyNetLobby]) -> [PsyNetLobby] {
+        var seen = Set<String>()
+        var merged: [PsyNetLobby] = []
+        for lobby in relay + local {
+            let key = "\(lobby.code)|\(lobby.hostIp)|\(lobby.port)"
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            merged.append(lobby)
+            if merged.count >= 64 { break }
+        }
+        return merged
+    }
+
+    public static func sampleBrowserLobbies(protocolVersion: Int = 1) -> [PsyNetLobby] {
+        return [
+            PsyNetLobby(
+                code: "DEMO1", hostIp: "198.51.100.10", port: 27777,
+                players: 2, maxPlayers: 4, mode: "coop", level: "harbor",
+                hostName: "Sample Host", hasPassword: false, serverName: "Demo Relay",
+                version: protocolVersion, pingMs: 28, isCompatible: true
+            ),
+            PsyNetLobby(
+                code: "DEMO2", hostIp: "198.51.100.11", port: 27778,
+                players: 4, maxPlayers: 4, mode: "versus", level: "citadel",
+                hostName: "Locked Room", hasPassword: true, serverName: "Demo Relay",
+                version: protocolVersion, pingMs: 42, isCompatible: true
+            )
+        ]
+    }
 }

@@ -462,6 +462,43 @@ def build_ui_tree(
                         "controls": ctrls_out,
                     }
                 )
+        elif tab.kind == "room_browser":
+            mp = session.manifest.capabilities.get("multiplayer")
+            mp_enabled = isinstance(mp, dict) and mp.get("enabled") is True
+            if tab_vis and mp_enabled:
+                btn_defs = (
+                    ("browser_refresh", ui["ui.browser.refresh"]),
+                    ("browser_host", ui["ui.browser.host"]),
+                    ("browser_join", ui["ui.browser.join"]),
+                )
+                ctrls_out = []
+                for bid, btitle in btn_defs:
+                    ctrls_out.append(
+                        {
+                            "id": bid,
+                            "type": "button",
+                            "title": btitle,
+                            "subtitle": "",
+                            "visible": True,
+                            "enabled": True,
+                            "value": None,
+                            "formattedValue": btitle,
+                            "choices": [],
+                            "tabOrder": tab_order,
+                            "accessibleLabel": btitle,
+                            "accessibleDescription": btitle,
+                        }
+                    )
+                    tab_order += 1
+                sections_out.append(
+                    {
+                        "id": "browser",
+                        "title": ui["ui.browser.title"],
+                        "subtitle": "",
+                        "visible": True,
+                        "controls": ctrls_out,
+                    }
+                )
         else:
             for sec in tab.sections:
                 sec_vis = bool(tab_vis and session.is_visible(sec.visible_when))

@@ -137,8 +137,12 @@ from .hosting_io import (
     HostingImportResult,
     compute_players_online,
     export_hosting_setup,
+    export_hosting_setup_bytes,
     format_players_online,
     import_hosting_setup,
+    merge_lobbies,
+    parse_local_rooms,
+    sample_browser_lobbies,
 )
 
 __all__ = [

@@ -221,3 +221,25 @@ jobs:
           name: psylaunch-3os-ui-snapshots
           path: ${{ runner.temp }}/parity
           if-no-files-found: error
+
+  psynet-contract:
+    name: PsyNet Server Contract (pinned v2.9.0)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: psylaunch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: coreydwillis/psynet-server
+          ref: v2.9.0
+          path: psynet-server
+      - name: Build psynet_server
+        run: |
+          cmake -S psynet-server -B psynet-server/build -DCMAKE_BUILD_TYPE=Release -DPSYNET_BUILD_TESTS=OFF
+          cmake --build psynet-server/build --target psynet_server -j
+      - name: Run PsyNet contract tests
+        env:
+          PSYNET_SERVER_BIN: ${{ github.workspace }}/psynet-server/build/psynet_server
+        run: |
+          /usr/bin/python3 -m unittest psylaunch/platforms/linux/tests/test_psynet_server_contract.py -v

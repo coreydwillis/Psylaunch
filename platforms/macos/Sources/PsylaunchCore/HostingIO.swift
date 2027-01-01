@@ -218,8 +218,14 @@ public enum HostingIO {
                             if spec.whole && floor(d) != d { ok = false }
                             if let minV = spec.minValue, d < minV { ok = false }
                             if let maxV = spec.maxValue, d > maxV { ok = false }
-                            if ok { rulesOut[k] = spec.whole ? Int(d) : d }
-                            else { skipped.append("rules.\(k)") }
+                            if ok && spec.whole {
+                                if let iv = Int(exactly: d) { rulesOut[k] = iv }
+                                else { skipped.append("rules.\(k)") }
+                            } else if ok {
+                                rulesOut[k] = d
+                            } else {
+                                skipped.append("rules.\(k)")
+                            }
                         } else {
                             skipped.append("rules.\(k)")
                         }

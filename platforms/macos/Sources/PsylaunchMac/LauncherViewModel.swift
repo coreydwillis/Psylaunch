@@ -237,12 +237,15 @@ final class LauncherViewModel: ObservableObject {
         return SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) != nil
     }
 
+    @Published var updateInProgress = false
+
     func openUpdateAction() {
-        guard let upd = availableUpdate else { return }
+        guard !updateInProgress, let upd = availableUpdate else { return }
         let targetApp = Bundle.main.bundleURL
         let mode = SelfUpdater.detectInstallMode(installURL: targetApp)
         if mode.canSelfInstall,
            let asset = SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) {
+            updateInProgress = true
             let dlURL = session.dataDir.appendingPathComponent("updates/\(asset.name)")
             let txMgr = UpdateTransactionManager(dataDir: session.dataDir)
             statusMessage = ui("ui.update.available", fallback: "Update available") + ": \(upd.tag)"
@@ -258,6 +261,7 @@ final class LauncherViewModel: ObservableObject {
                         NSWorkspace.shared.openApplication(at: targetApp, configuration: config) { _, launchError in
                             Task { @MainActor in
                                 if let launchError {
+                                    self.updateInProgress = false
                                     self.statusMessage = launchError.localizedDescription
                                     self.bump()
                                 } else {
@@ -268,6 +272,7 @@ final class LauncherViewModel: ObservableObject {
                     }
                 } catch {
                     Task { @MainActor in
+                        self?.updateInProgress = false
                         self?.statusMessage = error.localizedDescription
                     }
                 }

@@ -273,17 +273,8 @@ def build_ui_tree(
     status_title = ui.get("ui.home.status.ready", "Ready to launch") if ready else ui.get("ui.home.status.missing_game", "No game folder selected")
     status_sub = (det_sub if edition_subtitle is None else edition_subtitle) if ready else ""
 
-    nav_items: list[dict[str, Any]] = [
-        {
-            "id": "home",
-            "title": ui.get("ui.nav.home", "Home"),
-            "kind": "home",
-            "visible": True,
-            "tabOrder": 0,
-            "accessibleLabel": ui.get("ui.nav.home", "Home"),
-        }
-    ]
-    nav_order = 1
+    nav_items: list[dict[str, Any]] = []
+    nav_order = 0
 
     tabs_out: list[dict[str, Any]] = []
     for tab in manifest.tabs:
@@ -452,6 +443,11 @@ def build_ui_tree(
             "version": manifest.product_version,
         },
         "navigation": nav_items,
+        "backButton": {
+            "visible": True,
+            "label": ui.get("ui.nav.back", "Back"),
+            "accessibleLabel": ui.get("ui.nav.back", "Back"),
+        },
         "search": {
             "visible": True,
             "placeholder": ui.get("ui.search.placeholder", "Search settings"),

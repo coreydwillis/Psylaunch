@@ -12,7 +12,7 @@ namespace Psylaunch
     public static class ProblemReportGenerator
     {
         const int MaxLogBytes = 2 * 1024 * 1024;
-        static readonly string[] SensitiveKeyParts = { "password", "passwd", "token", "secret", "api_key", "apikey", "authorization" };
+        static readonly string[] SensitiveKeyParts = { "password", "passwd", "token", "secret", "api_key", "apikey", "authorization", "room_code", "roomcode", "invite" };
 
         static readonly KeyValuePair<Regex, string>[] DefaultRules = {
             new KeyValuePair<Regex, string>(new Regex(@"([\\/]+(?:Users|home|run[\\/]+media|media)[\\/]+)[^\\/]+", RegexOptions.IgnoreCase | RegexOptions.Compiled), "(user)"),

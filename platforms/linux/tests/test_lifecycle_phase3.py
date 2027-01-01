@@ -286,13 +286,22 @@ class Phase3LifecycleTests(unittest.TestCase):
                 data_dir=data_dir,
                 game_dir=Path(td) / "game",
                 edition_status="supported",
-                settings={"subtitles": True, "access_token": "never_show_me"},
+                settings={
+                    "subtitles": True,
+                    "access_token": "never_show_me",
+                    "room_code": "MYSECRETROOM",
+                    "roomcode": "MYROOM2",
+                    "invite": "INV999",
+                },
                 extra_secrets=["never_show_me"],
             )
             self.assertNotIn("10.20.30.40", report)
             self.assertNotIn("hiddenpw", report)
             self.assertNotIn("tok999", report)
             self.assertNotIn("never_show_me", report)
+            self.assertNotIn("MYSECRETROOM", report)
+            self.assertNotIn("MYROOM2", report)
+            self.assertNotIn("INV999", report)
 
     def test_updater_golden_contracts_redirect_block_sha256_and_rollback(self) -> None:
         fixture = json.loads((ROOT / "tests" / "golden" / "updater.json").read_text(encoding="utf-8"))

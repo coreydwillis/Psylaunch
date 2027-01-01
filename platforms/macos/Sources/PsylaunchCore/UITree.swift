@@ -289,17 +289,8 @@ public enum UITreeBuilder {
             : (ui["ui.home.status.missing_game"] ?? "No game folder selected")
         let statusSub = ready ? (editionSubtitle ?? detected.subtitle) : ""
 
-        var navItems: [[String: Any]] = [
-            [
-                "id": "home",
-                "title": ui["ui.nav.home"] ?? "Home",
-                "kind": "home",
-                "visible": true,
-                "tabOrder": 0,
-                "accessibleLabel": ui["ui.nav.home"] ?? "Home",
-            ],
-        ]
-        var navOrder = 1
+        var navItems: [[String: Any]] = []
+        var navOrder = 0
 
         var tabsOut: [[String: Any]] = []
         for tab in manifest.tabs {
@@ -439,6 +430,11 @@ public enum UITreeBuilder {
                 "version": manifest.productVersion,
             ],
             "navigation": navItems,
+            "backButton": [
+                "visible": true,
+                "label": ui["ui.nav.back"] ?? "Back",
+                "accessibleLabel": ui["ui.nav.back"] ?? "Back",
+            ],
             "search": [
                 "visible": true,
                 "placeholder": ui["ui.search.placeholder"] ?? "Search settings",

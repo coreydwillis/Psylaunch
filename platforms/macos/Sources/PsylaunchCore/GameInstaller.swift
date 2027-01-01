@@ -103,13 +103,13 @@ public enum GameInstaller {
         if let raw = inst?["installDirNames"] as? [String] {
             for r in raw {
                 let t = r.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty && !names.contains(t) { names.append(t) }
+                if !t.isEmpty && !isUnsafeRelative(t) && !names.contains(t) { names.append(t) }
             }
         }
-        if !manifest.productName.isEmpty && !names.contains(manifest.productName) {
+        if !manifest.productName.isEmpty && !isUnsafeRelative(manifest.productName) && !names.contains(manifest.productName) {
             names.append(manifest.productName)
         }
-        if let pid = manifest.product["id"] as? String, !pid.isEmpty, !names.contains(pid) {
+        if let pid = manifest.product["id"] as? String, !pid.isEmpty, !isUnsafeRelative(pid), !names.contains(pid) {
             names.append(pid)
         }
         return names

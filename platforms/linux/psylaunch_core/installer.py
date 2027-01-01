@@ -103,12 +103,14 @@ def _dir_names_for_manifest(manifest: ResolvedManifest) -> list[str]:
     inst = manifest.capabilities.get("installer") or {}
     names: list[str] = []
     for raw in inst.get("installDirNames") or []:
-        if isinstance(raw, str) and raw.strip() and raw.strip() not in names:
-            names.append(raw.strip())
-    if manifest.product_name and manifest.product_name not in names:
+        if isinstance(raw, str):
+            clean = raw.strip()
+            if clean and not _is_unsafe_rel(clean) and clean not in names:
+                names.append(clean)
+    if manifest.product_name and not _is_unsafe_rel(manifest.product_name) and manifest.product_name not in names:
         names.append(manifest.product_name)
     pid = str(manifest.product.get("id") or "")
-    if pid and pid not in names:
+    if pid and not _is_unsafe_rel(pid) and pid not in names:
         names.append(pid)
     return names
 

@@ -799,4 +799,98 @@ namespace Psylaunch.Shell
                 Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
     }
+
+    sealed class FluentTextBox : Control
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        readonly TextBox _inner;
+        string _placeholder = "";
+
+        public FluentTextBox()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.InputActive;
+            _inner = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = Theme.InputActive,
+                ForeColor = Theme.Text,
+                Font = Theme.Body,
+            };
+            _inner.TextChanged += (s, e) => { if (TextChanged != null) TextChanged(this, e); };
+            _inner.GotFocus += (s, e) => Invalidate();
+            _inner.LostFocus += (s, e) => Invalidate();
+            _inner.HandleCreated += (s, e) => ApplyCue();
+            Controls.Add(_inner);
+            GotFocus += (s, e) => _inner.Focus();
+            Click += (s, e) => _inner.Focus();
+            Height = Theme.S(28);
+            LayoutInner();
+        }
+
+        public new event EventHandler TextChanged;
+
+        public override string Text
+        {
+            get { return _inner.Text; }
+            set { _inner.Text = value ?? ""; }
+        }
+
+        public string PlaceholderText
+        {
+            get { return _placeholder; }
+            set { _placeholder = value ?? ""; ApplyCue(); }
+        }
+
+        public bool UseSystemPasswordChar
+        {
+            get { return _inner.UseSystemPasswordChar; }
+            set { _inner.UseSystemPasswordChar = value; }
+        }
+
+        public new Font Font
+        {
+            get { return base.Font; }
+            set { base.Font = value; if (_inner != null) { _inner.Font = value; LayoutInner(); } }
+        }
+
+        public new string AccessibleName
+        {
+            get { return base.AccessibleName; }
+            set { base.AccessibleName = value; if (_inner != null) _inner.AccessibleName = value; }
+        }
+
+        void ApplyCue()
+        {
+            if (_inner != null && _inner.IsHandleCreated && !string.IsNullOrEmpty(_placeholder))
+            {
+                try { SendMessage(_inner.Handle, 0x1501, (IntPtr)1, _placeholder); }
+                catch { }
+            }
+        }
+
+        void LayoutInner()
+        {
+            if (_inner == null) return;
+            int padX = Theme.S(8);
+            int iy = Math.Max(2, (Height - _inner.Height) / 2);
+            _inner.SetBounds(padX, iy, Math.Max(10, Width - padX * 2), _inner.Height);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutInner();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            _inner.BackColor = Theme.InputActive;
+            _inner.ForeColor = Theme.Text;
+            Color stroke = _inner.Focused ? Theme.Accent : Theme.ControlStroke;
+            Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.ControlRadius, Theme.InputActive, stroke);
+        }
+    }
 }

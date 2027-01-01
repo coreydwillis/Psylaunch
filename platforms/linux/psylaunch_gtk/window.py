@@ -126,6 +126,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._launch_state = "idle"
         self._watch_source: int | None = None
         self._available_update: ReleaseUpdate | None = None
+        self._update_in_progress = False
         self._active_prep: PreparationCoordinator | None = None
         self._prep_dialog: Gtk.Window | None = None
 
@@ -184,9 +185,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.nav_list.connect("row-selected", self._on_nav_selected)
         sidebar_box.append(self.nav_list)
 
-        sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-        root_box.append(sidebar_box)
-        root_box.append(sep)
+        self.sidebar_box = sidebar_box
+        self.sidebar_sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        root_box.append(self.sidebar_box)
+        root_box.append(self.sidebar_sep)
 
         # Main content area
         right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -194,6 +196,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         right_box.set_vexpand(True)
 
         header = Adw.HeaderBar()
+        self.btn_back = Gtk.Button(label=self.ui.get("ui.nav.back", "Back"))
+        self.btn_back.update_property([Gtk.AccessibleProperty.LABEL], [self.ui.get("ui.nav.back", "Back")])
+        self.btn_back.set_visible(False)
+        self.btn_back.connect("clicked", lambda _b: self.show_page("home"))
+        header.pack_start(self.btn_back)
         self.header_title = Gtk.Label(label=self.ui.get("ui.nav.home", "Home"))
         self.header_title.add_css_class("heading")
         header.set_title_widget(self.header_title)
@@ -216,8 +223,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
         root_box.append(right_box)
 
-        # Add Home nav item + view
-        self._add_nav_row("home", self.ui.get("ui.nav.home", "Home"), "home")
+        # Add Home landing view (full-window, not a sidebar tab)
         home_page = self._build_home_page()
         self.stack.add_named(home_page, "home")
 
@@ -284,6 +290,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         hero.append(hero_text)
 
         menu_model = Gio.Menu()
+        menu_model.append(self.ui.get("ui.home.menu.settings", "Settings"), "win.settings")
         menu_model.append(self.ui.get("ui.home.menu.whats_new", "What's New"), "win.whats-new")
         menu_model.append(self.ui.get("ui.home.menu.problem_report", "Report a Problem"), "win.problem-report")
         menu_model.append(self.ui.get("ui.home.menu.open_game_folder", "Open Game Folder"), "win.open-game-folder")
@@ -374,6 +381,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _register_window_actions(self) -> None:
         for name, cb in (
+            ("settings", self._on_open_settings),
             ("whats-new", self._on_whats_new),
             ("problem-report", self._on_generate_problem_report),
             ("open-game-folder", self._on_open_game_folder),
@@ -382,6 +390,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", lambda _a, _p, fn=cb: fn())
             self.add_action(act)
+
+    def _on_open_settings(self) -> None:
+        for tab in self.manifest.tabs:
+            if self.session.is_visible(tab.visible_when):
+                self.show_page(tab.id)
+                return
 
     def _build_settings_page(self, tab) -> Gtk.Widget:
         page = Adw.PreferencesPage()
@@ -565,7 +579,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def show_page(self, page_id: str) -> None:
         self.stack.set_visible_child_name(page_id)
-        if page_id == "home":
+        is_home = page_id == "home"
+        self.sidebar_box.set_visible(not is_home)
+        self.sidebar_sep.set_visible(not is_home)
+        self.btn_back.set_visible(not is_home)
+        if is_home:
             self.header_title.set_label(self.ui.get("ui.nav.home", "Home"))
             self.btn_restore.set_visible(False)
         else:
@@ -816,7 +834,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _set_update_busy(self, busy: bool) -> None:
+        self._update_in_progress = busy
+        self.btn_update_action.set_sensitive(not busy)
+
     def _on_update_action(self) -> None:
+        if self._update_in_progress:
+            return
         upd = self._available_update
         if upd is None:
             return
@@ -824,14 +848,20 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if can_install and asset is not None and self._install_path is not None:
             install_dir = self._install_path
             dl_path = self.session.data_dir / "updates" / asset.name
+            self._set_update_busy(True)
             self._set_status(f"{self.ui.get('ui.update.available', 'Update available')}: {upd.tag}")
+
+            def _fail(msg: str) -> bool:
+                self._set_update_busy(False)
+                self._set_status(msg)
+                return False
 
             def _install() -> None:
                 try:
                     verify_and_download_asset(upd, asset, dl_path)
                     UpdateTransactionManager(self.session.data_dir).apply_tar_swap(dl_path, install_dir, upd.tag)
                 except Exception as exc:
-                    GLib.idle_add(self._set_status, str(exc))
+                    GLib.idle_add(_fail, str(exc))
                     return
                 finally:
                     dl_path.unlink(missing_ok=True)
@@ -844,6 +874,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                         )
                         subprocess.Popen(argv, close_fds=True, start_new_session=True)
                     except OSError as exc:
+                        self._set_update_busy(False)
                         self._set_status(str(exc))
                         return False
                     app = self.get_application()
@@ -885,6 +916,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
             action_fb = "Install & Restart" if can_install else "Open Release Page"
             btn_open = Gtk.Button(label=self.ui.get(action_key, action_fb))
+            btn_open.set_sensitive(not self._update_in_progress)
             btn_open.connect("clicked", lambda _b: self._on_update_action())
             btn_close = Gtk.Button(label=self.ui.get("ui.prep.close", "Close"))
             btn_close.connect("clicked", lambda _b: dlg.close())

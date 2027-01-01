@@ -20,10 +20,12 @@ struct MainLauncherView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-                .frame(width: 220)
-                .background(Color(nsColor: .controlBackgroundColor))
-            Divider()
+            if vm.activePage != "home" {
+                sidebar
+                    .frame(width: 220)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                Divider()
+            }
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor))
@@ -60,6 +62,7 @@ struct MainLauncherView: View {
                     vm.openUpdateAction()
                 }
                 .buttonStyle(.bordered)
+                .disabled(vm.updateInProgress)
                 Button(vm.ui("ui.prep.close", fallback: "Close")) {
                     vm.showingWhatsNew = false
                 }
@@ -123,7 +126,6 @@ struct MainLauncherView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
-                        sidebarButton(id: "home", title: vm.ui("ui.nav.home", fallback: "Home"), icon: "home")
                         ForEach(vm.visibleTabs, id: \.id) { tab in
                             sidebarButton(id: tab.id, title: tab.title, icon: tab.icon)
                         }
@@ -194,21 +196,32 @@ struct MainLauncherView: View {
 
     private var detailPane: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(vm.activePage == "home" ? vm.ui("ui.nav.home", fallback: "Home") : (vm.activeTab?.title ?? ""))
-                    .font(.headline)
-                Spacer()
-                if let tab = vm.activeTab, tab.restoreDefaults {
-                    Button(vm.ui("ui.tab.restore_defaults", fallback: "Restore Defaults")) {
-                        vm.restoreCurrentTabDefaults()
+            if vm.activePage != "home" {
+                HStack(spacing: 12) {
+                    Button {
+                        vm.showPage("home")
+                    } label: {
+                        Label(vm.ui("ui.nav.back", fallback: "Back"), systemImage: "chevron.left")
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityIdentifier("restore_defaults")
+                    .accessibilityLabel(vm.ui("ui.nav.back", fallback: "Back"))
+                    .accessibilityIdentifier("back_button")
+
+                    Text(vm.activeTab?.title ?? "")
+                        .font(.headline)
+                    Spacer()
+                    if let tab = vm.activeTab, tab.restoreDefaults {
+                        Button(vm.ui("ui.tab.restore_defaults", fallback: "Restore Defaults")) {
+                            vm.restoreCurrentTabDefaults()
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("restore_defaults")
+                    }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                Divider()
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            Divider()
 
             if vm.activePage == "home" {
                 homeView
@@ -258,6 +271,7 @@ struct MainLauncherView: View {
                             vm.openUpdateAction()
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(vm.updateInProgress)
                     }
                     .padding(12)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -377,6 +391,11 @@ struct MainLauncherView: View {
             }
             Spacer()
             Menu(vm.ui("ui.home.menu", fallback: "Menu")) {
+                Button(vm.ui("ui.home.menu.settings", fallback: "Settings")) {
+                    if let first = vm.visibleTabs.first {
+                        vm.showPage(first.id)
+                    }
+                }
                 Button(vm.ui("ui.home.menu.whats_new", fallback: "What's New")) { vm.openGuideLink() }
                 Button(vm.ui("ui.home.menu.problem_report", fallback: "Report a Problem")) { vm.runAction(builtinAction: "generate_problem_report", actionId: nil) }
                 Button(vm.ui("ui.home.menu.open_game_folder", fallback: "Open Game Folder")) { vm.openGameFolder() }

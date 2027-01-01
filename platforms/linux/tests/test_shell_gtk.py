@@ -36,7 +36,8 @@ class LinuxShellTests(unittest.TestCase):
             raw_json = json.dumps(tree)
             self.assertNotIn("top-secret-token-xyz", raw_json)
             self.assertEqual(tree["home"]["gameCopyFooter"]["statusSubtitle"], "Synthetic Demo Build")
-            self.assertEqual(tree["navigation"][0]["id"], "home")
+            self.assertEqual(tree["navigation"][0]["id"], "display")
+            self.assertEqual(tree["backButton"]["label"], "Back")
 
             hosting_tab = next(t for t in tree["tabs"] if t["id"] == "hosting")
             match_sec = next(s for s in hosting_tab["sections"] if s["id"] == "match")

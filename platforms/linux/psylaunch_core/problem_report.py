@@ -23,7 +23,7 @@ _DEFAULT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"()\b7656119\d{10}\b"), "<STEAM_ID>"),
 )
 
-_SENSITIVE_KEY_PARTS = ("password", "passwd", "token", "secret", "api_key", "apikey", "authorization")
+_SENSITIVE_KEY_PARTS = ("password", "passwd", "token", "secret", "api_key", "apikey", "authorization", "room_code", "roomcode", "invite")
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
 

@@ -644,6 +644,28 @@ namespace PsylaunchTests
                 foreach (var bad in (IList<object>)c["mustNotContain"])
                     Assert(!output.Contains((string)bad), "ProblemReport leaked " + bad + " in:\n" + output);
             }
+            {
+                var showcaseManifest = ManifestLoader.Load(Path.Combine(root, "examples", "starlight-odyssey"), "windows", "native", Path.Combine(root, "core", "std_controls.json"));
+                string prDir = Path.Combine(Path.GetTempPath(), "psylaunch-pr-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(prDir);
+                try
+                {
+                    var settings = new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "subtitles", true },
+                        { "access_token", "never_show_me" },
+                        { "room_code", "MYSECRETROOM" },
+                        { "roomcode", "MYROOM2" },
+                        { "invite", "INV999" },
+                    };
+                    string report = ProblemReportGenerator.Generate(showcaseManifest, prDir, Path.Combine(prDir, "game"), "supported", "Supported", settings, new[] { "never_show_me" });
+                    Assert(!report.Contains("never_show_me"), "ProblemReport leaked access_token");
+                    Assert(!report.Contains("MYSECRETROOM"), "ProblemReport leaked room_code");
+                    Assert(!report.Contains("MYROOM2"), "ProblemReport leaked roomcode");
+                    Assert(!report.Contains("INV999"), "ProblemReport leaked invite");
+                }
+                finally { Directory.Delete(prDir, true); }
+            }
 
             // Updater golden contracts
             var upFixture = LoadGolden(root, "updater.json");

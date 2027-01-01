@@ -144,6 +144,33 @@ final class Phase3LifecycleTests: XCTestCase {
             for req in c["mustContain"] as! [String] { XCTAssertTrue(out.contains(req), "Missing \(req) in \(out)") }
             for bad in c["mustNotContain"] as! [String] { XCTAssertFalse(out.contains(bad), "Leaked \(bad) in \(out)") }
         }
+        let manifest = try ManifestLoader.load(
+            manifestDir: repoRoot.appendingPathComponent("examples/starlight-odyssey"),
+            platform: "macos",
+            stdCatalogPath: repoRoot.appendingPathComponent("core/std_controls.json")
+        )
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            let report = ProblemReportGenerator.generate(
+                manifest: manifest,
+                dataDir: dataDir,
+                gameDir: td.appendingPathComponent("game"),
+                editionStatus: "supported",
+                settings: [
+                    "subtitles": true,
+                    "access_token": "never_show_me",
+                    "room_code": "MYSECRETROOM",
+                    "roomcode": "MYROOM2",
+                    "invite": "INV999",
+                ],
+                extraSecrets: ["never_show_me"]
+            )
+            XCTAssertFalse(report.contains("never_show_me"))
+            XCTAssertFalse(report.contains("MYSECRETROOM"))
+            XCTAssertFalse(report.contains("MYROOM2"))
+            XCTAssertFalse(report.contains("INV999"))
+        }
     }
 
     func testUpdaterGoldenContractsRedirectBlockSha256AndRollback() throws {

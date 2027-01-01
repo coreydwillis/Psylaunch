@@ -352,19 +352,8 @@ namespace Psylaunch
                 : UiStr(manifest, "ui.home.status.missing_game", "No game folder selected");
             string statusSub = ready ? (editionSubtitleOverride ?? detSub) : "";
 
-            var navItems = new List<object>
-            {
-                new Dictionary<string, object>(StringComparer.Ordinal)
-                {
-                    { "id", "home" },
-                    { "title", UiStr(manifest, "ui.nav.home", "Home") },
-                    { "kind", "home" },
-                    { "visible", true },
-                    { "tabOrder", 0L },
-                    { "accessibleLabel", UiStr(manifest, "ui.nav.home", "Home") },
-                },
-            };
-            long navOrder = 1;
+            var navItems = new List<object>();
+            long navOrder = 0;
 
             var tabsOut = new List<object>();
             foreach (var tab in manifest.Tabs)
@@ -518,6 +507,13 @@ namespace Psylaunch
                     }
                 },
                 { "navigation", navItems },
+                { "backButton", new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "visible", true },
+                        { "label", UiStr(manifest, "ui.nav.back", "Back") },
+                        { "accessibleLabel", UiStr(manifest, "ui.nav.back", "Back") },
+                    }
+                },
                 { "search", new Dictionary<string, object>(StringComparer.Ordinal)
                     {
                         { "visible", true },

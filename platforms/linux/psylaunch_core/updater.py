@@ -300,8 +300,15 @@ def detect_install_mode(
 
 def safe_extract_tar_archive(archive_path: Path, dest_dir: Path) -> None:
     """Safely extract a .tar.xz/.tar.gz archive, blocking traversal, escaping links, and special files."""
+    if dest_dir.is_symlink():
+        raise ValueError(f"Destination directory must not be a symlink: {dest_dir}")
+    for parent in dest_dir.parents:
+        if parent.is_symlink():
+            break
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if dest_dir.is_symlink():
+        raise ValueError(f"Destination directory must not be a symlink: {dest_dir}")
     dest_root = dest_dir.resolve()
-    dest_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive_path, mode="r:*") as tf:
         for member in tf.getmembers():
             name = member.name.replace("\\", "/")
@@ -414,14 +421,16 @@ class UpdateTransactionManager:
         if state.get("status") != "pending_boot_verify":
             return
         backup_raw = state.get("backupPath")
+        state["status"] = "healthy"
+        self._save(state)
         if isinstance(backup_raw, str) and backup_raw:
             bp = Path(backup_raw)
-            if bp.is_dir():
+            if bp.is_symlink():
+                bp.unlink(missing_ok=True)
+            elif bp.is_dir():
                 shutil.rmtree(bp, ignore_errors=True)
             elif bp.is_file():
                 bp.unlink(missing_ok=True)
-        state["status"] = "healthy"
-        self._save(state)
 
     def apply_tar_swap(self, archive_path: Path, install_dir: Path, new_version: str) -> Path:
         """Atomically swap an extracted .tar.xz/.tar.gz update into install_dir with .bak rollback backup."""
@@ -429,9 +438,13 @@ class UpdateTransactionManager:
         parent.mkdir(parents=True, exist_ok=True)
         new_dir = parent / f".{install_dir.name}.new"
         bak_dir = parent / f".{install_dir.name}.bak"
-        if new_dir.exists():
+        if new_dir.is_symlink():
+            new_dir.unlink()
+        elif new_dir.exists():
             shutil.rmtree(new_dir, ignore_errors=True)
-        if bak_dir.exists():
+        if bak_dir.is_symlink():
+            bak_dir.unlink()
+        elif bak_dir.exists():
             shutil.rmtree(bak_dir, ignore_errors=True)
         safe_extract_tar_archive(archive_path, new_dir)
         entries = list(new_dir.iterdir())

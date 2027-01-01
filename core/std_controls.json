@@ -20,10 +20,12 @@
   ],
   "uiStrings": {
     "ui.nav.home": "Home",
+    "ui.nav.back": "Back",
     "ui.search.placeholder": "Search settings",
     "ui.search.empty": "No matching settings",
     "ui.tab.restore_defaults": "Restore Defaults",
     "ui.home.menu": "Menu",
+    "ui.home.menu.settings": "Settings",
     "ui.home.menu.whats_new": "What's New",
     "ui.home.menu.problem_report": "Report a Problem",
     "ui.home.menu.open_game_folder": "Open Game Folder",

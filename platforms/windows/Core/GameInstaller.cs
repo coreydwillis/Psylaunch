@@ -152,18 +152,47 @@ namespace Psylaunch
                 foreach (var item in (IList<object>)rawObj)
                 {
                     string s = item == null ? "" : item.ToString().Trim();
-                    if (s.Length > 0 && !names.Contains(s)) names.Add(s);
+                    if (s.Length > 0 && !IsUnsafeRelative(s) && !names.Contains(s)) names.Add(s);
                 }
             }
-            if (!string.IsNullOrEmpty(manifest.ProductName) && !names.Contains(manifest.ProductName))
+            if (!string.IsNullOrEmpty(manifest.ProductName) && !IsUnsafeRelative(manifest.ProductName) && !names.Contains(manifest.ProductName))
                 names.Add(manifest.ProductName);
             object pidObj;
             if (manifest.Product != null && manifest.Product.TryGetValue("id", out pidObj) && pidObj is string)
             {
                 string pid = (string)pidObj;
-                if (!string.IsNullOrEmpty(pid) && !names.Contains(pid)) names.Add(pid);
+                if (!string.IsNullOrEmpty(pid) && !IsUnsafeRelative(pid) && !names.Contains(pid)) names.Add(pid);
             }
             return names;
+        }
+
+        static string ResolveContainedNoReparse(string rootDir, string relPath)
+        {
+            if (string.IsNullOrEmpty(rootDir) || IsUnsafeRelative(relPath)) return null;
+            try
+            {
+                string root = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!Directory.Exists(root)) return null;
+                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return null;
+                string cur = root;
+                foreach (string part in relPath.Replace('\\', '/').Split('/'))
+                {
+                    if (string.IsNullOrEmpty(part) || part == ".") continue;
+                    cur = Path.Combine(cur, part);
+                    if (File.Exists(cur) || Directory.Exists(cur))
+                    {
+                        if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0) return null;
+                    }
+                }
+                string full = Path.GetFullPath(Path.Combine(root, relPath.Replace('/', Path.DirectorySeparatorChar)));
+                string prefix = root + Path.DirectorySeparatorChar;
+                if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+                return full;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public static bool HasFileMarkers(string dir, ResolvedManifest manifest, out List<string> missing)
@@ -181,18 +210,14 @@ namespace Psylaunch
                 }
                 return false;
             }
-            string root = Path.GetFullPath(dir);
-            if (!root.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
-                root += Path.DirectorySeparatorChar;
             if (markers != null)
             {
                 foreach (var m in markers)
                 {
                     string rel = m == null ? "" : m.ToString();
                     if (rel.Length == 0) continue;
-                    if (IsUnsafeRelative(rel)) { missing.Add(rel); continue; }
-                    string full = Path.GetFullPath(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || (!File.Exists(full) && !Directory.Exists(full)))
+                    string full = ResolveContainedNoReparse(dir, rel);
+                    if (full == null || (!File.Exists(full) && !Directory.Exists(full)))
                         missing.Add(rel);
                 }
             }
@@ -585,7 +610,8 @@ namespace Psylaunch
                     string digest;
                     if (!cache.TryGetValue(kv.Key, out digest))
                     {
-                        digest = IsUnsafeRelative(kv.Key) ? null : Sha256File(Path.Combine(gameDir, kv.Key.Replace('/', Path.DirectorySeparatorChar)));
+                        string safePath = ResolveContainedNoReparse(gameDir, kv.Key);
+                        digest = safePath == null ? null : Sha256File(safePath);
                         cache[kv.Key] = digest;
                     }
                     string expected = kv.Value == null ? "" : kv.Value.ToString();

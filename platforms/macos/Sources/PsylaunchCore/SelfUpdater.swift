@@ -408,11 +408,16 @@ public final class UpdateTransactionManager {
     public func markStartupHealthy() {
         var state = load()
         guard (state["status"] as? String) == "pending_boot_verify" else { return }
-        if let bakStr = state["backupPath"] as? String, !bakStr.isEmpty {
+        let bakStr = state["backupPath"] as? String
+        state["status"] = "healthy"
+        do {
+            try save(state)
+        } catch {
+            return
+        }
+        if let bakStr = bakStr, !bakStr.isEmpty {
             try? FileManager.default.removeItem(atPath: bakStr)
         }
-        state["status"] = "healthy"
-        try? save(state)
     }
 
     @discardableResult

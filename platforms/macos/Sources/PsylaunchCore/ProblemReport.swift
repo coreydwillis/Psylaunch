@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ProblemReportGenerator {
-    private static let sensitiveKeyParts = ["password", "passwd", "token", "secret", "api_key", "apikey", "authorization"]
+    private static let sensitiveKeyParts = ["password", "passwd", "token", "secret", "api_key", "apikey", "authorization", "room_code", "roomcode", "invite"]
     private static let maxLogBytes = 2 * 1024 * 1024
 
     private static let defaultRules: [(NSRegularExpression, String)] = [

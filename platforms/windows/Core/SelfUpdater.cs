@@ -533,10 +533,15 @@ namespace Psylaunch
             "$planPath = $env:PSYLAUNCH_UPDATE_PLAN\r\n" +
             "if (-not $planPath -or -not (Test-Path -LiteralPath $planPath)) { exit 1 }\r\n" +
             "$plan = Get-Content -Raw -LiteralPath $planPath | ConvertFrom-Json\r\n" +
-            "if ($plan.pid -gt 0) { try { Wait-Process -Id ([int]$plan.pid) -Timeout 30 -ErrorAction SilentlyContinue } catch {} }\r\n" +
             "$exitCode = 1\r\n" +
             "$errText = ''\r\n" +
             "try {\r\n" +
+            "  if ($plan.pid -gt 0) {\r\n" +
+            "    $targetProc = Get-Process -Id ([int]$plan.pid) -ErrorAction SilentlyContinue\r\n" +
+            "    if ($null -ne $targetProc -and -not $targetProc.WaitForExit(30000)) {\r\n" +
+            "      throw 'Timed out waiting for launcher process to exit.'\r\n" +
+            "    }\r\n" +
+            "  }\r\n" +
             "  $instArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR=\"' + $plan.installDir + '\"'))\r\n" +
             "  $proc = Start-Process -FilePath $plan.installerExe -ArgumentList $instArgs -Wait -PassThru\r\n" +
             "  if ($null -ne $proc) { $exitCode = $proc.ExitCode }\r\n" +
@@ -598,20 +603,34 @@ namespace Psylaunch
             string updatesDir = Path.Combine(DataDir, "updates");
             string planPath = Path.Combine(updatesDir, "pending-apply.json");
             string scriptPath = Path.Combine(updatesDir, "apply-update.ps1");
-            string joinedArgs = relaunchArgs != null && relaunchArgs.Count > 0 ? GameAdapterRunner.JoinQuotedArgs(relaunchArgs) : "";
-            var plan = new Dictionary<string, object>(StringComparer.Ordinal)
+            try
             {
-                { "pid", (long)waitForPid },
-                { "installerExe", fullInstaller },
-                { "installDir", fullInstall },
-                { "backupDir", backupDir },
-                { "statePath", StatePath },
-                { "relaunchExe", relaunchExe ?? "" },
-                { "relaunchArguments", joinedArgs },
-                { "version", newVersion ?? "" },
-            };
-            AtomicFiles.WriteText(planPath, MiniJson.Write(plan, true));
-            AtomicFiles.WriteText(scriptPath, OutOfProcessUpdateScript);
+                string joinedArgs = relaunchArgs != null && relaunchArgs.Count > 0 ? GameAdapterRunner.JoinQuotedArgs(relaunchArgs) : "";
+                var plan = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "pid", (long)waitForPid },
+                    { "installerExe", fullInstaller },
+                    { "installDir", fullInstall },
+                    { "backupDir", backupDir },
+                    { "statePath", StatePath },
+                    { "relaunchExe", relaunchExe ?? "" },
+                    { "relaunchArguments", joinedArgs },
+                    { "version", newVersion ?? "" },
+                };
+                AtomicFiles.WriteText(planPath, MiniJson.Write(plan, true));
+                AtomicFiles.WriteText(scriptPath, OutOfProcessUpdateScript);
+            }
+            catch (Exception ex)
+            {
+                try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
+                try { if (File.Exists(planPath)) File.Delete(planPath); } catch { }
+                try { if (File.Exists(scriptPath)) File.Delete(scriptPath); } catch { }
+                var failedState = Load();
+                failedState["status"] = "failed";
+                failedState["lastError"] = ex.Message;
+                Save(failedState);
+                throw;
+            }
 
             string sysPs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
             string psExe = File.Exists(sysPs) ? sysPs : "powershell.exe";
@@ -647,6 +666,7 @@ namespace Psylaunch
             {
                 try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
                 try { if (File.Exists(planPath)) File.Delete(planPath); } catch { }
+                try { if (File.Exists(scriptPath)) File.Delete(scriptPath); } catch { }
                 var failedState = Load();
                 failedState["status"] = "failed";
                 failedState["lastError"] = launchError != null ? launchError.Message : "Failed to launch updater helper process.";
@@ -728,6 +748,8 @@ namespace Psylaunch
                 return;
             object bakObj;
             string bakPath = state.TryGetValue("backupPath", out bakObj) ? bakObj as string : "";
+            state["status"] = "healthy";
+            Save(state);
             if (!string.IsNullOrEmpty(bakPath))
             {
                 try
@@ -737,8 +759,6 @@ namespace Psylaunch
                 }
                 catch { }
             }
-            state["status"] = "healthy";
-            Save(state);
         }
     }
 }

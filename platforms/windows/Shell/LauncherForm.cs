@@ -21,11 +21,13 @@ namespace Psylaunch.Shell
         readonly Timer _procTimer = new Timer { Interval = 250 };
 
         readonly Panel _sidebar;
+        readonly Panel _sideDivider;
         readonly InkLabel _brandLbl;
-        readonly TextBox _searchBox;
+        readonly FluentTextBox _searchBox;
         readonly Panel _searchResults;
         readonly Panel _navContainer;
         readonly Panel _header;
+        readonly FluentButton _btnBack;
         readonly InkLabel _headerTitle;
         readonly FluentButton _btnRestore;
         readonly Panel _contentHost;
@@ -44,6 +46,7 @@ namespace Psylaunch.Shell
         bool _updateVisible = false;
         string _updateMessage = "";
         ReleaseUpdate _availableUpdate;
+        bool _updateInProgress;
 
         bool CanSelfInstallUpdate(out ReleaseAsset asset)
         {
@@ -100,9 +103,14 @@ namespace Psylaunch.Shell
             DoubleBuffered = true;
 
             _sidebar = new Panel { BackColor = Theme.Window, Dock = DockStyle.Left, Width = Theme.S(228) };
-            var sideDivider = new Panel { BackColor = Theme.Divider, Dock = DockStyle.Left, Width = 1 };
+            _sideDivider = new Panel { BackColor = Theme.Divider, Dock = DockStyle.Left, Width = 1 };
             _brandLbl = new InkLabel { Text = _manifest.ProductName, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
-            _searchBox = new TextBox { Font = Theme.Body, AccessibleName = Ui("ui.search.placeholder", "Search settings") };
+            _searchBox = new FluentTextBox
+            {
+                Font = Theme.Body,
+                PlaceholderText = Ui("ui.search.placeholder", "Search settings"),
+                AccessibleName = Ui("ui.search.placeholder", "Search settings"),
+            };
             _searchBox.TextChanged += (s, e) => RefreshSearchResults();
             _searchResults = new Panel { BackColor = Theme.Card, Visible = false, AutoScroll = true };
             _navContainer = new Panel { BackColor = Theme.Window, AutoScroll = true };
@@ -114,10 +122,19 @@ namespace Psylaunch.Shell
             var rightHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
             _header = new Panel { Dock = DockStyle.Top, Height = Theme.S(52), BackColor = Theme.Window };
             var hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Divider };
+            _btnBack = new FluentButton
+            {
+                Text = Ui("ui.nav.back", "Back"),
+                AccessibleName = Ui("ui.nav.back", "Back"),
+                Visible = false,
+            };
+            _btnBack.Width = _btnBack.IdealWidth(76);
+            _btnBack.Click += (s, e) => ShowPage("home");
             _headerTitle = new InkLabel { Text = Ui("ui.nav.home", "Home"), Font = Theme.Subtitle, Ink = Ink.Primary, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
             _btnRestore = new FluentButton { Text = Ui("ui.tab.restore_defaults", "Restore Defaults"), Visible = false };
             _btnRestore.Width = _btnRestore.IdealWidth(128);
             _btnRestore.Click += (s, e) => RestoreCurrentTabDefaults();
+            _header.Controls.Add(_btnBack);
             _header.Controls.Add(_headerTitle);
             _header.Controls.Add(_btnRestore);
             _header.Controls.Add(hdrLine);
@@ -132,7 +149,7 @@ namespace Psylaunch.Shell
             rightHost.Controls.Add(_header);
 
             Controls.Add(rightHost);
-            Controls.Add(sideDivider);
+            Controls.Add(_sideDivider);
             Controls.Add(_sidebar);
 
             _homePanel = new HomePanel(_manifest) { Dock = DockStyle.Fill };
@@ -195,17 +212,6 @@ namespace Psylaunch.Shell
 
         void BuildNavigationAndTabs()
         {
-            var homeNav = new NavItem
-            {
-                PageId = "home",
-                Text = Ui("ui.nav.home", "Home"),
-                Glyph = Theme.GlyphHome,
-                AccessibleName = Ui("ui.nav.home", "Home"),
-            };
-            homeNav.Click += (s, e) => ShowPage("home");
-            _navItems["home"] = homeNav;
-            _navContainer.Controls.Add(homeNav);
-
             foreach (var tab in _manifest.Tabs)
             {
                 string tid = tab.Id;
@@ -447,9 +453,13 @@ namespace Psylaunch.Shell
                 }
             }
 
+            _btnBack.Width = _btnBack.IdealWidth(76);
+            _btnBack.SetBounds(Theme.S(14), (_header.ClientSize.Height - _btnBack.Height) / 2, _btnBack.Width, _btnBack.Height);
             _btnRestore.SetBounds(_header.ClientSize.Width - _btnRestore.Width - Theme.S(18), (_header.ClientSize.Height - _btnRestore.Height) / 2, _btnRestore.Width, _btnRestore.Height);
-            int hdrW = Math.Max(Theme.S(100), (_btnRestore.Visible ? _btnRestore.Left : _header.ClientSize.Width) - Theme.S(30));
-            _headerTitle.SetBounds(Theme.S(18), 0, hdrW, _header.ClientSize.Height - 1);
+            int titleX = _btnBack.Visible ? _btnBack.Right + Theme.S(12) : Theme.S(18);
+            int titleRight = _btnRestore.Visible ? _btnRestore.Left - Theme.S(12) : _header.ClientSize.Width - Theme.S(18);
+            int hdrW = Math.Max(Theme.S(100), titleRight - titleX);
+            _headerTitle.SetBounds(titleX, 0, hdrW, _header.ClientSize.Height - 1);
             LayoutActivePage();
         }
 
@@ -502,11 +512,16 @@ namespace Psylaunch.Shell
         public void ShowPage(string pageId)
         {
             _activePage = pageId;
-            _homePanel.Visible = (pageId == "home");
+            bool isHome = pageId == "home";
+            _homePanel.Visible = isHome;
+            _sidebar.Visible = !isHome;
+            _sideDivider.Visible = !isHome;
+            _header.Visible = !isHome;
+            _btnBack.Visible = !isHome;
             foreach (var kv in _tabPages) kv.Value.Visible = (kv.Key == pageId);
             foreach (var kv in _navItems) { kv.Value.Selected = (kv.Key == pageId); kv.Value.Invalidate(); }
 
-            if (pageId == "home")
+            if (isHome)
             {
                 _headerTitle.Text = Ui("ui.nav.home", "Home");
                 _btnRestore.Visible = false;
@@ -655,11 +670,14 @@ namespace Psylaunch.Shell
 
         void OpenUpdateAction()
         {
+            if (_updateInProgress) return;
             var upd = _availableUpdate;
             if (upd == null) return;
             ReleaseAsset asset;
             if (CanSelfInstallUpdate(out asset))
             {
+                _updateInProgress = true;
+                _homePanel.SetUpdateBusy(true);
                 string dlPath = Path.Combine(_session.DataDir, "updates", asset.Name);
                 string installDir = AppDomain.CurrentDomain.BaseDirectory;
                 string dataDir = _session.DataDir;
@@ -684,7 +702,12 @@ namespace Psylaunch.Shell
                     catch (Exception ex)
                     {
                         if (IsDisposed || !IsHandleCreated) return;
-                        BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                        BeginInvoke((Action)(() =>
+                        {
+                            _updateInProgress = false;
+                            _homePanel.SetUpdateBusy(false);
+                            SetStatus(ex.Message);
+                        }));
                     }
                     finally
                     {
@@ -720,6 +743,13 @@ namespace Psylaunch.Shell
         void ShowOverflowMenu(Control anchor)
         {
             var menu = new ContextMenuStrip();
+            menu.Items.Add(Ui("ui.home.menu.settings", "Settings"), null, (s, e) =>
+            {
+                foreach (var tab in _manifest.Tabs)
+                {
+                    if (_session.IsVisible(tab.VisibleWhen)) { ShowPage(tab.Id); return; }
+                }
+            });
             menu.Items.Add(Ui("ui.home.menu.whats_new", "What's New"), null, (s, e) => OpenGuide());
             menu.Items.Add(Ui("ui.home.menu.problem_report", "Report a Problem"), null, (s, e) => GenerateProblemReport());
             menu.Items.Add(Ui("ui.home.menu.open_game_folder", "Open Game Folder"), null, (s, e) => OpenFolder(EffectiveGameDir()));

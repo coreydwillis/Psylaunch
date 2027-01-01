@@ -529,7 +529,7 @@ namespace Psylaunch.Shell
                         Step = captured.Step,
                         Getter = getter,
                         Setter = setter,
-                        IsVisible = () => captured.Visible,
+                        IsVisible = () => captured.Visible && !_session.IsControlHiddenBySimpleMode(captured.Id),
                         IsEnabled = () => captured.Enabled,
                     };
                     var card = ControlsFactory.Create(binding, _session, this, RefreshAll, OnControlAction, EffectiveGameDir, GameReady);
@@ -1314,7 +1314,7 @@ namespace Psylaunch.Shell
                 if (activeForm != this || _activePage == "home" || _manifest.Tabs.Count == 0) return;
                 var visibleTabs = new List<string>();
                 foreach (var t in _manifest.Tabs)
-                    if (_session.IsVisible(t.VisibleWhen)) visibleTabs.Add(t.Id);
+                    if (_session.IsVisible(t.VisibleWhen) && !_session.IsTabHiddenBySimpleMode(t.Id)) visibleTabs.Add(t.Id);
                 if (visibleTabs.Count == 0) return;
                 int idx = visibleTabs.IndexOf(_activePage);
                 if (idx < 0) idx = 0;

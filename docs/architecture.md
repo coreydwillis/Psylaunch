@@ -229,3 +229,20 @@ packaging/           Consumer templates for .exe, .dmg, .tar.xz and Flatpak/Flat
 tests/               Cross-OS parity fixtures (including mock-brain-tumbler and mock-dcote) and local psynet_server integration tests
 docs/                Architecture, migration guides and generated platform-difference tables
 ```
+
+## Simple Mode (`capabilities.simpleMode`)
+
+Consumers may opt into a framework-level **Simple Mode** (KISS) header toggle by declaring:
+
+```json
+"capabilities": {
+  "simpleMode": {
+    "enabled": true,
+    "default": false,
+    "hiddenTabs": ["graphics", "reshade", "compatibility", "cheats", "mods"],
+    "hiddenControls": []
+  }
+}
+```
+
+When enabled, all three native shells render a compact header toggle localized via `ui.simple_mode.label` and `ui.simple_mode.tooltip`, persisting the state under `ui.simpleMode` in `settings.json`. Activating Simple Mode hides tabs listed in `hiddenTabs` and controls listed in `hiddenControls` (including hosting controls, settings search results, controller `page_prev`/`page_next` navigation, and canonical `--dump-ui-tree` output) without clearing or modifying any saved values. If the active tab becomes hidden, the shell switches to the first remaining visible tab (or Home).

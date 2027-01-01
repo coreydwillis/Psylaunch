@@ -904,7 +904,7 @@ final class LauncherViewModel: ObservableObject {
             }
         case .pagePrev, .pageNext:
             guard !showingWhatsNew, !showingPrep, rebindDismissHandler == nil, activePage != "home" else { return }
-            let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) }.map { $0.id }
+            let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) && !session.isTabHiddenBySimpleMode($0.id) }.map { $0.id }
             guard !visibleTabs.isEmpty else { return }
             let idx = visibleTabs.firstIndex(of: activePage) ?? 0
             let step = action == .pagePrev ? -1 : 1

@@ -647,11 +647,11 @@ struct MainLauncherView: View {
 
     private var hostingTabView: some View {
         let sections = UITreeBuilder.synthesizeHostingSections(session: vm.session)
-            .filter { sec in sec.controls.contains { $0.visible } }
+            .filter { sec in sec.controls.contains { $0.visible && !vm.session.isControlHiddenBySimpleMode($0.id) } }
         return Form {
             ForEach(sections, id: \.id) { sec in
                 Section {
-                    ForEach(sec.controls.filter { $0.visible }, id: \.id) { c in
+                    ForEach(sec.controls.filter { $0.visible && !vm.session.isControlHiddenBySimpleMode($0.id) }, id: \.id) { c in
                         let desc = GenericControlDescriptor(
                             id: c.id,
                             type: c.type,

@@ -644,7 +644,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     action_id=None,
                     getter=getter,
                     setter=setter,
-                    is_visible=lambda vis=c["visible"]: bool(vis),
+                    is_visible=lambda vis=c["visible"], cid=c["id"]: bool(vis) and not self.session.is_control_hidden_by_simple_mode(cid),
                     is_enabled=lambda: True,
                 )
                 rc = build_control_widget(
@@ -945,13 +945,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.footer_row.set_subtitle(status_sub)
         self.footer_row.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION], [status_title, status_sub])
 
+        cur_page = self.stack.get_visible_child_name() or "home"
         first_vis = None
         active_hidden = False
         for tab in self.manifest.tabs:
             tab_vis = self.session.is_visible(tab.visible_when) and not self.session.is_tab_hidden_by_simple_mode(tab.id)
             if tab_vis and first_vis is None:
                 first_vis = tab.id
-            if tab.id == self._active_page and not tab_vis:
+            if tab.id == cur_page and not tab_vis:
                 active_hidden = True
             nav_row = self._nav_rows.get(tab.id)
             if nav_row is not None:
@@ -962,7 +963,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     g_widget.set_visible(tab_vis and self.session.is_visible(pred))
 
         if hasattr(self, "btn_simple_mode"):
-            self.btn_simple_mode.set_visible(self.session.simple_mode_supported() and self._active_page != "home")
+            self.btn_simple_mode.set_visible(self.session.simple_mode_supported() and cur_page != "home")
 
         for rc in self._rendered_controls.values():
             rc.refresh()
@@ -1199,7 +1200,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if action in ("page_prev", "page_next"):
             if win is not self or self.stack.get_visible_child_name() == "home" or not self.manifest.tabs:
                 return
-            tab_ids = [t.id for t in self.manifest.tabs if self.session.is_visible(t.visible_when)]
+            tab_ids = [t.id for t in self.manifest.tabs if self.session.is_visible(t.visible_when) and not self.session.is_tab_hidden_by_simple_mode(t.id)]
             if not tab_ids:
                 return
             cur = self.stack.get_visible_child_name()

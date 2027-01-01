@@ -449,7 +449,7 @@ public enum UITreeBuilder {
 
         var tabsOut: [[String: Any]] = []
         for tab in manifest.tabs {
-            let tabVis = session.isVisible(tab.visibleWhen)
+            let tabVis = session.isVisible(tab.visibleWhen) && !session.isTabHiddenBySimpleMode(tab.id)
             navItems.append([
                 "id": tab.id,
                 "title": tab.title,
@@ -475,7 +475,7 @@ public enum UITreeBuilder {
                             type: c.type, value: val, choices: c.choices,
                             unit: c.unit, buttonLabel: c.buttonLabel, uiStrings: ui
                         )
-                        let vis = tabVis && sec.visible && c.visible
+                        let vis = tabVis && sec.visible && c.visible && !session.isControlHiddenBySimpleMode(c.id)
                         ctrlsOut.append([
                             "id": c.id,
                             "type": c.type,
@@ -540,7 +540,7 @@ public enum UITreeBuilder {
                     let secVis = tabVis && session.isVisible(sec.visibleWhen)
                     var ctrlsOut: [[String: Any]] = []
                     for ctrl in sec.controls {
-                        let ctrlVis = secVis && session.isVisible(ctrl.visibleWhen)
+                        let ctrlVis = secVis && session.isVisible(ctrl.visibleWhen) && !session.isControlHiddenBySimpleMode(ctrl.id)
                         let enabled = session.isControlEnabled(ctrl)
                         let val = normalizeControlValue(
                             type: ctrl.type, raw: session.getValue(ctrl.id), builtinAction: ctrl.builtinAction,

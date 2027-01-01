@@ -273,7 +273,7 @@ class MockConsumerContractTests(unittest.TestCase):
                     # Navigate to hidden-when-simple tab, then enable simple_mode
                     win.show_page("graphics")
                     self.assertEqual(win.stack.get_visible_child_name(), "graphics")
-                    session.set_value("simple_mode", True)
+                    session.set_simple_mode(True)
                     win._refresh_all()
                     # Active hidden tab must redirect away from graphics
                     self.assertNotEqual(win.stack.get_visible_child_name(), "graphics")

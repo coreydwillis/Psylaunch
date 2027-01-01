@@ -243,11 +243,7 @@ public final class DiscordJoinListener {
         guard let handshake = try? JoinIpc.encodeDiscordFrame(opcode: JoinIpc.discordOpHandshake, payload: ["v": 1, "client_id": appId]) else {
             return false
         }
-        let sent = handshake.withUnsafeBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return send(fd, base, handshake.count, 0)
-        }
-        guard sent == handshake.count else { return false }
+        guard sendAll(fd: fd, data: handshake) else { return false }
 
         var buf = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
@@ -272,9 +268,7 @@ public final class DiscordJoinListener {
                 }
                 if decoded.opcode == JoinIpc.discordOpPing {
                     if let pong = try? JoinIpc.encodeDiscordFrame(opcode: JoinIpc.discordOpPong, payload: decoded.payload) {
-                        _ = pong.withUnsafeBytes { ptr in
-                            send(fd, ptr.baseAddress, pong.count, 0)
-                        }
+                        if !sendAll(fd: fd, data: pong) { return true }
                     }
                     continue
                 }
@@ -287,9 +281,7 @@ public final class DiscordJoinListener {
                             opcode: JoinIpc.discordOpFrame,
                             payload: ["cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "nonce": UUID().uuidString]
                         ) {
-                            _ = sub.withUnsafeBytes { ptr in
-                                send(fd, ptr.baseAddress, sub.count, 0)
-                            }
+                            if !sendAll(fd: fd, data: sub) { return true }
                         }
                     }
                     if let invite = JoinIpc.parseDiscordActivityJoin(decoded.payload, allowedSchemes: allowedSchemes) {
@@ -299,5 +291,23 @@ public final class DiscordJoinListener {
             }
         }
         return true
+    }
+
+    private func sendAll(fd: Int32, data: Data) -> Bool {
+        return data.withUnsafeBytes { ptr -> Bool in
+            guard let base = ptr.baseAddress else { return false }
+            var sent = 0
+            while sent < data.count {
+                let n = send(fd, base.advanced(by: sent), data.count - sent, 0)
+                if n > 0 {
+                    sent += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
     }
 }

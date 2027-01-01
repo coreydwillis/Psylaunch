@@ -15,6 +15,8 @@ namespace Psylaunch.Shell
         readonly FluentButton _btnPlayStation;
         readonly ControllerDiagramCanvas _canvas;
 
+        public Control FocusTarget { get { return _btnXbox; } }
+
         public bool PlayStation
         {
             get { return _playstation; }

@@ -520,7 +520,7 @@ namespace Psylaunch.Shell
                 string curStyle = Convert.ToString(binding.Getter(), CultureInfo.InvariantCulture) ?? "";
                 bool defaultPs = string.Equals(curStyle, "playstation", StringComparison.OrdinalIgnoreCase);
                 var diag = new ControllerDiagramControl(binding.Title, ui, binding.Callouts, defaultPs);
-                return new RowCard(binding, diag, new List<Control>(), diag, null, ui, session.DataDir, gameDirFn, gameReadyFn);
+                return new RowCard(binding, diag, new List<Control> { diag.FocusTarget }, diag, null, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
             return new RowCard(binding, null, new List<Control>(), null, null, ui, session.DataDir, gameDirFn, gameReadyFn);

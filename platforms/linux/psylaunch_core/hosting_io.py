@@ -103,7 +103,10 @@ def export_hosting_setup_bytes(
         room_code=room_code,
         password=password,
     )
-    return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(raw) > HOSTING_SETUP_MAX_BYTES:
+        raise ValueError("exceeds_64kb")
+    return raw
 
 
 def import_hosting_setup(manifest: ResolvedManifest, raw_bytes: bytes) -> HostingImportResult:

@@ -485,7 +485,8 @@ namespace Psylaunch
                         var ctrlsOut = new List<object>();
                         foreach (var c in sec.Controls)
                         {
-                            object val = NormalizeControlValue(c.Type, c.Value, c.BuiltinAction, session.DataDir, session.GameDir, ready);
+                            object rawVal = string.Equals(c.Id, "hosting_room_code", StringComparison.Ordinal) ? (object)"" : c.Value;
+                            object val = NormalizeControlValue(c.Type, rawVal, c.BuiltinAction, session.DataDir, session.GameDir, ready);
                             string fmt = FormatControlValue(c.Type, val, c.Choices, c.Unit, c.ButtonLabel, manifest.UiStrings);
                             bool vis = tabVis && sec.Visible && c.Visible;
                             ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)

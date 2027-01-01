@@ -417,9 +417,10 @@ def build_ui_tree(
             for sec in synthesize_hosting_sections(session):
                 ctrls_out: list[dict[str, Any]] = []
                 for c in sec["controls"]:
+                    raw_val = "" if c["id"] == "hosting_room_code" else c["value"]
                     val = normalize_control_value(
                         c["type"],
-                        c["value"],
+                        raw_val,
                         builtin_action=c["builtin_action"],
                         data_dir=session.data_dir,
                         game_dir=session.game_dir,

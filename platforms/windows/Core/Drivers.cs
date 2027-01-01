@@ -1233,10 +1233,11 @@ namespace Psylaunch
         public int GetHostingPort()
         {
             object val = JsonStore.Get("hosting.port", 27777);
-            if (MiniJson.IsNumber(val))
+            if (MiniJson.IsNumber(val) && !(val is bool))
             {
-                int p = Convert.ToInt32(val, CultureInfo.InvariantCulture);
-                if (p >= 1 && p <= 65535) return p;
+                double d = Convert.ToDouble(val, CultureInfo.InvariantCulture);
+                if (!double.IsNaN(d) && !double.IsInfinity(d) && d >= 1 && d <= 65535)
+                    return (int)Math.Round(d);
             }
             return 27777;
         }

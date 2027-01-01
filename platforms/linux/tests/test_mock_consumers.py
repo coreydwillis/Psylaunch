@@ -234,6 +234,8 @@ class MockConsumerContractTests(unittest.TestCase):
             from gi.repository import Adw, Gtk  # noqa: F401
         except (ImportError, ValueError):
             self.skipTest("GTK 4 bindings not available")
+        if not Gtk.init_check():
+            self.skipTest("GTK 4 display not available")
 
         from psylaunch_gtk.window import PsylaunchWindow
 

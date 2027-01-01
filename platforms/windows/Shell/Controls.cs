@@ -1017,6 +1017,7 @@ namespace Psylaunch.Shell
         internal static class GamepadPoller
         {
             public static bool IsCapturingRebind;
+            public static bool Disabled;
 
             [StructLayout(LayoutKind.Sequential)]
             struct JoyInfoEx
@@ -1061,6 +1062,8 @@ namespace Psylaunch.Shell
 
             public static ControllerState PollControllerState()
             {
+                if (Disabled)
+                    return new ControllerState(false, new HashSet<string>(StringComparer.Ordinal), 0.0, 0.0, "none", "");
                 ControllerState xState;
                 List<string> xCanon;
                 if (GamepadHid.TryPollXInput(out xState, out xCanon))
@@ -1142,6 +1145,8 @@ namespace Psylaunch.Shell
 
             public static List<string> GetPressedButtons()
             {
+                if (Disabled)
+                    return new List<string>();
                 ControllerState xState;
                 List<string> xCanon;
                 if (GamepadHid.TryPollXInput(out xState, out xCanon) && xCanon.Count > 0)

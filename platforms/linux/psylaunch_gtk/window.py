@@ -2179,13 +2179,39 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _build_dialog_for_snapshot(self, dlg_name: str) -> Gtk.Window:
         if dlg_name == "rebind":
+            from psylaunch_core.input_names import default_bindings_map
             from psylaunch_core.manifest import RebindActionSpec
             from .controls import ControlBinding, _open_rebind_dialog
 
-            snap_actions = (
-                RebindActionSpec(id="jump", label="Jump", group="movement", allowed_devices=("keyboard", "mouse", "wheel", "gamepad"), default_bindings={"keyboard": "Space", "gamepad": "GamepadSouth"}),
-                RebindActionSpec(id="interact", label="Interact", group="movement", allowed_devices=("keyboard", "mouse"), default_bindings={"keyboard": "KeyE"}),
-            )
+            snap_actions: tuple[RebindActionSpec, ...] = ()
+            for tab in self.manifest.tabs:
+                for sec in tab.sections:
+                    for ctrl in sec.controls:
+                        if ctrl.type == "rebind_table" and ctrl.actions:
+                            snap_actions = tuple(ctrl.actions[:4])
+                            break
+                    if snap_actions:
+                        break
+                if snap_actions:
+                    break
+            if not snap_actions:
+                snap_actions = (
+                    RebindActionSpec(
+                        id="primary",
+                        label=self.ui["ui.rebind.keyboard_slot"],
+                        group="movement",
+                        allowed_devices=("keyboard", "mouse", "wheel", "gamepad"),
+                        default_bindings={"keyboard": "Space", "gamepad": "GamepadSouth"},
+                    ),
+                    RebindActionSpec(
+                        id="secondary",
+                        label=self.ui["ui.rebind.gamepad_slot"],
+                        group="movement",
+                        allowed_devices=("keyboard", "mouse"),
+                        default_bindings={"keyboard": "KeyE"},
+                    ),
+                )
+            defaults_map = default_bindings_map(snap_actions)
             binding = ControlBinding(
                 id="snapshot_rebind",
                 type="rebind_table",
@@ -2202,7 +2228,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 builtin_action=None,
                 action_id=None,
                 actions=snap_actions,
-                getter=lambda: {"jump": {"keyboard": "Space", "gamepad": "GamepadSouth"}, "interact": {"keyboard": "KeyE"}},
+                getter=lambda: defaults_map,
                 setter=lambda _v: None,
                 is_visible=lambda: True,
                 is_enabled=lambda: True,

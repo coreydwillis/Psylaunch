@@ -188,6 +188,7 @@ namespace Psylaunch.Shell
             _homePanel.FileDropped += HandleSelectedSource;
             _contentHost.Controls.Add(_homePanel);
 
+            ControlsFactory.GamepadPoller.Disabled = IsSnapshotOrDump();
             BuildNavigationAndTabs();
 
             _procTimer.Tick += (s, e) => PollGameProcess();
@@ -1960,27 +1961,59 @@ namespace Psylaunch.Shell
         {
             if (name == "rebind")
             {
-                var snapActions = new List<RebindActionSpec>
+                var snapActions = new List<RebindActionSpec>();
+                if (_manifest.Tabs != null)
                 {
-                    new RebindActionSpec
+                    foreach (var tab in _manifest.Tabs)
                     {
-                        Id = "jump",
-                        Label = "Jump",
+                        if (tab.Sections == null) continue;
+                        foreach (var sec in tab.Sections)
+                        {
+                            if (sec.Controls == null) continue;
+                            foreach (var ctrl in sec.Controls)
+                            {
+                                if (ctrl.Type == "rebind_table" && ctrl.Actions != null && ctrl.Actions.Count > 0)
+                                {
+                                    int take = Math.Min(4, ctrl.Actions.Count);
+                                    for (int i = 0; i < take; i++)
+                                        snapActions.Add(ctrl.Actions[i]);
+                                    break;
+                                }
+                            }
+                            if (snapActions.Count > 0) break;
+                        }
+                        if (snapActions.Count > 0) break;
+                    }
+                }
+                if (snapActions.Count == 0)
+                {
+                    snapActions.Add(new RebindActionSpec
+                    {
+                        Id = "primary",
+                        Label = Ui("ui.rebind.keyboard_slot"),
                         Group = "movement",
                         AllowedDevices = new List<string> { "keyboard", "mouse", "wheel", "gamepad" },
                         DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "Space" }, { "gamepad", "GamepadSouth" } },
                         AllowEmpty = true,
-                    },
-                    new RebindActionSpec
+                    });
+                    snapActions.Add(new RebindActionSpec
                     {
-                        Id = "interact",
-                        Label = "Interact",
+                        Id = "secondary",
+                        Label = Ui("ui.rebind.gamepad_slot"),
                         Group = "movement",
                         AllowedDevices = new List<string> { "keyboard", "mouse" },
                         DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "KeyE" } },
                         AllowEmpty = true,
-                    },
-                };
+                    });
+                }
+                var defaultsRaw = InputNames.DefaultBindingsMap(snapActions);
+                var defaultsBoxed = new Dictionary<string, object>(StringComparer.Ordinal);
+                foreach (var kv in defaultsRaw)
+                {
+                    var inner = new Dictionary<string, object>(StringComparer.Ordinal);
+                    foreach (var skv in kv.Value) inner[skv.Key] = skv.Value;
+                    defaultsBoxed[kv.Key] = inner;
+                }
                 var binding = new ShellControlBinding
                 {
                     Id = "snapshot_rebind",
@@ -1990,11 +2023,7 @@ namespace Psylaunch.Shell
                     ButtonLabel = Ui("ui.rebind.configure"),
                     Actions = snapActions,
                     Presets = new List<RebindPresetSpec>(),
-                    Getter = () => new Dictionary<string, object>(StringComparer.Ordinal)
-                    {
-                        { "jump", new Dictionary<string, object>(StringComparer.Ordinal) { { "keyboard", "Space" }, { "gamepad", "GamepadSouth" } } },
-                        { "interact", new Dictionary<string, object>(StringComparer.Ordinal) { { "keyboard", "KeyE" } } },
-                    },
+                    Getter = () => defaultsBoxed,
                     Setter = _ => { },
                 };
                 return ControlsFactory.BuildRebindDialog(this, binding, _manifest.UiStrings, () => { }, () => _session.ActivePromptStyle());

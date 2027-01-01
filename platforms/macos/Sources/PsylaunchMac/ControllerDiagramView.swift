@@ -24,6 +24,15 @@ struct ControllerDiagramView: View {
     let activeLayoutBinding: String
     @State private var selectedLayout: String
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.self) private var environment
+
+    private var selectedPillForeground: Color {
+        let resolved = Color.accentColor.resolve(in: environment)
+        let luminance = 0.2126 * Double(resolved.linearRed)
+            + 0.7152 * Double(resolved.linearGreen)
+            + 0.0722 * Double(resolved.linearBlue)
+        return luminance > 0.35 ? .black : .white
+    }
 
     init(
         title: String,
@@ -137,7 +146,7 @@ struct ControllerDiagramView: View {
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .foregroundStyle(lay == opt ? Color.white : Color.primary)
+                                    .foregroundStyle(lay == opt ? selectedPillForeground : Color.primary)
                                     .background(
                                         RoundedRectangle(cornerRadius: 6)
                                             .fill(lay == opt ? Color.accentColor : Color.primary.opacity(dark ? 0.14 : 0.08))

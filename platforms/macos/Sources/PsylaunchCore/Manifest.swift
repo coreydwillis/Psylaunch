@@ -669,7 +669,7 @@ public enum ManifestLoader {
                     var callouts: [String: String] = [:]
                     if let rawCallouts = merged["callouts"] as? [String: String] {
                         for (ck, cv) in rawCallouts {
-                            let (cval, ckws) = stringEntry(cv, strings: strings, stdStrings: stdStrings, allowStd: allowStd)
+                            let (cval, ckws) = stringEntry(cv, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd)
                             kws.append(contentsOf: ckws)
                             callouts[ck] = cval
                         }

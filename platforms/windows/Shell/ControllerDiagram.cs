@@ -144,7 +144,7 @@ namespace Psylaunch.Shell
 
             Func<float, float, PointF> P = (x, y) => new PointF(cx + x * scale, cy + y * scale);
 
-            bool dark = Theme.IsDark;
+            bool dark = Theme.Dark;
             Color bodyTop = dark ? Color.FromArgb(62, 62, 74) : Color.FromArgb(246, 247, 251);
             Color bodyBot = dark ? Color.FromArgb(36, 36, 44) : Color.FromArgb(218, 222, 232);
             Color bodyStroke = dark ? Color.FromArgb(108, 108, 126) : Color.FromArgb(156, 162, 178);

@@ -1830,6 +1830,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         except OSError as exc:
             self._launch_state = "idle"
             self._active_launch_mode = "default"
+            try:
+                PsyNetFiles.delete_session(self.session.data_dir)
+            except Exception:
+                pass
             self._set_status(str(exc))
             self._refresh_all()
             return

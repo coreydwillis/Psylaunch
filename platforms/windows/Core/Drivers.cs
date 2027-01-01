@@ -1852,7 +1852,7 @@ namespace Psylaunch
                     if (quote != '\0')
                     {
                         if (ch == quote) quote = '\0';
-                        else if (ch == '\\' && quote == '"' && i + 1 < text.Length) { i++; cur.Append(text[i]); }
+                        else if (ch == '\\' && quote == '"' && i + 1 < text.Length && text[i + 1] == '"') { i++; cur.Append('"'); }
                         else cur.Append(ch);
                     }
                     else if (ch == '"' || ch == '\'')
@@ -1868,12 +1868,6 @@ namespace Psylaunch
                             cur.Length = 0;
                             hasTok = false;
                         }
-                    }
-                    else if (ch == '\\' && i + 1 < text.Length)
-                    {
-                        i++;
-                        cur.Append(text[i]);
-                        hasTok = true;
                     }
                     else
                     {

@@ -1875,12 +1875,22 @@ namespace Psylaunch.Shell
                 };
                 foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
                 _gameProc = Process.Start(psi);
+                if (_gameProc == null)
+                {
+                    _launchState = "idle";
+                    try { PsyNetFiles.DeleteSession(_session.DataDir); }
+                    catch (Exception) { }
+                    RefreshAll();
+                    return;
+                }
                 _launchState = "running";
                 _procTimer.Start();
             }
             catch (Exception ex)
             {
                 _launchState = "idle";
+                try { PsyNetFiles.DeleteSession(_session.DataDir); }
+                catch (Exception) { }
                 SetStatus(ex.Message);
             }
             RefreshAll();

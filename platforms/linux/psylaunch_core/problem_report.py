@@ -12,7 +12,7 @@ from .manifest import ResolvedManifest, resolve_safe_path
 _DEFAULT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([\\/]+(?:Users|home|run[\\/]+media|media)[\\/]+)[^\\/]+", re.IGNORECASE), "(user)"),
     (re.compile(r"()\b[a-z][a-z0-9+.-]*://(?:join|invite|room)/\S+", re.IGNORECASE), "<INVITE>"),
-    (re.compile(r"()\b(?!https?://)[a-z][a-z0-9+.-]*://[^\s/]+/[A-Za-z0-9_-]{3,32}(?:#\S+)?", re.IGNORECASE), "<INVITE>"),
+    (re.compile(r"()\b(?!https?://)[a-z][a-z0-9+.-]*://[^\s/]+/[A-Za-z0-9_-]{1,32}(?:#\S+)?", re.IGNORECASE), "<INVITE>"),
     (re.compile(r"()(?<![\w-])[\w-]{2,32}@[\w.-]+:\d{1,5}(?:#\S+)?", re.IGNORECASE), "<INVITE>"),
     (re.compile(r"()\bPSY(?:-[0-9A-F]{4}){3}\b", re.IGNORECASE), "<INVITE>"),
     (re.compile(r"()\b(?:https?://)?(?:discord\.gg|discord(?:app)?\.com/invite|discord-\d+:/)/\S+", re.IGNORECASE), "<INVITE>"),

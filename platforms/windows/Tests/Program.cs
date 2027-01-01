@@ -1798,6 +1798,16 @@ namespace PsylaunchTests
                 });
                 controls.Add(new Dictionary<string, object>
                 {
+                    { "id", "w1_win_dir" }, { "type", "text" }, { "titleKey", "tab.display" }, { "default", "" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "argTemplate", "--dir \"{value}\"" } } },
+                });
+                controls.Add(new Dictionary<string, object>
+                {
+                    { "id", "w1_win_file" }, { "type", "text" }, { "titleKey", "tab.display" }, { "default", "" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "argTemplate", "--file {value}" } } },
+                });
+                controls.Add(new Dictionary<string, object>
+                {
                     { "id", "w1_short_secret" }, { "type", "secret" }, { "titleKey", "tab.display" }, { "default", "" },
                     { "bind", new Dictionary<string, object> { { "driver", "launch_plan" }, { "env", "W1_PIN" } } },
                 });
@@ -1815,9 +1825,13 @@ namespace PsylaunchTests
                 Directory.CreateDirectory(gameDir);
                 var sess = new RuntimeSession(m2, dataDir, gameDir);
                 sess.SetValue("w1_multi_arg", "1920x1080");
+                sess.SetValue("w1_win_dir", @"C:\Games\My Game");
+                sess.SetValue("w1_win_file", @"C:\Games\game.exe");
                 sess.SetValue("w1_short_secret", "ab");
                 var plan = sess.AssembleLaunchPlan(null);
                 Assert(plan.Args.Contains("--res") && plan.Args.Contains("1920x1080") && plan.Args.Contains("--about"), "argTemplate split");
+                Assert(plan.Args.Contains("--dir") && plan.Args.Contains(@"C:\Games\My Game"), "quoted Windows path preserved");
+                Assert(plan.Args.Contains("--file") && plan.Args.Contains(@"C:\Games\game.exe"), "unquoted Windows path preserved");
 
                 sess.SetValue("w1_adapter_json", "before");
                 var failing = new GameAdapterRunner(new List<string> { "nonexistent_psylaunch_adapter_bin_xyz" }, copyDir, "windows", "native");

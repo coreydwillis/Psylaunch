@@ -709,7 +709,12 @@ final class LauncherViewModel: ObservableObject {
                 self?.bump()
             }
         }
-        try proc.run()
+        do {
+            try proc.run()
+        } catch {
+            _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup)
+            throw error
+        }
         gameProcess = proc
         launchState = .running
         bump()

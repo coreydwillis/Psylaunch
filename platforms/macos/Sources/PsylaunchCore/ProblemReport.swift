@@ -7,7 +7,7 @@ public enum ProblemReportGenerator {
     private static let defaultRules: [(NSRegularExpression, String)] = [
         (try! NSRegularExpression(pattern: "([\\\\/]+(?:Users|home|run[\\\\/]+media|media)[\\\\/]+)[^\\\\/]+", options: [.caseInsensitive]), "(user)"),
         (try! NSRegularExpression(pattern: "()\\b[a-z][a-z0-9+.-]*://(?:join|invite|room)/\\S+", options: [.caseInsensitive]), "<INVITE>"),
-        (try! NSRegularExpression(pattern: "()\\b(?!https?://)[a-z][a-z0-9+.-]*://[^\\s/]+/[A-Za-z0-9_-]{3,32}(?:#\\S+)?", options: [.caseInsensitive]), "<INVITE>"),
+        (try! NSRegularExpression(pattern: "()\\b(?!https?://)[a-z][a-z0-9+.-]*://[^\\s/]+/[A-Za-z0-9_-]{1,32}(?:#\\S+)?", options: [.caseInsensitive]), "<INVITE>"),
         (try! NSRegularExpression(pattern: "()(?<![\\w-])[\\w-]{2,32}@[\\w.-]+:\\d{1,5}(?:#\\S+)?", options: [.caseInsensitive]), "<INVITE>"),
         (try! NSRegularExpression(pattern: "()\\bPSY(?:-[0-9A-F]{4}){3}\\b", options: [.caseInsensitive]), "<INVITE>"),
         (try! NSRegularExpression(pattern: "()\\b(?:https?://)?(?:discord\\.gg|discord(?:app)?\\.com/invite|discord-\\d+:/)/\\S+", options: [.caseInsensitive]), "<INVITE>"),

@@ -17,7 +17,7 @@ namespace Psylaunch
         static readonly KeyValuePair<Regex, string>[] DefaultRules = {
             new KeyValuePair<Regex, string>(new Regex(@"([\\/]+(?:Users|home|run[\\/]+media|media)[\\/]+)[^\\/]+", RegexOptions.IgnoreCase | RegexOptions.Compiled), "(user)"),
             new KeyValuePair<Regex, string>(new Regex(@"()\b[a-z][a-z0-9+.-]*://(?:join|invite|room)/\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled), "<INVITE>"),
-            new KeyValuePair<Regex, string>(new Regex(@"()\b(?!https?://)[a-z][a-z0-9+.-]*://[^\s/]+/[A-Za-z0-9_-]{3,32}(?:#\S+)?", RegexOptions.IgnoreCase | RegexOptions.Compiled), "<INVITE>"),
+            new KeyValuePair<Regex, string>(new Regex(@"()\b(?!https?://)[a-z][a-z0-9+.-]*://[^\s/]+/[A-Za-z0-9_-]{1,32}(?:#\S+)?", RegexOptions.IgnoreCase | RegexOptions.Compiled), "<INVITE>"),
             new KeyValuePair<Regex, string>(new Regex(@"()(?<![\w-])[\w-]{2,32}@[\w.-]+:\d{1,5}(?:#\S+)?", RegexOptions.IgnoreCase | RegexOptions.Compiled), "<INVITE>"),
             new KeyValuePair<Regex, string>(new Regex(@"()\bPSY(?:-[0-9A-F]{4}){3}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "<INVITE>"),
             new KeyValuePair<Regex, string>(new Regex(@"()\b(?:https?://)?(?:discord\.gg|discord(?:app)?\.com/invite|discord-\d+:/)/\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled), "<INVITE>"),

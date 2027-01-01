@@ -289,8 +289,11 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: inlineURL, encoding: .utf8), ic["expectedAfterVsyncFalse"])
 
             let badIniURL = td.appendingPathComponent("bad.ini")
-            try Data([0xFF, 0xFE]).write(to: badIniURL)
-            XCTAssertThrowsError(try IniDriver(url: badIniURL))
+            var lossyBytes = Data([0xFF, 0xFE])
+            lossyBytes.append(Data("\n[Display]\nVSync=1\n".utf8))
+            try lossyBytes.write(to: badIniURL)
+            let badDrv = try IniDriver(url: badIniURL)
+            XCTAssertEqual(badDrv.getRaw(section: "Display", key: "VSync"), "1")
 
             let storeURL = td.appendingPathComponent("settings.json")
             try "{\"schemaVersion\":1,\"display.fpsCap\":144}\n".write(to: storeURL, atomically: true, encoding: .utf8)

@@ -107,7 +107,7 @@ def handle_run_action(req: dict) -> dict:
 
 
 def handle_list_prompt_packs(req: dict) -> dict:
-    return _ok({"packs": [{"id": "xbox", "label": "Xbox"}, {"id": "playstation", "label": "PlayStation"}]})
+    return _ok({"packs": [{"value": "xbox", "label": "Xbox"}, {"value": "playstation", "label": "PlayStation"}]})
 
 
 def handle_list_local_rooms(req: dict) -> dict:

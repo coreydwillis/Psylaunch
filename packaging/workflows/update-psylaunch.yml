@@ -1,0 +1,62 @@
+name: Update Psylaunch
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-psylaunch:
+    name: Check for new Psylaunch release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check latest Psylaunch release and update psylaunch.lock.json
+        id: upd
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST=$(gh release list -R coreydwillis/Psylaunch --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')
+          if [ -z "$LATEST" ]; then
+            echo "No published Psylaunch releases found."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CURRENT=$(python3 -c 'import json; print(json.load(open("psylaunch.lock.json"))["version"])')
+          TARGET="${LATEST#v}"
+          if [ "$CURRENT" = "$TARGET" ]; then
+            echo "Already on latest Psylaunch $TARGET."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 .psylaunch/tools/psylaunch_fetch.py update --version "$TARGET" --lock psylaunch.lock.json
+          python3 .psylaunch/tools/psylaunch_fetch.py fetch --lock psylaunch.lock.json --dest .psylaunch --release
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "version=$TARGET" >> "$GITHUB_OUTPUT"
+      - name: Open or update single draft PR
+        if: steps.upd.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="chore/update-psylaunch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add psylaunch.lock.json
+          git commit -m "Update Psylaunch to ${{ steps.upd.outputs.tag }}"
+          git push -f origin "$BRANCH"
+          EXISTING=$(gh pr list --state open --head "$BRANCH" --json number --jq '.[0].number // empty')
+          NOTES=$(gh release view "${{ steps.upd.outputs.tag }}" -R coreydwillis/Psylaunch --json body --jq '.body')
+          BODY="Updates \`psylaunch.lock.json\` to \`${{ steps.upd.outputs.tag }}\`.
+
+$NOTES"
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "Update Psylaunch to ${{ steps.upd.outputs.tag }}" --body "$BODY"
+          else
+            gh pr create --draft --head "$BRANCH" --title "Update Psylaunch to ${{ steps.upd.outputs.tag }}" --body "$BODY"
+          fi

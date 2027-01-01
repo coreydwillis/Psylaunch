@@ -1564,14 +1564,24 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     path = gfile.get_path() if gfile else None
                     if not path:
                         return
+                    extras = self.session.collect_secret_map() if include_secrets else {}
                     doc = export_hosting_setup(
                         self.manifest,
                         ctx,
                         include_secrets=include_secrets,
-                        room_code=self.session.get_hosting_room_code(),
-                        password=self.session.get_hosting_password(),
+                        room_code=extras.get("hosting_room_code", ""),
+                        password=extras.get("hosting_password", ""),
                     )
-                    Path(path).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.chmod(path, 0o600)
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            fh.write(json.dumps(doc, indent=2) + "\n")
+                    except Exception:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
                 except Exception:
                     pass
 

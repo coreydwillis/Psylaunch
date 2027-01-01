@@ -77,7 +77,7 @@ public enum HostingIO {
         password: String = ""
     ) -> [String: Any] {
         let (fmt, version) = exportMeta(manifest: manifest)
-        let allowedKeys = Set(manifest.hosting.rules.map { $0.key })
+        let allowedKeys = Set((manifest.hosting?.rules ?? []).map { $0.key })
         let rulesIn = (hostingState["rules"] as? [String: Any]) ?? [:]
         var cleanRules: [String: Any] = [:]
         for (k, v) in rulesIn {
@@ -116,10 +116,10 @@ public enum HostingIO {
         }
 
         var skipped: [String] = []
-        let validModes = Set(manifest.hosting.modes.map { $0.id })
-        let validWorlds = Set(manifest.hosting.worlds.map { $0.id })
+        let validModes = Set((manifest.hosting?.modes ?? []).map { $0.id })
+        let validWorlds = Set((manifest.hosting?.worlds ?? []).map { $0.id })
         var rulesByKey: [String: HostingRuleSpec] = [:]
-        for r in manifest.hosting.rules { rulesByKey[r.key] = r }
+        for r in (manifest.hosting?.rules ?? []) { rulesByKey[r.key] = r }
 
         var mode: String? = nil
         if let mv = doc["mode"] {
@@ -182,11 +182,12 @@ public enum HostingIO {
                         if let b = v as? Bool { rulesOut[k] = b }
                         else { skipped.append("rules.\(k)") }
                     case "choice":
-                        let allowedVals = Set(spec.choices.map { $0.value })
+                        let allowedVals = Set(spec.choices.map { String(describing: $0.value) })
                         if let s = v as? String, (allowedVals.isEmpty || allowedVals.contains(s)) { rulesOut[k] = s }
                         else { skipped.append("rules.\(k)") }
                     case "number":
-                        if let d = JsonValues.asDouble(v) {
+                        if !(v is Bool), let num = v as? NSNumber {
+                            let d = num.doubleValue
                             var ok = true
                             if let minV = spec.minValue, d < minV { ok = false }
                             if let maxV = spec.maxValue, d > maxV { ok = false }

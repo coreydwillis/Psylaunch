@@ -449,11 +449,17 @@ namespace Psylaunch.Shell
                 root.BackColor = InputActive;
                 root.ForeColor = Text;
             }
+            else if (root is InfoBar)
+            {
+                root.BackColor = InfoBack;
+            }
             else if (root is Panel && !(root is RowCard))
             {
                 // Panels whose colors were set explicitly at creation (Window/Card/Divider)
-                // are handled by the caller's role map; sub-panels inside RowCard stay Card.
+                // are handled by the caller's role map; sub-panels inside RowCard stay Card,
+                // and ordered-list rows nested inside a RowCard sub-panel stay CardLit.
                 if (root.Parent is RowCard) root.BackColor = Card;
+                else if (root.Parent != null && root.Parent.Parent is RowCard) root.BackColor = CardLit;
             }
             foreach (Control child in root.Controls)
                 RefreshControls(child);

@@ -416,6 +416,54 @@ class Phase3LifecycleTests(unittest.TestCase):
             mgr_bad.state_path.write_text("{truncated", encoding="utf-8")
             self.assertEqual(mgr_bad.on_startup_check(), "rollback_failed")
 
+    def test_launcher_state_settings_persistence_and_play_nonzero(self) -> None:
+        from psylaunch_core import LauncherState, RuntimeSession
+
+        manifest = load_manifest(ROOT / "demo-game", platform="linux", std_catalog_path=STD_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            (game_dir / "skyline_data.pak").write_bytes(b"")
+
+            session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir)
+            session.set_game_dir(game_dir)
+            session.set_value("show_fps", True)
+            session.set_value("appearance", "dark")
+            session.set_value("update_channel", "prerelease")
+
+            reloaded = RuntimeSession(manifest, data_dir=data_dir, game_dir=Path(LauncherState(data_dir).game_dir))
+            self.assertEqual(reloaded.game_dir, game_dir.resolve())
+            self.assertTrue(reloaded.get_value("show_fps"))
+            self.assertEqual(reloaded.get_value("appearance"), "dark")
+            self.assertEqual(reloaded.get_value("update_channel"), "prerelease")
+
+            self.assertTrue(reloaded.restore_tab_defaults("display"))
+            self.assertFalse(reloaded.get_value("show_fps"))
+
+            # Nonzero --play exit does not roll back when on_launched marked healthy
+            from psylaunch_gtk.__main__ import run_headless_play
+
+            mgr = UpdateTransactionManager(data_dir)
+            mgr.record_pending_boot_verify(version="v2.0.0", install_path=Path(td) / "app", backup_path=Path(td) / "bak", max_boot_attempts=2)
+            self.assertEqual(mgr.on_startup_check(), "verifying")
+            from psylaunch_core import LaunchPlan
+            orig_assemble = reloaded.assemble_launch_plan
+            reloaded.assemble_launch_plan = lambda _r=None: LaunchPlan(  # type: ignore[method-assign]
+                executable="/bin/sh",
+                args=["-c", "exit 3"],
+                cwd=str(game_dir),
+                env={},
+                preflight_warnings=[],
+            )
+            try:
+                rc = run_headless_play(reloaded, None, dry_run=False, launch_plan_out=None, on_launched=mgr.mark_startup_healthy)
+            finally:
+                reloaded.assemble_launch_plan = orig_assemble  # type: ignore[method-assign]
+            self.assertEqual(rc, 3)
+            self.assertEqual(mgr.on_startup_check(), "none")
+
 
 if __name__ == "__main__":
     unittest.main()

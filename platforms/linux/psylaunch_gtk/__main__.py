@@ -52,7 +52,11 @@ def prepare_runtime_dirs(
     data_dir_arg: str | None,
     game_dir_arg: str | None,
     temp_holder: list[tempfile.TemporaryDirectory[str]],
+    runner: Any = None,
+    non_interactive: bool = False,
 ) -> tuple[Path, Path]:
+    from psylaunch_core import LauncherState, discover_game_installs
+
     if data_dir_arg:
         data_dir = Path(data_dir_arg).resolve()
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -68,7 +72,6 @@ def prepare_runtime_dirs(
 
     if game_dir_arg:
         game_dir = Path(game_dir_arg).resolve()
-        game_dir.mkdir(parents=True, exist_ok=True)
     elif is_demo:
         game_dir = (data_dir / "synthetic_game").resolve()
         game_dir.mkdir(parents=True, exist_ok=True)
@@ -79,17 +82,33 @@ def prepare_runtime_dirs(
             if not mp.exists():
                 mp.write_bytes(b"")
     else:
-        game_dir = (data_dir / "game").resolve()
-        game_dir.mkdir(parents=True, exist_ok=True)
+        state = LauncherState(data_dir)
+        if state.game_dir:
+            game_dir = Path(state.game_dir)
+        elif non_interactive:
+            verified = discover_game_installs(manifest, runner=runner)
+            if len(verified) == 1:
+                game_dir = verified[0].path.resolve()
+                state.set_game_dir(str(game_dir))
+            else:
+                game_dir = (data_dir / "game").resolve()
+        else:
+            game_dir = (data_dir / "game").resolve()
     return data_dir, game_dir
 
 
-def resolve_theme(args: argparse.Namespace) -> str:
+def resolve_theme(args: argparse.Namespace, data_dir: Path | None = None) -> str:
     if args.dark:
         return "dark"
     if args.light:
         return "light"
-    return args.theme or "system"
+    if args.theme:
+        return args.theme
+    if data_dir is not None:
+        from psylaunch_core import LauncherState
+
+        return LauncherState(data_dir).appearance
+    return "system"
 
 
 def run_headless_play(
@@ -98,6 +117,7 @@ def run_headless_play(
     *,
     dry_run: bool,
     launch_plan_out: str | None,
+    on_launched: Any = None,
 ) -> int:
     plan = session.assemble_launch_plan(runner)
     payload: dict[str, Any] = {
@@ -122,8 +142,10 @@ def run_headless_play(
         return 1
     env = os.environ.copy()
     env.update(plan.env)
-    proc = subprocess.run([exe, *plan.args], cwd=plan.cwd, env=env, check=False)
-    return int(proc.returncode)
+    proc = subprocess.Popen([exe, *plan.args], cwd=plan.cwd, env=env)
+    if on_launched is not None:
+        on_launched()
+    return int(proc.wait())
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -134,7 +156,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--game-dir", help="Explicit game directory")
     parser.add_argument("--std-catalog", help="Optional override path for core/std_controls.json")
     parser.add_argument("--environment", choices=("native", "flatpak", "steam_deck"), help="Override runtime environment")
-    parser.add_argument("--theme", choices=("system", "light", "dark"), default="system", help="UI theme override")
+    parser.add_argument("--theme", choices=("system", "light", "dark"), default=None, help="UI theme override")
     parser.add_argument("--light", action="store_true", help="Force light theme")
     parser.add_argument("--dark", action="store_true", help="Force dark theme")
     parser.add_argument("--play", action="store_true", help="Launch headlessly without opening the window")
@@ -157,20 +179,23 @@ def main(argv: list[str] | None = None) -> int:
 
     std_path = Path(args.std_catalog).resolve() if args.std_catalog else DEFAULT_STD_PATH
     env_name = args.environment or detect_environment()
-    theme = resolve_theme(args)
 
     manifest = load_manifest(manifest_dir, platform="linux", environment=env_name, std_catalog_path=std_path)
     runner = build_adapter_runner(manifest)
 
     temp_holder: list[tempfile.TemporaryDirectory[str]] = []
     try:
+        non_interactive = bool(args.play or args.dump_ui_tree or args.snapshot)
         data_dir, game_dir = prepare_runtime_dirs(
             manifest,
             is_demo=is_demo,
             data_dir_arg=args.data_dir,
             game_dir_arg=args.game_dir,
             temp_holder=temp_holder,
+            runner=runner,
+            non_interactive=non_interactive,
         )
+        theme = resolve_theme(args, data_dir)
         session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir, adapter_runner=runner)
 
         if not is_demo:
@@ -189,15 +214,13 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
         if args.play:
-            rc = run_headless_play(
+            return run_headless_play(
                 session,
                 runner,
                 dry_run=bool(args.dry_run),
                 launch_plan_out=args.launch_plan_out,
+                on_launched=(tx_mgr.mark_startup_healthy if not is_demo else None),
             )
-            if not is_demo and rc == 0:
-                tx_mgr.mark_startup_healthy()
-            return rc
 
         # Defer GTK import so headless --play works without X11/Wayland or PyGObject
         from .window import run_gtk_app

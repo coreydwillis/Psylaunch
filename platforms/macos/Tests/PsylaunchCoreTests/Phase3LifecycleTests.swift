@@ -279,4 +279,34 @@ final class Phase3LifecycleTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: logURL.path))
         }
     }
+
+    func testLauncherStateAndSettingsPersistence() throws {
+        let manifest = try ManifestLoader.load(
+            manifestDir: repoRoot.appendingPathComponent("demo-game"),
+            platform: "macos",
+            stdCatalogURL: repoRoot.appendingPathComponent("core/std_controls.json")
+        )
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+
+            let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            session.setGameDir(gameDir)
+            try session.setValue("show_fps", value: true)
+            try session.setValue("appearance", value: "dark")
+            try session.setValue("update_channel", value: "prerelease")
+
+            let state = LauncherState(dataDir: dataDir)
+            XCTAssertEqual(state.gameDir, session.gameDir.path)
+            let reloaded = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: URL(fileURLWithPath: state.gameDir, isDirectory: true))
+            XCTAssertEqual(JsonValues.asBool(reloaded.getValue("show_fps")), true)
+            XCTAssertEqual(reloaded.getValue("appearance") as? String, "dark")
+            XCTAssertEqual(reloaded.getValue("update_channel") as? String, "prerelease")
+
+            XCTAssertTrue(try reloaded.restoreTabDefaults("display"))
+            XCTAssertEqual(JsonValues.asBool(reloaded.getValue("show_fps")), false)
+        }
+    }
 }

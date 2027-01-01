@@ -339,6 +339,68 @@ def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0) -> str
     return "" if value is None else str(value)
 
 
+class LauncherState:
+    """Launcher-owned state stored in launcher-state.json, separate from consumer settingsSchema."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.path = data_dir.resolve() / "launcher-state.json"
+        self.game_dir: str = ""
+        self.appearance: str = "system"
+        self.update_channel: str = "stable"
+        self.last_update_check_utc: str = ""
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.is_file():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        gd = raw.get("gameDir")
+        if isinstance(gd, str):
+            self.game_dir = gd
+        app = raw.get("appearance")
+        if isinstance(app, str) and app in ("system", "light", "dark"):
+            self.appearance = app
+        ch = raw.get("updateChannel")
+        if isinstance(ch, str) and ch in ("stable", "prerelease"):
+            self.update_channel = ch
+        lu = raw.get("lastUpdateCheckUtc")
+        if isinstance(lu, str):
+            self.last_update_check_utc = lu
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schemaVersion": 1,
+            "gameDir": self.game_dir,
+            "appearance": self.appearance,
+            "updateChannel": self.update_channel,
+            "lastUpdateCheckUtc": self.last_update_check_utc,
+        }
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def set_game_dir(self, game_dir: str, *, save: bool = True) -> None:
+        self.game_dir = game_dir
+        if save:
+            self.save()
+
+    def set_appearance(self, appearance: str, *, save: bool = True) -> None:
+        self.appearance = appearance if appearance in ("system", "light", "dark") else "system"
+        if save:
+            self.save()
+
+    def set_update_channel(self, channel: str, *, save: bool = True) -> None:
+        self.update_channel = channel if channel in ("stable", "prerelease") else "stable"
+        if save:
+            self.save()
+
+
 class RuntimeSession:
     """Coordinates manifest defaults, Config Drivers, predicates, and launch plan assembly."""
 
@@ -353,6 +415,7 @@ class RuntimeSession:
         self.data_dir = data_dir.resolve()
         self.game_dir = game_dir.resolve()
         self.adapter_runner = adapter_runner
+        self.launcher_state = LauncherState(self.data_dir)
         schema = manifest.settings_schema
         store_rel = str(schema.get("storeFile") or "settings.json")
         store_path = resolve_safe_path(self.data_dir, store_rel, "settingsSchema.storeFile")
@@ -363,10 +426,38 @@ class RuntimeSession:
         )
         self._ini_drivers: dict[Path, IniDriver] = {}
         self._memory: dict[str, Any] = {}
+        self._load_adapter_managed_settings()
 
-    def set_game_dir(self, game_dir: Path) -> None:
+    def _load_adapter_managed_settings(self) -> None:
+        if self.adapter_runner is None:
+            return
+        managed: dict[str, ControlSpec] = {}
+        for ctrl in self.manifest.controls_by_id.values():
+            bind = ctrl.bind
+            if bind and bind.get("driver") == "adapter" and str(bind.get("storage") or "memory") == "adapter_managed" and ctrl.type != "secret":
+                setting_key = str(bind.get("settingKey") or ctrl.id)
+                managed[setting_key] = ctrl
+        if not managed:
+            return
+        res = self.adapter_runner.invoke(
+            "read_settings",
+            game_dir=str(self.game_dir),
+            data_dir=str(self.data_dir),
+            settings={},
+            payload={"settingKeys": sorted(managed.keys())},
+        )
+        if res.ok and isinstance(res.result, dict):
+            values = res.result.get("settings")
+            if isinstance(values, dict):
+                for key, ctrl in managed.items():
+                    if key in values:
+                        self._memory[ctrl.id] = copy.deepcopy(values[key])
+
+    def set_game_dir(self, game_dir: Path, *, persist: bool = True) -> None:
         self.game_dir = game_dir.resolve()
         self._ini_drivers.clear()
+        if persist:
+            self.launcher_state.set_game_dir(str(self.game_dir))
 
     def _ini_for(self, rel_file: str) -> IniDriver:
         path = resolve_safe_path(self.game_dir, rel_file, "bind.file")
@@ -404,6 +495,10 @@ class RuntimeSession:
             return None
         bind = ctrl.bind
         if bind is None:
+            if control_id == "appearance":
+                return self.launcher_state.appearance
+            if control_id == "update_channel":
+                return self.launcher_state.update_channel
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         driver = bind.get("driver")
         if driver == "adapter":
@@ -416,6 +511,10 @@ class RuntimeSession:
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         if driver == "launcher_json":
             return self.json_store.get(str(bind["key"]), ctrl.default)
+        if driver == "launch_plan":
+            if not bind.get("ephemeral"):
+                return self.json_store.get(f"launch_plan.{control_id}", ctrl.default)
+            return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         if driver == "ini":
             ini = self._ini_for(str(bind["file"]))
             return ini.get_typed(
@@ -440,6 +539,12 @@ class RuntimeSession:
             raise KeyError(f"Unknown control id: {control_id}")
         bind = ctrl.bind
         if bind is None:
+            if control_id == "appearance":
+                self.launcher_state.set_appearance(str(value or "system"), save=save)
+                return
+            if control_id == "update_channel":
+                self.launcher_state.set_update_channel(str(value or "stable"), save=save)
+                return
             self._memory[control_id] = copy.deepcopy(value)
             return
         driver = bind.get("driver")
@@ -472,6 +577,14 @@ class RuntimeSession:
             self.json_store.set(str(bind["key"]), value, ephemeral=bool(bind.get("ephemeral")))
             if save and not bind.get("ephemeral"):
                 self.json_store.save()
+        elif driver == "launch_plan":
+            eph = bool(bind.get("ephemeral"))
+            if eph:
+                self._memory[control_id] = copy.deepcopy(value)
+            else:
+                self.json_store.set(f"launch_plan.{control_id}", value, ephemeral=False)
+                if save:
+                    self.json_store.save()
         elif driver == "ini":
             ini = self._ini_for(str(bind["file"]))
             ini.set_typed(
@@ -561,16 +674,53 @@ class RuntimeSession:
         touched_ini: set[Path] = set()
         for sec in tab.sections:
             for ctrl in sec.controls:
-                if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list"):
+                if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list", "rebind_table"):
                     continue
-                if ctrl.type in ("action_row", "rebind_table"):
+                if ctrl.type == "action_row":
                     continue
                 bind = ctrl.bind
-                if bind is None or ctrl.type == "secret":
+                if bind is None:
+                    if ctrl.id == "appearance":
+                        self.launcher_state.set_appearance(str(ctrl.default or "system"), save=save)
+                    elif ctrl.id == "update_channel":
+                        self.launcher_state.set_update_channel(str(ctrl.default or "stable"), save=save)
+                    else:
+                        self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                elif ctrl.type == "secret":
                     self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                elif bind.get("driver") == "adapter":
+                    storage = str(bind.get("storage") or "memory")
+                    setting_key = str(bind.get("settingKey") or ctrl.id)
+                    prev = self.get_value(ctrl.id)
+                    if storage == "launcher_json":
+                        self.json_store.set(setting_key, ctrl.default, ephemeral=False)
+                        touched_json = True
+                    else:
+                        self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                    if self.adapter_runner is not None:
+                        res = self.adapter_runner.invoke(
+                            "on_setting_changed",
+                            game_dir=str(self.game_dir),
+                            data_dir=str(self.data_dir),
+                            settings=self.all_settings_snapshot(include_secrets=False),
+                            payload={"settingKey": setting_key, "value": ctrl.default},
+                            secrets=self.collect_secret_values(),
+                        )
+                        if not res.ok:
+                            if storage == "launcher_json":
+                                self.json_store.set(setting_key, prev, ephemeral=False)
+                            else:
+                                self._memory[ctrl.id] = prev
+                            raise RuntimeError(res.error_message or f"on_setting_changed failed for {ctrl.id}")
                 elif bind.get("driver") == "launcher_json":
                     self.json_store.set(str(bind["key"]), ctrl.default, ephemeral=bool(bind.get("ephemeral")))
                     if not bind.get("ephemeral"):
+                        touched_json = True
+                elif bind.get("driver") == "launch_plan":
+                    if bind.get("ephemeral"):
+                        self._memory[ctrl.id] = copy.deepcopy(ctrl.default)
+                    else:
+                        self.json_store.set(f"launch_plan.{ctrl.id}", ctrl.default, ephemeral=False)
                         touched_json = True
                 elif bind.get("driver") == "ini":
                     ini = self._ini_for(str(bind["file"]))

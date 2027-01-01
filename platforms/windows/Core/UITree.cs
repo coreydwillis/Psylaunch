@@ -516,6 +516,51 @@ namespace Psylaunch
                         });
                     }
                 }
+                else if (tab.Kind == "room_browser")
+                {
+                    object mpObj;
+                    var mp = session.Manifest.Capabilities != null && session.Manifest.Capabilities.TryGetValue("multiplayer", out mpObj)
+                        ? mpObj as IDictionary<string, object> : null;
+                    object enObj;
+                    bool mpEnabled = mp != null && mp.TryGetValue("enabled", out enObj) && (enObj is bool) && (bool)enObj;
+                    if (tabVis && mpEnabled)
+                    {
+                        var btnDefs = new[]
+                        {
+                            new[] { "browser_refresh", UiStr(manifest, "ui.browser.refresh", "Refresh") },
+                            new[] { "browser_host", UiStr(manifest, "ui.browser.host", "Host Game") },
+                            new[] { "browser_join", UiStr(manifest, "ui.browser.join", "Join") },
+                        };
+                        var ctrlsOut = new List<object>();
+                        foreach (var bd in btnDefs)
+                        {
+                            ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                            {
+                                { "id", bd[0] },
+                                { "type", "button" },
+                                { "title", bd[1] },
+                                { "subtitle", "" },
+                                { "visible", true },
+                                { "enabled", true },
+                                { "value", null },
+                                { "formattedValue", bd[1] },
+                                { "choices", new List<object>() },
+                                { "tabOrder", tabOrder },
+                                { "accessibleLabel", bd[1] },
+                                { "accessibleDescription", bd[1] },
+                            });
+                            tabOrder++;
+                        }
+                        sectionsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "id", "browser" },
+                            { "title", UiStr(manifest, "ui.browser.title", "Public Games") },
+                            { "subtitle", "" },
+                            { "visible", true },
+                            { "controls", ctrlsOut },
+                        });
+                    }
+                }
                 else
                 {
                     foreach (var sec in tab.Sections)

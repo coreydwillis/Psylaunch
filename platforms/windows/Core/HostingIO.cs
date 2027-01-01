@@ -324,5 +324,117 @@ namespace Psylaunch
                 return (string)val;
             return string.Empty;
         }
+
+        private static string CleanText(object val, int maxLen = 64)
+        {
+            var s = val as string;
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            var sb = new StringBuilder(s.Length);
+            foreach (char ch in s)
+            {
+                if (ch >= 0x20 && ch != 0x7F) sb.Append(ch);
+            }
+            string trimmed = sb.ToString().Trim();
+            return trimmed.Length > maxLen ? trimmed.Substring(0, maxLen) : trimmed;
+        }
+
+        public static List<PsyNetLobby> ParseLocalRooms(object rawRooms, int protocolVersion = 1)
+        {
+            var outList = new List<PsyNetLobby>();
+            var list = rawRooms as IList<object>;
+            if (list == null) return outList;
+            int count = Math.Min(list.Count, 64);
+            for (int i = 0; i < count; i++)
+            {
+                var item = list[i] as IDictionary<string, object>;
+                if (item == null) continue;
+                object val;
+                string code = item.TryGetValue("code", out val) ? CleanText(val, 32) : "";
+                string hostIp = item.TryGetValue("hostIp", out val) ? CleanText(val, 64) : "";
+                long portVal = 0;
+                if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(hostIp)
+                    || !item.TryGetValue("port", out val) || !TryGetExactInt(val, out portVal)
+                    || portVal < 1 || portVal > 65535)
+                {
+                    continue;
+                }
+                long pLong, mpLong, verLong, pingLong;
+                int players = (item.TryGetValue("players", out val) && TryGetExactInt(val, out pLong)) ? (int)Math.Max(0, Math.Min(999, pLong)) : 0;
+                int maxPlayers = (item.TryGetValue("maxPlayers", out val) && TryGetExactInt(val, out mpLong)) ? (int)Math.Max(1, Math.Min(999, mpLong)) : 4;
+                int ver = (item.TryGetValue("version", out val) && TryGetExactInt(val, out verLong) && verLong >= 1 && verLong <= int.MaxValue) ? (int)verLong : protocolVersion;
+                int ping = (item.TryGetValue("pingMs", out val) && TryGetExactInt(val, out pingLong) && pingLong >= 0 && pingLong <= int.MaxValue) ? (int)pingLong : 0;
+                bool hasPw = item.TryGetValue("hasPassword", out val) && (val is bool) && (bool)val;
+                string serverName = item.TryGetValue("serverName", out val) ? CleanText(val, 64) : "";
+                outList.Add(new PsyNetLobby
+                {
+                    Code = code,
+                    HostIp = hostIp,
+                    Port = (int)portVal,
+                    Players = players,
+                    MaxPlayers = maxPlayers,
+                    Mode = item.TryGetValue("mode", out val) ? CleanText(val, 32) : "",
+                    Level = item.TryGetValue("level", out val) ? CleanText(val, 64) : "",
+                    HostName = item.TryGetValue("hostName", out val) ? CleanText(val, 64) : "",
+                    HasPassword = hasPw,
+                    ServerName = string.IsNullOrEmpty(serverName) ? "LAN" : serverName,
+                    Version = ver,
+                    PingMs = ping,
+                    IsCompatible = (ver == protocolVersion),
+                });
+            }
+            return outList;
+        }
+
+        public static List<PsyNetLobby> MergeLobbies(IList<PsyNetLobby> relay, IList<PsyNetLobby> local)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var merged = new List<PsyNetLobby>();
+            if (relay != null)
+            {
+                foreach (var l in relay)
+                {
+                    string key = l.Code + "|" + l.HostIp + "|" + l.Port.ToString(CultureInfo.InvariantCulture);
+                    if (seen.Add(key))
+                    {
+                        merged.Add(l);
+                        if (merged.Count >= 64) return merged;
+                    }
+                }
+            }
+            if (local != null)
+            {
+                foreach (var l in local)
+                {
+                    string key = l.Code + "|" + l.HostIp + "|" + l.Port.ToString(CultureInfo.InvariantCulture);
+                    if (seen.Add(key))
+                    {
+                        merged.Add(l);
+                        if (merged.Count >= 64) return merged;
+                    }
+                }
+            }
+            return merged;
+        }
+
+        public static List<PsyNetLobby> SampleBrowserLobbies(int protocolVersion = 1)
+        {
+            return new List<PsyNetLobby>
+            {
+                new PsyNetLobby
+                {
+                    Code = "DEMO1", HostIp = "198.51.100.10", Port = 27777,
+                    Players = 2, MaxPlayers = 4, Mode = "coop", Level = "harbor",
+                    HostName = "Sample Host", HasPassword = false, ServerName = "Demo Relay",
+                    Version = protocolVersion, PingMs = 28, IsCompatible = true,
+                },
+                new PsyNetLobby
+                {
+                    Code = "DEMO2", HostIp = "198.51.100.11", Port = 27778,
+                    Players = 4, MaxPlayers = 4, Mode = "versus", Level = "citadel",
+                    HostName = "Locked Room", HasPassword = true, ServerName = "Demo Relay",
+                    Version = protocolVersion, PingMs = 42, IsCompatible = true,
+                },
+            };
+        }
     }
 }

@@ -277,6 +277,8 @@ struct MainLauncherView: View {
             } else if let tab = vm.activeTab {
                 if tab.kind == "hosting" {
                     hostingTabView
+                } else if tab.kind == "room_browser" {
+                    roomBrowserTabView
                 } else {
                     settingsTabView(tab)
                 }
@@ -665,4 +667,62 @@ struct MainLauncherView: View {
         }
         .formStyle(.grouped)
     }
+
+    private var roomBrowserTabView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(vm.ui("ui.browser.title"))
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                Button(vm.ui("ui.browser.refresh")) {
+                    vm.refreshBrowser()
+                }
+                Button(vm.ui("ui.browser.host")) {
+                    vm.hostFromBrowser()
+                }
+                Button(vm.ui("ui.browser.join")) {
+                    vm.joinSelectedLobby()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!vm.canJoinSelectedLobby || !vm.editionStatus.ready || vm.launchState != .idle)
+            }
+            if !vm.browserStatus.isEmpty {
+                Text(vm.browserStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            List(vm.browserLobbies, id: \.selfKey, selection: $vm.selectedLobbyKey) { lobby in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lobby.hostName.isEmpty ? (lobby.serverName.isEmpty ? lobby.code : lobby.serverName) : lobby.hostName)
+                            .font(.headline)
+                        let parts: [String] = [
+                            lobby.mode,
+                            lobby.level,
+                            "\(lobby.players)/\(lobby.maxPlayers)",
+                            lobby.hasPassword ? vm.ui("ui.hosting.password") : "",
+                            !lobby.isCompatible ? vm.ui("ui.browser.incompatible") : ((lobby.maxPlayers > 0 && lobby.players >= lobby.maxPlayers) ? vm.ui("ui.browser.full") : "")
+                        ].filter { !$0.isEmpty }
+                        Text(parts.joined(separator: " - "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let ping = lobby.pingMs, ping >= 0 {
+                        let pingText = "\(ping) ms"
+                        Text(pingText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tag(vm.lobbyKey(lobby))
+            }
+            .listStyle(.inset)
+        }
+        .padding(20)
+    }
+}
+
+private extension PsyNetLobby {
+    var selfKey: String { "\(code)|\(hostIp)|\(port)" }
 }

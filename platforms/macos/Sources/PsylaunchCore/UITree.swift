@@ -466,6 +466,41 @@ public enum UITreeBuilder {
                         "controls": ctrlsOut,
                     ])
                 }
+            } else if tab.kind == "room_browser" {
+                let mp = session.manifest.capabilities["multiplayer"] as? [String: Any]
+                let mpEnabled = (mp?["enabled"] as? Bool) == true
+                if tabVis && mpEnabled {
+                    let btnDefs: [(String, String)] = [
+                        ("browser_refresh", ManifestLoader.uiText(ui, "ui.browser.refresh")),
+                        ("browser_host", ManifestLoader.uiText(ui, "ui.browser.host")),
+                        ("browser_join", ManifestLoader.uiText(ui, "ui.browser.join"))
+                    ]
+                    var ctrlsOut: [[String: Any]] = []
+                    for (bid, btitle) in btnDefs {
+                        ctrlsOut.append([
+                            "id": bid,
+                            "type": "button",
+                            "title": btitle,
+                            "subtitle": "",
+                            "visible": true,
+                            "enabled": true,
+                            "value": NSNull(),
+                            "formattedValue": btitle,
+                            "choices": [],
+                            "tabOrder": tabOrder,
+                            "accessibleLabel": btitle,
+                            "accessibleDescription": btitle,
+                        ])
+                        tabOrder += 1
+                    }
+                    sectionsOut.append([
+                        "id": "browser",
+                        "title": ManifestLoader.uiText(ui, "ui.browser.title"),
+                        "subtitle": "",
+                        "visible": true,
+                        "controls": ctrlsOut,
+                    ])
+                }
             } else {
                 for sec in tab.sections {
                     let secVis = tabVis && session.isVisible(sec.visibleWhen)

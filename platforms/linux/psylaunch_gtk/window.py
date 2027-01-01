@@ -27,6 +27,7 @@ from psylaunch_core import (  # noqa: E402
     PsyNetClient,
     PsyNetFiles,
     PsyNetInvite,
+    PsyNetLobby,
     ReleaseUpdate,
     RuntimeSession,
     UpdateTransactionManager,
@@ -38,6 +39,7 @@ from psylaunch_core import (  # noqa: E402
     detect_game_edition_status,
     detect_install_mode,
     discover_psynet_server,
+    error_key_for_code,
     export_hosting_setup,
     extract_gog_installer,
     extract_invite_arg,
@@ -47,8 +49,11 @@ from psylaunch_core import (  # noqa: E402
     inspect_gog_installer,
     invite_uses_custom_server,
     is_steam_gamepad_ui,
+    merge_lobbies,
+    parse_local_rooms,
     resolve_chosen_game_dir,
     resolve_launch_executable,
+    sample_browser_lobbies,
     search_settings,
     synthesize_hosting_sections,
     verify_game_edition,
@@ -197,6 +202,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._home_rows: dict[str, tuple[Adw.ActionRow, Any]] = {}
         self._status_bar_label: Gtk.Label | None = None
         self._controller_hints_label: Gtk.Label | None = None
+        self._browser_lobbies: list[PsyNetLobby] = []
+        self._browser_selected_key: tuple[str, str, int] | None = None
+        self._browser_list: Gtk.ListBox | None = None
+        self._browser_status_lbl: Gtk.Label | None = None
+        self._browser_join_btn: Gtk.Button | None = None
         self._pad_poller = LinuxPadPoller()
         self._pad_nav = ControllerNavProcessor()
         self._capturing_rebind = False
@@ -302,6 +312,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._add_nav_row(tab.id, tab.title, tab.icon)
             if tab.kind == "hosting":
                 page = self._build_hosting_page(tab)
+            elif tab.kind == "room_browser":
+                page = self._build_room_browser_page(tab)
             else:
                 page = self._build_settings_page(tab)
             self.stack.add_named(page, tab.id)
@@ -619,6 +631,186 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         start_group.add(actions_box)
         self._hosting_page.add(start_group)
         self._hosting_groups.append(start_group)
+
+    def _build_room_browser_page(self, tab: Any) -> Gtk.Widget:
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        clamp = Adw.Clamp(maximum_size=760, margin_top=16, margin_bottom=20, margin_start=20, margin_end=20)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        clamp.set_child(col)
+        scroll.set_child(clamp)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title_lbl = Gtk.Label(label=self.ui["ui.browser.title"], xalign=0.0, hexpand=True)
+        title_lbl.add_css_class("title-2")
+        header.append(title_lbl)
+
+        refresh_btn = Gtk.Button(label=self.ui["ui.browser.refresh"])
+        refresh_btn.connect("clicked", lambda _b: self._manual_browser_refresh())
+        host_btn = Gtk.Button(label=self.ui["ui.browser.host"])
+        host_btn.connect("clicked", lambda _b: self._on_browser_host_clicked())
+        join_btn = Gtk.Button(label=self.ui["ui.browser.join"])
+        join_btn.add_css_class("suggested-action")
+        join_btn.set_sensitive(False)
+        join_btn.connect("clicked", lambda _b: self._on_browser_join_clicked())
+        self._browser_join_btn = join_btn
+
+        header.append(refresh_btn)
+        header.append(host_btn)
+        header.append(join_btn)
+        col.append(header)
+
+        status_lbl = Gtk.Label(label=self.ui["ui.browser.empty"], xalign=0.0)
+        status_lbl.add_css_class("dim-label")
+        self._browser_status_lbl = status_lbl
+        col.append(status_lbl)
+
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        listbox.add_css_class("boxed-list")
+        listbox.connect("row-selected", self._on_browser_row_selected)
+        listbox.connect("row-activated", lambda _lb, _r: self._on_browser_join_clicked())
+        self._browser_list = listbox
+        col.append(listbox)
+
+        if self._is_demo:
+            mp = self.manifest.capabilities.get("multiplayer") or {}
+            pv = int(mp.get("protocolVersion") or 1)
+            self._render_browser_lobbies(sample_browser_lobbies(pv), status_text="")
+
+        return scroll
+
+    def _lobby_key(self, lobby: PsyNetLobby) -> tuple[str, str, int]:
+        return (lobby.code, lobby.host_ip, lobby.port)
+
+    def _on_browser_row_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+        if row is not None and hasattr(row, "lobby_obj"):
+            lobby: PsyNetLobby = row.lobby_obj  # type: ignore[attr-defined]
+            self._browser_selected_key = self._lobby_key(lobby)
+            joinable = lobby.is_compatible and (lobby.max_players <= 0 or lobby.players < lobby.max_players)
+            if self._browser_join_btn is not None:
+                self._browser_join_btn.set_sensitive(joinable)
+        else:
+            self._browser_selected_key = None
+            if self._browser_join_btn is not None:
+                self._browser_join_btn.set_sensitive(False)
+
+    def _render_browser_lobbies(self, lobbies: list[PsyNetLobby], *, status_text: str = "") -> None:
+        self._browser_lobbies = list(lobbies)
+        if self._browser_list is None:
+            return
+        had_focus = self._browser_list.has_focus() or (self._browser_list.get_focus_child() is not None)
+        prev_key = self._browser_selected_key
+        while True:
+            child = self._browser_list.get_first_child()
+            if child is None:
+                break
+            self._browser_list.remove(child)
+
+        selected_row: Gtk.ListBoxRow | None = None
+        for lobby in lobbies:
+            row = Gtk.ListBoxRow()
+            row.lobby_obj = lobby  # type: ignore[attr-defined]
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+            title = lobby.host_name or lobby.server_name or lobby.code
+            t_lbl = Gtk.Label(label=title, xalign=0.0)
+            t_lbl.add_css_class("heading")
+            parts = [p for p in (lobby.mode, lobby.level, f"{lobby.players}/{lobby.max_players}") if p]
+            if lobby.has_password:
+                parts.append(self.ui["ui.hosting.password"])
+            if not lobby.is_compatible:
+                parts.append(self.ui["ui.browser.incompatible"])
+            elif lobby.max_players > 0 and lobby.players >= lobby.max_players:
+                parts.append(self.ui["ui.browser.full"])
+            sub_lbl = Gtk.Label(label=" - ".join(parts), xalign=0.0)
+            sub_lbl.add_css_class("dim-label")
+            left.append(t_lbl)
+            left.append(sub_lbl)
+            box.append(left)
+            if lobby.ping_ms >= 0:
+                ping_text = f"{lobby.ping_ms} ms"
+                ping_lbl = Gtk.Label(label=ping_text)
+                ping_lbl.add_css_class("dim-label")
+                box.append(ping_lbl)
+            row.set_child(box)
+            self._browser_list.append(row)
+            if prev_key is not None and self._lobby_key(lobby) == prev_key:
+                selected_row = row
+
+        if selected_row is not None:
+            self._browser_list.select_row(selected_row)
+            if had_focus:
+                selected_row.grab_focus()
+        elif self._browser_join_btn is not None:
+            self._browser_join_btn.set_sensitive(False)
+
+        if self._browser_status_lbl is not None:
+            if status_text:
+                self._browser_status_lbl.set_label(status_text)
+                self._browser_status_lbl.set_visible(True)
+            elif not lobbies:
+                self._browser_status_lbl.set_label(self.ui["ui.browser.empty"])
+                self._browser_status_lbl.set_visible(True)
+            else:
+                self._browser_status_lbl.set_visible(False)
+
+    def _manual_browser_refresh(self) -> None:
+        if self._is_demo:
+            return
+        if self._browser_status_lbl is not None:
+            self._browser_status_lbl.set_label(self.ui["ui.browser.loading"])
+            self._browser_status_lbl.set_visible(True)
+        self._poll_psynet_once()
+
+    def _on_browser_host_clicked(self) -> None:
+        for tab in self.manifest.tabs:
+            if tab.kind == "hosting":
+                self.show_page(tab.id)
+                return
+        self._start_game(launch_mode="multiplayer_host")
+
+    def _on_browser_join_clicked(self) -> None:
+        if self._browser_list is None:
+            return
+        row = self._browser_list.get_selected_row()
+        if row is None or not hasattr(row, "lobby_obj"):
+            return
+        lobby: PsyNetLobby = row.lobby_obj  # type: ignore[attr-defined]
+        if not lobby.is_compatible or (lobby.max_players > 0 and lobby.players >= lobby.max_players):
+            return
+
+        def _do_join(pw: str = "") -> None:
+            self.session.set_hosting_room_code(lobby.code)
+            if pw:
+                self.session.set_hosting_password(pw)
+            invite = {
+                "code": lobby.code,
+                "host": lobby.host_ip,
+                "port": lobby.port,
+                "server": f"{lobby.host_ip}:{lobby.port}",
+                "source": "room_browser",
+            }
+            self._start_game(launch_mode="multiplayer_join", invite=invite)
+
+        if lobby.has_password:
+            ask = Gtk.Window(title=self.ui["ui.browser.join"], transient_for=self, modal=True, default_width=360)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            box.append(Gtk.Label(label=self.ui["ui.browser.password_prompt"], xalign=0))
+            entry = Gtk.PasswordEntry()
+            entry.set_show_peek_icon(True)
+            box.append(entry)
+            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+            cancel_btn = Gtk.Button(label=self.ui["ui.launch.warnings.cancel"])
+            cancel_btn.connect("clicked", lambda _b: ask.close())
+            ok_btn = Gtk.Button(label=self.ui["ui.browser.join"])
+            ok_btn.add_css_class("suggested-action")
+            ok_btn.connect("clicked", lambda _b: (pw := entry.get_text(), ask.close(), _do_join(pw)))
+            btns.append(cancel_btn)
+            btns.append(ok_btn)
+            box.append(btns)
+            ask.set_child(box)
+            ask.present()
+        else:
+            _do_join("")
 
     def _set_control_value(self, control_id: str, value: Any) -> None:
         self.session.set_value(control_id, value, save=True)
@@ -1533,14 +1725,37 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._schedule_next_psynet_poll()
             return
         pv = int(mp.get("protocolVersion") or 1)
+        local_from_adapter = mp.get("localRoomsFromAdapter") is True
         caps = self.session.manifest.capabilities
         data_dir = self.session.data_dir
+        game_dir = self.session.game_dir
+        runner = self.runner
 
         def _worker() -> None:
+            local_rooms: list[PsyNetLobby] = []
+            if local_from_adapter and runner is not None:
+                try:
+                    ares = runner.invoke(
+                        "list_local_rooms",
+                        game_dir=str(game_dir),
+                        data_dir=str(data_dir),
+                        settings={},
+                        payload={"gameId": game_id, "protocolVersion": pv},
+                    )
+                    if ares.ok and isinstance(ares.result, dict):
+                        local_rooms = parse_local_rooms(ares.result.get("rooms"), protocol_version=pv)
+                except Exception:
+                    local_rooms = []
+
             ep = discover_psynet_server(caps, data_dir=data_dir)
             if ep is None:
                 def _clear() -> bool:
                     self._players_online_lbl.set_visible(False)
+                    if self._browser_list is not None:
+                        self._render_browser_lobbies(
+                            local_rooms,
+                            status_text="" if local_rooms else self.ui["ui.psynet.offline"],
+                        )
                     self._schedule_next_psynet_poll()
                     return False
 
@@ -1550,11 +1765,23 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
             def _apply() -> bool:
                 if res.ok:
+                    merged = merge_lobbies(res.lobbies, local_rooms)
                     count = compute_players_online(res.lobbies)
                     self._players_online_lbl.set_label(format_players_online(self.manifest, count))
                     self._players_online_lbl.set_visible(True)
+                    if self._browser_list is not None:
+                        self._render_browser_lobbies(merged, status_text="")
                 else:
                     self._players_online_lbl.set_visible(False)
+                    if self._browser_list is not None:
+                        err_key = res.error_string_key or error_key_for_code(res.error_code or "offline")
+                        err_msg = self.ui.get(err_key, self.ui["ui.psynet.offline"])
+                        if "{min_version}" in err_msg:
+                            err_msg = err_msg.replace("{min_version}", str(res.min_version or ""))
+                        self._render_browser_lobbies(
+                            local_rooms,
+                            status_text="" if local_rooms else err_msg,
+                        )
                 self._schedule_next_psynet_poll()
                 return False
 

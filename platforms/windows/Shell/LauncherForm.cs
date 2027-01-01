@@ -51,6 +51,15 @@ namespace Psylaunch.Shell
         FluentButton _btnStartHosting;
         FluentButton _btnImportHosting;
         FluentButton _btnExportHosting;
+        Panel _browserPage;
+        ListBox _browserList;
+        InkLabel _browserTitleLbl;
+        InkLabel _browserStatusLbl;
+        FluentButton _btnBrowserRefresh;
+        FluentButton _btnBrowserHost;
+        FluentButton _btnBrowserJoin;
+        List<PsyNetLobby> _browserLobbies = new List<PsyNetLobby>();
+        string _browserSelectedKey;
         System.Windows.Forms.Timer _psynetPollTimer;
         string _activePage = "home";
         bool _updateVisible = false;
@@ -315,6 +324,13 @@ namespace Psylaunch.Shell
                     _tabPages[tid] = _hostingPage;
                     _contentHost.Controls.Add(_hostingPage);
                     RebuildHostingPage();
+                }
+                else if (tab.Kind == "room_browser")
+                {
+                    _browserPage = BuildRoomBrowserPage(tab);
+                    _browserPage.Visible = (_activePage == tid);
+                    _tabPages[tid] = _browserPage;
+                    _contentHost.Controls.Add(_browserPage);
                 }
                 else
                 {
@@ -590,7 +606,232 @@ namespace Psylaunch.Shell
             }
             Panel page;
             if (_tabPages.TryGetValue(_activePage, out page))
-                LayoutPage(page, _activePage);
+            {
+                if (_browserPage != null && page == _browserPage)
+                    LayoutBrowserPage();
+                else
+                    LayoutPage(page, _activePage);
+            }
+        }
+
+        Panel BuildRoomBrowserPage(TabSpec tab)
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, Visible = false };
+            _browserTitleLbl = new InkLabel { Text = Ui("ui.browser.title"), Font = Theme.Title, Ink = Ink.Primary, AutoSize = false };
+            _btnBrowserRefresh = new FluentButton { Text = Ui("ui.browser.refresh"), AccessibleName = Ui("ui.browser.refresh") };
+            _btnBrowserRefresh.Click += (s, e) => ManualBrowserRefresh();
+            _btnBrowserHost = new FluentButton { Text = Ui("ui.browser.host"), AccessibleName = Ui("ui.browser.host") };
+            _btnBrowserHost.Click += (s, e) => OnBrowserHostClicked();
+            _btnBrowserJoin = new FluentButton { Text = Ui("ui.browser.join"), AccessibleName = Ui("ui.browser.join"), Enabled = false };
+            _btnBrowserJoin.Click += (s, e) => OnBrowserJoinClicked();
+
+            _browserStatusLbl = new InkLabel { Text = Ui("ui.browser.empty"), Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false };
+            _browserList = new ListBox
+            {
+                BackColor = Theme.Card,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Body,
+                IntegralHeight = false,
+            };
+            _browserList.SelectedIndexChanged += (s, e) => UpdateBrowserJoinButton();
+            _browserList.DoubleClick += (s, e) => OnBrowserJoinClicked();
+
+            page.Controls.Add(_browserTitleLbl);
+            page.Controls.Add(_btnBrowserRefresh);
+            page.Controls.Add(_btnBrowserHost);
+            page.Controls.Add(_btnBrowserJoin);
+            page.Controls.Add(_browserStatusLbl);
+            page.Controls.Add(_browserList);
+
+            if (IsDemoOrSnapshot())
+            {
+                object mpObj, pvObj;
+                var mp = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("multiplayer", out mpObj) ? mpObj as IDictionary<string, object> : null;
+                int pv = (mp != null && mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
+                    ? Math.Max(1, Convert.ToInt32(pvObj, CultureInfo.InvariantCulture)) : 1;
+                RenderBrowserLobbies(HostingIO.SampleBrowserLobbies(pv), "");
+            }
+
+            return page;
+        }
+
+        static bool IsDemoOrSnapshot()
+        {
+            foreach (var a in Environment.GetCommandLineArgs())
+                if (a == "--demo" || a == "--snapshot") return true;
+            return false;
+        }
+
+        void LayoutBrowserPage()
+        {
+            if (_browserPage == null) return;
+            int pad = Math.Min(Theme.S(20), Math.Max(Theme.S(10), _browserPage.ClientSize.Width / 24));
+            int contentW = Math.Max(Theme.S(120), _browserPage.ClientSize.Width - pad * 2);
+            int y = Theme.S(16);
+
+            int jw = _btnBrowserJoin.IdealWidth(90);
+            int hw = _btnBrowserHost.IdealWidth(110);
+            int rw = _btnBrowserRefresh.IdealWidth(90);
+            int bh = _btnBrowserJoin.Height;
+            _btnBrowserJoin.SetBounds(pad + contentW - jw, y, jw, bh);
+            _btnBrowserHost.SetBounds(_btnBrowserJoin.Left - Theme.S(8) - hw, y, hw, bh);
+            _btnBrowserRefresh.SetBounds(_btnBrowserHost.Left - Theme.S(8) - rw, y, rw, bh);
+            int titleW = Math.Max(Theme.S(80), _btnBrowserRefresh.Left - pad - Theme.S(12));
+            _browserTitleLbl.SetBounds(pad, y, titleW, bh);
+            y += bh + Theme.S(10);
+
+            if (_browserStatusLbl.Visible)
+            {
+                _browserStatusLbl.SetBounds(pad, y, contentW, Theme.S(22));
+                y += Theme.S(26);
+            }
+
+            int listH = Math.Max(Theme.S(120), _browserPage.ClientSize.Height - y - pad);
+            _browserList.SetBounds(pad, y, contentW, listH);
+        }
+
+        static string LobbyKey(PsyNetLobby l)
+        {
+            return l.Code + "|" + l.HostIp + "|" + l.Port.ToString(CultureInfo.InvariantCulture);
+        }
+
+        void UpdateBrowserJoinButton()
+        {
+            if (_browserList == null || _btnBrowserJoin == null) return;
+            int idx = _browserList.SelectedIndex;
+            if (idx >= 0 && idx < _browserLobbies.Count)
+            {
+                var l = _browserLobbies[idx];
+                _browserSelectedKey = LobbyKey(l);
+                bool joinable = l.IsCompatible && (l.MaxPlayers <= 0 || l.Players < l.MaxPlayers);
+                _btnBrowserJoin.Enabled = joinable && GameReady() && _launchState == "idle";
+            }
+            else
+            {
+                _browserSelectedKey = null;
+                _btnBrowserJoin.Enabled = false;
+            }
+        }
+
+        void RenderBrowserLobbies(List<PsyNetLobby> lobbies, string statusText)
+        {
+            _browserLobbies = lobbies ?? new List<PsyNetLobby>();
+            if (_browserList == null) return;
+            bool hadFocus = _browserList.Focused;
+            string prevKey = _browserSelectedKey;
+
+            _browserList.BeginUpdate();
+            _browserList.Items.Clear();
+            int selIdx = -1;
+            for (int i = 0; i < _browserLobbies.Count; i++)
+            {
+                var l = _browserLobbies[i];
+                string title = !string.IsNullOrEmpty(l.HostName) ? l.HostName : (!string.IsNullOrEmpty(l.ServerName) ? l.ServerName : l.Code);
+                var parts = new List<string>();
+                if (!string.IsNullOrEmpty(l.Mode)) parts.Add(l.Mode);
+                if (!string.IsNullOrEmpty(l.Level)) parts.Add(l.Level);
+                parts.Add(l.Players.ToString(CultureInfo.InvariantCulture) + "/" + l.MaxPlayers.ToString(CultureInfo.InvariantCulture));
+                if (l.HasPassword) parts.Add(Ui("ui.hosting.password"));
+                if (!l.IsCompatible) parts.Add(Ui("ui.browser.incompatible"));
+                else if (l.MaxPlayers > 0 && l.Players >= l.MaxPlayers) parts.Add(Ui("ui.browser.full"));
+                if (l.PingMs.HasValue && l.PingMs.Value >= 0) parts.Add(l.PingMs.Value.ToString(CultureInfo.InvariantCulture) + " ms");
+                _browserList.Items.Add(title + "  (" + string.Join(" - ", parts.ToArray()) + ")");
+                if (prevKey != null && LobbyKey(l) == prevKey) selIdx = i;
+            }
+            if (selIdx >= 0) _browserList.SelectedIndex = selIdx;
+            _browserList.EndUpdate();
+
+            if (hadFocus) _browserList.Focus();
+            UpdateBrowserJoinButton();
+
+            if (!string.IsNullOrEmpty(statusText))
+            {
+                _browserStatusLbl.Text = statusText;
+                _browserStatusLbl.Visible = true;
+            }
+            else if (_browserLobbies.Count == 0)
+            {
+                _browserStatusLbl.Text = Ui("ui.browser.empty");
+                _browserStatusLbl.Visible = true;
+            }
+            else
+            {
+                _browserStatusLbl.Visible = false;
+            }
+            if (_browserPage != null && _browserPage.Visible) LayoutBrowserPage();
+        }
+
+        void ManualBrowserRefresh()
+        {
+            if (IsDemoOrSnapshot()) return;
+            if (_browserStatusLbl != null)
+            {
+                _browserStatusLbl.Text = Ui("ui.browser.loading");
+                _browserStatusLbl.Visible = true;
+            }
+            PollPsyNetOnce();
+        }
+
+        void OnBrowserHostClicked()
+        {
+            foreach (var tab in _manifest.Tabs)
+            {
+                if (tab.Kind == "hosting")
+                {
+                    ShowPage(tab.Id);
+                    return;
+                }
+            }
+            StartGame("multiplayer_host");
+        }
+
+        void OnBrowserJoinClicked()
+        {
+            if (_browserList == null) return;
+            int idx = _browserList.SelectedIndex;
+            if (idx < 0 || idx >= _browserLobbies.Count) return;
+            var lobby = _browserLobbies[idx];
+            if (!lobby.IsCompatible || (lobby.MaxPlayers > 0 && lobby.Players >= lobby.MaxPlayers)) return;
+
+            string pw = "";
+            if (lobby.HasPassword)
+            {
+                using (var dlg = new Form
+                {
+                    Text = Ui("ui.browser.join"),
+                    FormBorderStyle = FormBorderStyle.FixedDialog,
+                    StartPosition = FormStartPosition.CenterParent,
+                    ClientSize = new Size(Theme.S(340), Theme.S(130)),
+                    MaximizeBox = false,
+                    MinimizeBox = false,
+                    BackColor = Theme.Window,
+                    ForeColor = Theme.Text,
+                })
+                {
+                    var lbl = new InkLabel { Text = Ui("ui.browser.password_prompt"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(16), Theme.S(14)), Size = new Size(Theme.S(308), Theme.S(22)) };
+                    var box = new FluentTextBox { Font = Theme.Body, UseSystemPasswordChar = true, Location = new Point(Theme.S(16), Theme.S(44)), Size = new Size(Theme.S(308), Theme.S(28)) };
+                    var ok = new FluentButton { Text = Ui("ui.browser.join"), Location = new Point(Theme.S(234), Theme.S(84)), Size = new Size(Theme.S(90), Theme.S(30)) };
+                    ok.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+                    dlg.Controls.Add(lbl);
+                    dlg.Controls.Add(box);
+                    dlg.Controls.Add(ok);
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    pw = box.Text;
+                }
+            }
+
+            _session.SetHostingRoomCode(lobby.Code);
+            if (!string.IsNullOrEmpty(pw)) _session.SetHostingPassword(pw);
+            var invite = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "code", lobby.Code },
+                { "host", lobby.HostIp },
+                { "port", (long)lobby.Port },
+                { "server", lobby.HostIp + ":" + lobby.Port.ToString(CultureInfo.InvariantCulture) },
+                { "source", "room_browser" },
+            };
+            StartGame("multiplayer_join", invite);
         }
 
         void LayoutPage(Panel page, string tabId)
@@ -1735,10 +1976,32 @@ namespace Psylaunch.Shell
             if (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
                 pv = Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture));
 
+            object lrObj;
+            bool localFromAdapter = mp.TryGetValue("localRoomsFromAdapter", out lrObj) && (lrObj is bool) && (bool)lrObj;
             var caps = _manifest.Capabilities;
             string dataDir = _session.DataDir;
+            string gameDir = _session.GameDir;
+            var runner = _runner;
             var t = new System.Threading.Thread(() =>
             {
+                var localRooms = new List<PsyNetLobby>();
+                if (localFromAdapter && runner != null)
+                {
+                    try
+                    {
+                        var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "gameId", gameId },
+                            { "protocolVersion", pv },
+                        };
+                        var ares = runner.Invoke("list_local_rooms", gameDir, dataDir, new Dictionary<string, object>(), payload, null, null);
+                        object roomsObj;
+                        if (ares.Ok && ares.Result != null && ares.Result.TryGetValue("rooms", out roomsObj))
+                            localRooms = HostingIO.ParseLocalRooms(roomsObj, (int)pv);
+                    }
+                    catch (Exception) { localRooms = new List<PsyNetLobby>(); }
+                }
+
                 var ep = PsyNetClient.DiscoverServer(caps, dataDir);
                 if (ep == null)
                 {
@@ -1749,6 +2012,8 @@ namespace Psylaunch.Shell
                             BeginInvoke((Action)(() =>
                             {
                                 _homePanel.SetPlayersOnline("");
+                                if (_browserPage != null)
+                                    RenderBrowserLobbies(localRooms, localRooms.Count == 0 ? Ui("ui.psynet.offline") : "");
                                 ScheduleNextPsyNetPoll();
                             }));
                         }
@@ -1767,10 +2032,22 @@ namespace Psylaunch.Shell
                             {
                                 int count = HostingIO.ComputePlayersOnline(res.Lobbies);
                                 _homePanel.SetPlayersOnline(HostingIO.FormatPlayersOnline(_manifest, count));
+                                if (_browserPage != null)
+                                    RenderBrowserLobbies(HostingIO.MergeLobbies(res.Lobbies, localRooms), "");
                             }
                             else
                             {
                                 _homePanel.SetPlayersOnline("");
+                                if (_browserPage != null)
+                                {
+                                    string errStatus = "";
+                                    if (localRooms.Count == 0)
+                                    {
+                                        string key = !string.IsNullOrEmpty(res.ErrorStringKey) ? res.ErrorStringKey : PsyNetClient.ErrorKeyForCode(res.ErrorCode ?? "offline");
+                                        errStatus = Ui(key).Replace("{min_version}", res.MinVersion ?? "");
+                                    }
+                                    RenderBrowserLobbies(localRooms, errStatus);
+                                }
                             }
                             ScheduleNextPsyNetPoll();
                         }));

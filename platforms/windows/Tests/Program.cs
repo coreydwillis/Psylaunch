@@ -1401,6 +1401,29 @@ namespace PsylaunchTests
             Console.WriteLine("PASS hosting_io_and_player_count");
         }
 
+        static void TestRoomBrowserAndLocalRooms()
+        {
+            var raw = new List<object>
+            {
+                new Dictionary<string, object> { { "code", "LAN1\n" }, { "hostIp", "192.168.1.50" }, { "port", 27777L }, { "players", 2L }, { "maxPlayers", 4L }, { "hostName", "Alice\x07" }, { "version", 2L } },
+                new Dictionary<string, object> { { "code", "LAN2" }, { "hostIp", "192.168.1.51" }, { "port", 27778L }, { "players", 1L }, { "maxPlayers", 4L }, { "hostName", "Bob" }, { "version", 1L } },
+                new Dictionary<string, object> { { "code", "BAD" }, { "hostIp", "192.168.1.52" }, { "port", 99999L } },
+            };
+            var parsed = HostingIO.ParseLocalRooms(raw, 2);
+            Assert(parsed.Count == 2, "parseLocalRooms count");
+            Assert(parsed[0].Code == "LAN1" && parsed[0].HostName == "Alice", "parseLocalRooms sanitize");
+            Assert(parsed[0].IsCompatible && !parsed[1].IsCompatible, "parseLocalRooms compat");
+
+            var relay = new List<PsyNetLobby>
+            {
+                new PsyNetLobby { Code = "LAN1", HostIp = "192.168.1.50", Port = 27777, Players = 2, MaxPlayers = 4, Mode = "coop", Level = "lv1", HostName = "Alice", HasPassword = false, ServerName = "Relay", Version = 2 },
+            };
+            var merged = HostingIO.MergeLobbies(relay, parsed);
+            Assert(merged.Count == 2, "mergeLobbies dedupe");
+            Assert(HostingIO.SampleBrowserLobbies(2).Count == 2, "sampleBrowserLobbies");
+            Console.WriteLine("PASS room_browser_and_local_rooms");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1443,6 +1466,7 @@ namespace PsylaunchTests
                 TestPsyNetProtocolAndClient(root);
                 TestJoinIpcAndDiscordFraming();
                 TestHostingIOAndPlayerCount(demoDir, stdPath);
+                TestRoomBrowserAndLocalRooms();
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

@@ -1084,6 +1084,26 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         self.assertEqual(compute_players_online(lobbies), 5)
         self.assertIn("5", format_players_online(manifest, 5))
 
+    def test_room_browser_and_local_rooms(self) -> None:
+        from psylaunch_core import PsyNetLobby, merge_lobbies, parse_local_rooms, sample_browser_lobbies
+
+        raw = [
+            {"code": "LAN1\n", "hostIp": "192.168.1.50", "port": 27777, "players": 2, "maxPlayers": 4, "hostName": "Alice\x07", "version": 2},
+            {"code": "LAN2", "hostIp": "192.168.1.51", "port": 27778, "players": 1, "maxPlayers": 4, "hostName": "Bob", "version": 1},
+            {"code": "BAD", "hostIp": "192.168.1.52", "port": 99999},
+        ]
+        parsed = parse_local_rooms(raw, protocol_version=2)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0].code, "LAN1")
+        self.assertEqual(parsed[0].host_name, "Alice")
+        self.assertTrue(parsed[0].is_compatible)
+        self.assertFalse(parsed[1].is_compatible)
+
+        relay = [PsyNetLobby("LAN1", "192.168.1.50", 27777, 2, 4, "coop", "lv1", "Alice", False, "Relay", 2)]
+        merged = merge_lobbies(relay, parsed)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(len(sample_browser_lobbies(2)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

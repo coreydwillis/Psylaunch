@@ -260,3 +260,102 @@ def import_hosting_setup(manifest: ResolvedManifest, raw_bytes: bytes) -> Hostin
         rules=rules_out,
         skipped_fields=skipped,
     )
+
+
+def _clean_text(val: Any, max_len: int = 64) -> str:
+    if not isinstance(val, str):
+        return ""
+    cleaned = "".join(ch for ch in val if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    return cleaned.strip()[:max_len]
+
+
+def parse_local_rooms(raw_rooms: Any, *, protocol_version: int = 1) -> list[PsyNetLobby]:
+    if not isinstance(raw_rooms, Sequence) or isinstance(raw_rooms, (str, bytes)):
+        return []
+    out: list[PsyNetLobby] = []
+    for item in raw_rooms[:64]:
+        if not isinstance(item, Mapping):
+            continue
+        code = _clean_text(item.get("code"), 32)
+        host_ip = _clean_text(item.get("hostIp"), 64)
+        port_raw = item.get("port")
+        if not code or not host_ip or isinstance(port_raw, bool) or not isinstance(port_raw, int):
+            continue
+        if not (1 <= port_raw <= 65535):
+            continue
+        players = item.get("players")
+        max_players = item.get("maxPlayers")
+        p_int = max(0, min(999, players)) if isinstance(players, int) and not isinstance(players, bool) else 0
+        mp_int = max(1, min(999, max_players)) if isinstance(max_players, int) and not isinstance(max_players, bool) else 4
+        ver_raw = item.get("version")
+        ver = ver_raw if isinstance(ver_raw, int) and not isinstance(ver_raw, bool) and ver_raw >= 1 else protocol_version
+        ping_raw = item.get("pingMs")
+        ping = ping_raw if isinstance(ping_raw, int) and not isinstance(ping_raw, bool) and ping_raw >= 0 else 0
+        out.append(
+            PsyNetLobby(
+                code=code,
+                host_ip=host_ip,
+                port=port_raw,
+                players=p_int,
+                max_players=mp_int,
+                mode=_clean_text(item.get("mode"), 32),
+                level=_clean_text(item.get("level"), 64),
+                host_name=_clean_text(item.get("hostName"), 64),
+                has_password=bool(item.get("hasPassword")) if isinstance(item.get("hasPassword"), bool) else False,
+                server_name=_clean_text(item.get("serverName") or "LAN", 64),
+                version=ver,
+                ping_ms=ping,
+                is_compatible=(ver == protocol_version),
+            )
+        )
+    return out
+
+
+def merge_lobbies(relay_lobbies: Sequence[PsyNetLobby], local_lobbies: Sequence[PsyNetLobby]) -> list[PsyNetLobby]:
+    seen: set[tuple[str, str, int]] = set()
+    merged: list[PsyNetLobby] = []
+    for lobby in list(relay_lobbies) + list(local_lobbies):
+        key = (lobby.code, lobby.host_ip, lobby.port)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(lobby)
+        if len(merged) >= 64:
+            break
+    return merged
+
+
+def sample_browser_lobbies(protocol_version: int = 1) -> list[PsyNetLobby]:
+    return [
+        PsyNetLobby(
+            code="DEMO1",
+            host_ip="198.51.100.10",
+            port=27777,
+            players=2,
+            max_players=4,
+            mode="coop",
+            level="harbor",
+            host_name="Sample Host",
+            has_password=False,
+            server_name="Demo Relay",
+            version=protocol_version,
+            ping_ms=28,
+            is_compatible=True,
+        ),
+        PsyNetLobby(
+            code="DEMO2",
+            host_ip="198.51.100.11",
+            port=27778,
+            players=4,
+            max_players=4,
+            mode="versus",
+            level="citadel",
+            host_name="Locked Room",
+            has_password=True,
+            server_name="Demo Relay",
+            version=protocol_version,
+            ping_ms=42,
+            is_compatible=True,
+        ),
+    ]
+

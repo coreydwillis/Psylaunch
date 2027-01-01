@@ -963,4 +963,23 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(HostingIO.computePlayersOnline(lobbies), 5)
         XCTAssertTrue(HostingIO.formatPlayersOnline(manifest: manifest, count: 5).contains("5"))
     }
+
+    func testRoomBrowserAndLocalRooms() throws {
+        let raw: [[String: Any]] = [
+            ["code": "LAN1\n", "hostIp": "192.168.1.50", "port": 27777, "players": 2, "maxPlayers": 4, "hostName": "Alice\u{0007}", "version": 2],
+            ["code": "LAN2", "hostIp": "192.168.1.51", "port": 27778, "players": 1, "maxPlayers": 4, "hostName": "Bob", "version": 1],
+            ["code": "BAD", "hostIp": "192.168.1.52", "port": 99999]
+        ]
+        let parsed = HostingIO.parseLocalRooms(raw, protocolVersion: 2)
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].code, "LAN1")
+        XCTAssertEqual(parsed[0].hostName, "Alice")
+        XCTAssertTrue(parsed[0].isCompatible)
+        XCTAssertFalse(parsed[1].isCompatible)
+
+        let relay = [PsyNetLobby(code: "LAN1", hostIp: "192.168.1.50", port: 27777, players: 2, maxPlayers: 4, mode: "coop", level: "lv1", hostName: "Alice", hasPassword: false, serverName: "Relay", version: 2)]
+        let merged = HostingIO.mergeLobbies(relay, parsed)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(HostingIO.sampleBrowserLobbies(protocolVersion: 2).count, 2)
+    }
 }

@@ -1421,6 +1421,21 @@ namespace PsylaunchTests
             var merged = HostingIO.MergeLobbies(relay, parsed);
             Assert(merged.Count == 2, "mergeLobbies dedupe");
             Assert(HostingIO.SampleBrowserLobbies(2).Count == 2, "sampleBrowserLobbies");
+
+            var upd = new ReleaseUpdate
+            {
+                Tag = "v1.2.0",
+                Title = "v1.2.0",
+                Notes = "",
+                HtmlUrl = "https://github.com/coreydwillis/Psylaunch/releases/tag/v1.2.0",
+                Assets = new List<ReleaseAsset>
+                {
+                    new ReleaseAsset { Name = "demo-1.2.0-windows-x64.exe", Url = "https://github.com/a/b/1" },
+                    new ReleaseAsset { Name = "demo-1.2.0-windows-arm64.exe", Url = "https://github.com/a/b/2" },
+                },
+            };
+            Assert(SelfUpdater.SelectPlatformAsset(upd, "windows", "demo-", "arm64").Name == "demo-1.2.0-windows-arm64.exe", "arch arm64");
+            Assert(SelfUpdater.SelectPlatformAsset(upd, "windows", "demo-", "x64").Name == "demo-1.2.0-windows-x64.exe", "arch x64");
             Console.WriteLine("PASS room_browser_and_local_rooms");
         }
 

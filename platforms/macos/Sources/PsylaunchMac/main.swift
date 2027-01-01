@@ -138,14 +138,30 @@ let manifestDir: URL
 if let mp = opts.manifestPath {
     manifestDir = URL(fileURLWithPath: mp, isDirectory: true)
 } else {
-    manifestDir = repoRoot.appendingPathComponent("demo-game", isDirectory: true)
-    opts.isDemo = true
+    let exeDir = URL(fileURLWithPath: CommandLine.arguments.first ?? "").deletingLastPathComponent()
+    var candidates: [URL] = []
+    if let resURL = Bundle.main.resourceURL { candidates.append(resURL) }
+    candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true))
+    candidates.append(exeDir)
+    candidates.append(exeDir.appendingPathComponent("resources", isDirectory: true))
+    if let found = candidates.first(where: { FileManager.default.fileExists(atPath: $0.appendingPathComponent("launcher.json").path) }) {
+        manifestDir = found
+    } else {
+        fputs("Error: packaged launcher.json not found. Pass --manifest <dir> or --demo <dir>.\n", stderr)
+        exit(1)
+    }
 }
 let stdURL: URL
 if let sc = opts.stdCatalog {
     stdURL = URL(fileURLWithPath: sc)
 } else {
-    stdURL = repoRoot.appendingPathComponent("core/std_controls.json")
+    let stdCandidates = [
+        manifestDir.appendingPathComponent("std_controls.json"),
+        manifestDir.appendingPathComponent("core/std_controls.json"),
+        repoRoot.appendingPathComponent("core/std_controls.json")
+    ]
+    stdURL = stdCandidates.first(where: { FileManager.default.fileExists(atPath: $0.path) })
+        ?? repoRoot.appendingPathComponent("core/std_controls.json")
 }
 
 final class AppleUrlHandler: NSObject {

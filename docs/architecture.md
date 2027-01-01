@@ -187,6 +187,7 @@ Within Psylaunch:
 - Consumers commit `psylaunch.lock.json`:
   ```json
   {
+    "schemaVersion": 1,
     "repo": "coreydwillis/Psylaunch",
     "version": "0.1.0",
     "commit": "<full-git-sha>",

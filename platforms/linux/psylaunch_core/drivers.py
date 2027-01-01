@@ -886,6 +886,60 @@ class RuntimeSession:
         if save:
             self.json_store.save()
 
+    def get_hosting_room_name(self) -> str:
+        val = self.json_store.get("hosting.room_name", "")
+        return val if isinstance(val, str) else ""
+
+    def set_hosting_room_name(self, value: str, *, save: bool = True) -> None:
+        self.json_store.set("hosting.room_name", str(value)[:64], ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def get_hosting_visibility(self) -> str:
+        val = self.json_store.get("hosting.visibility", "anyone")
+        return val if val in ("anyone", "friends", "local") else "anyone"
+
+    def set_hosting_visibility(self, value: str, *, save: bool = True) -> None:
+        v = str(value) if str(value) in ("anyone", "friends", "local") else "anyone"
+        self.json_store.set("hosting.visibility", v, ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def get_hosting_port(self) -> int:
+        val = self.json_store.get("hosting.port", 27777)
+        if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 65535:
+            return val
+        return 27777
+
+    def set_hosting_port(self, value: int | float, *, save: bool = True) -> None:
+        p = max(1, min(65535, int(value)))
+        self.json_store.set("hosting.port", p, ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def get_hosting_save_slot(self) -> str:
+        val = self.json_store.get("hosting.save_slot", "")
+        return val if isinstance(val, str) else ""
+
+    def set_hosting_save_slot(self, value: str, *, save: bool = True) -> None:
+        self.json_store.set("hosting.save_slot", str(value)[:32], ephemeral=False)
+        if save:
+            self.json_store.save()
+
+    def get_hosting_room_code(self) -> str:
+        val = self._memory.get("hosting_room_code", "")
+        return val if isinstance(val, str) else ""
+
+    def set_hosting_room_code(self, value: str) -> None:
+        self._memory["hosting_room_code"] = str(value)[:32]
+
+    def get_hosting_password(self) -> str:
+        val = self._memory.get("hosting_password", "")
+        return val if isinstance(val, str) else ""
+
+    def set_hosting_password(self, value: str) -> None:
+        self._memory["hosting_password"] = str(value)[:64]
+
     def restore_hosting_defaults(self, *, save: bool = True) -> bool:
         hosting = self.manifest.hosting
         if hosting is None:
@@ -894,6 +948,12 @@ class RuntimeSession:
             self.json_store.set("hosting.mode", hosting.modes[0].id, ephemeral=False)
         if hosting.worlds:
             self.json_store.set("hosting.world", hosting.worlds[0].id, ephemeral=False)
+        self.json_store.set("hosting.room_name", "", ephemeral=False)
+        self.json_store.set("hosting.visibility", "anyone", ephemeral=False)
+        self.json_store.set("hosting.port", 27777, ephemeral=False)
+        self.json_store.set("hosting.save_slot", "", ephemeral=False)
+        self._memory.pop("hosting_room_code", None)
+        self._memory.pop("hosting_password", None)
         for rule in hosting.rules:
             self.json_store.set(f"hosting.rule.{rule.key}", rule.default, ephemeral=False)
         if save:
@@ -1000,6 +1060,10 @@ class RuntimeSession:
                 val = self.get_value(cid)
                 if isinstance(val, str) and val:
                     secrets[cid] = val
+        for hk in ("hosting_room_code", "hosting_password"):
+            hv = self._memory.get(hk)
+            if isinstance(hv, str) and hv:
+                secrets[hk] = hv
         return secrets
 
     def collect_secret_values(self) -> list[str]:
@@ -1016,7 +1080,15 @@ class RuntimeSession:
             if rule.modes and mode not in rule.modes:
                 continue
             rules[rule.key] = self.get_hosting_rule(rule.key)
-        return {"mode": mode, "world": world, "rules": rules}
+        return {
+            "mode": mode,
+            "world": world,
+            "roomName": self.get_hosting_room_name(),
+            "visibility": self.get_hosting_visibility(),
+            "port": self.get_hosting_port(),
+            "saveSlot": self.get_hosting_save_slot(),
+            "rules": rules,
+        }
 
     def assemble_launch_plan(
         self,

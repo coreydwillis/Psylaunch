@@ -160,6 +160,32 @@ struct GenericControlRow: View {
             } label: {
                 labelStack
             }
+        case "number":
+            let lo = desc.minValue ?? 0
+            let hi = desc.maxValue ?? 2147483647
+            LabeledContent {
+                TextField(desc.placeholder, text: Binding(
+                    get: {
+                        if let i = desc.getValue() as? Int { return String(i) }
+                        if let d = desc.getValue() as? Double { return String(d) }
+                        return ""
+                    },
+                    set: { raw in
+                        if let parsed = Double(raw) {
+                            let clamped = min(hi, max(lo, parsed))
+                            if abs(clamped - clamped.rounded()) < 1e-9 {
+                                desc.setValue(Int(clamped.rounded()))
+                            } else {
+                                desc.setValue(clamped)
+                            }
+                        }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 140)
+            } label: {
+                labelStack
+            }
         case "color":
             let hex = ((desc.getValue() as? String) ?? "#FFFFFF").uppercased()
             LabeledContent {

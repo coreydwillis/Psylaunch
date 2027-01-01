@@ -333,6 +333,33 @@ def build_control_widget(
 
         return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
+    if ctype == "number":
+        lo = float(binding.min_value) if binding.min_value is not None else 0.0
+        hi = float(binding.max_value) if binding.max_value is not None else 2147483647.0
+        step = float(binding.step) if binding.step is not None and float(binding.step) > 0 else 1.0
+        row = Adw.SpinRow.new_with_range(lo, hi, step)
+        row.set_title(binding.title)
+        row.set_subtitle(binding.subtitle)
+        row.set_use_markup(False)
+
+        def _on_num(w, _pspec) -> None:
+            val = w.get_value()
+            out = int(round(val)) if abs(val - round(val)) < 1e-9 else val
+            _wrap_change(binding.setter, out)
+
+        row.connect("notify::value", _on_num)
+
+        def _refresh(val: Any) -> None:
+            updating[0] = True
+            try:
+                num = float(val) if val is not None else lo
+                if abs(row.get_value() - num) > 1e-6:
+                    row.set_value(num)
+            finally:
+                updating[0] = False
+
+        return RenderedControl(binding, row, row, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
     if ctype == "color":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
         hex_lbl = Gtk.Label(valign=Gtk.Align.CENTER)

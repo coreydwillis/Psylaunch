@@ -382,6 +382,7 @@ namespace Psylaunch.Shell
                                 form.StartBackgroundDiscoveryIfNeeded();
                                 form.CheckUpdatesOnStartupIfNeeded();
                                 form.StartDiscordListenerIfNeeded();
+                                form.StartPsyNetPollingIfNeeded();
                                 if (cliInvite != null)
                                     form.HandleIncomingInvite(cliInvite);
                                 List<string> queued;

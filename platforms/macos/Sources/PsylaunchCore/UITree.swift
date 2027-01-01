@@ -216,6 +216,118 @@ public enum UITreeBuilder {
                 step: nil,
                 placeholder: ""
             ),
+            SynthesizedControl(
+                id: "hosting_room_name",
+                ruleKey: nil,
+                type: "text",
+                title: ManifestLoader.uiText(ui, "ui.hosting.room_name"),
+                subtitle: "",
+                visible: true,
+                enabled: true,
+                value: session.getHostingRoomName(),
+                choices: [],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
+            SynthesizedControl(
+                id: "hosting_visibility",
+                ruleKey: nil,
+                type: "choice",
+                title: ManifestLoader.uiText(ui, "ui.hosting.visibility"),
+                subtitle: "",
+                visible: true,
+                enabled: true,
+                value: session.getHostingVisibility(),
+                choices: [
+                    ChoiceOption(value: "anyone", label: ManifestLoader.uiText(ui, "ui.hosting.visibility.anyone")),
+                    ChoiceOption(value: "friends", label: ManifestLoader.uiText(ui, "ui.hosting.visibility.friends")),
+                    ChoiceOption(value: "local", label: ManifestLoader.uiText(ui, "ui.hosting.visibility.local"))
+                ],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
+            SynthesizedControl(
+                id: "hosting_room_code",
+                ruleKey: nil,
+                type: "text",
+                title: ManifestLoader.uiText(ui, "ui.hosting.room_code"),
+                subtitle: "",
+                visible: true,
+                enabled: true,
+                value: session.getHostingRoomCode(),
+                choices: [],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
+            SynthesizedControl(
+                id: "hosting_password",
+                ruleKey: nil,
+                type: "secret",
+                title: ManifestLoader.uiText(ui, "ui.hosting.password"),
+                subtitle: "",
+                visible: true,
+                enabled: true,
+                value: session.getHostingPassword(),
+                choices: [],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
+            SynthesizedControl(
+                id: "hosting_port",
+                ruleKey: nil,
+                type: "number",
+                title: ManifestLoader.uiText(ui, "ui.hosting.port"),
+                subtitle: "",
+                visible: true,
+                enabled: true,
+                value: session.getHostingPort(),
+                choices: [],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: 1,
+                maxValue: 65535,
+                step: 1,
+                placeholder: ""
+            ),
+            SynthesizedControl(
+                id: "hosting_save_slot",
+                ruleKey: nil,
+                type: "text",
+                title: ManifestLoader.uiText(ui, "ui.hosting.save_slot"),
+                subtitle: "",
+                visible: true,
+                enabled: true,
+                value: session.getHostingSaveSlot(),
+                choices: [],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ),
         ]
 
         var sections: [SynthesizedSection] = [
@@ -320,8 +432,9 @@ public enum UITreeBuilder {
                 for sec in synthesizeHostingSections(session: session) {
                     var ctrlsOut: [[String: Any]] = []
                     for c in sec.controls {
+                        let rawVal: Any? = (c.id == "hosting_room_code") ? "" : c.value
                         let val = normalizeControlValue(
-                            type: c.type, raw: c.value, builtinAction: c.builtinAction,
+                            type: c.type, raw: rawVal, builtinAction: c.builtinAction,
                             dataDir: session.dataDir, gameDir: session.gameDir, gameReady: ready
                         )
                         let fmt = formatControlValue(

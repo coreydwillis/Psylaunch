@@ -1204,12 +1204,102 @@ namespace Psylaunch
             if (save) JsonStore.Save();
         }
 
+        public string GetHostingRoomName()
+        {
+            return JsonStore.Get("hosting.room_name", "") as string ?? "";
+        }
+
+        public void SetHostingRoomName(string value, bool save = true)
+        {
+            string s = value ?? "";
+            if (s.Length > 64) s = s.Substring(0, 64);
+            JsonStore.Set("hosting.room_name", s, false);
+            if (save) JsonStore.Save();
+        }
+
+        public string GetHostingVisibility()
+        {
+            string v = JsonStore.Get("hosting.visibility", "anyone") as string ?? "anyone";
+            return (v == "anyone" || v == "friends" || v == "local") ? v : "anyone";
+        }
+
+        public void SetHostingVisibility(string value, bool save = true)
+        {
+            string v = (value == "anyone" || value == "friends" || value == "local") ? value : "anyone";
+            JsonStore.Set("hosting.visibility", v, false);
+            if (save) JsonStore.Save();
+        }
+
+        public int GetHostingPort()
+        {
+            object val = JsonStore.Get("hosting.port", 27777);
+            if (MiniJson.IsNumber(val) && !(val is bool))
+            {
+                double d = Convert.ToDouble(val, CultureInfo.InvariantCulture);
+                if (!double.IsNaN(d) && !double.IsInfinity(d) && d >= 1 && d <= 65535)
+                    return (int)Math.Round(d);
+            }
+            return 27777;
+        }
+
+        public void SetHostingPort(int value, bool save = true)
+        {
+            int p = Math.Max(1, Math.Min(65535, value));
+            JsonStore.Set("hosting.port", p, false);
+            if (save) JsonStore.Save();
+        }
+
+        public string GetHostingSaveSlot()
+        {
+            return JsonStore.Get("hosting.save_slot", "") as string ?? "";
+        }
+
+        public void SetHostingSaveSlot(string value, bool save = true)
+        {
+            string s = value ?? "";
+            if (s.Length > 32) s = s.Substring(0, 32);
+            JsonStore.Set("hosting.save_slot", s, false);
+            if (save) JsonStore.Save();
+        }
+
+        public string GetHostingRoomCode()
+        {
+            object val;
+            return _memory.TryGetValue("hosting_room_code", out val) ? (val as string ?? "") : "";
+        }
+
+        public void SetHostingRoomCode(string value)
+        {
+            string s = value ?? "";
+            if (s.Length > 32) s = s.Substring(0, 32);
+            _memory["hosting_room_code"] = s;
+        }
+
+        public string GetHostingPassword()
+        {
+            object val;
+            return _memory.TryGetValue("hosting_password", out val) ? (val as string ?? "") : "";
+        }
+
+        public void SetHostingPassword(string value)
+        {
+            string s = value ?? "";
+            if (s.Length > 64) s = s.Substring(0, 64);
+            _memory["hosting_password"] = s;
+        }
+
         public bool RestoreHostingDefaults(bool save = true)
         {
             var hosting = Manifest.Hosting;
             if (hosting == null) return false;
             if (hosting.Modes.Count > 0) JsonStore.Set("hosting.mode", hosting.Modes[0].Id, false);
             if (hosting.Worlds.Count > 0) JsonStore.Set("hosting.world", hosting.Worlds[0].Id, false);
+            JsonStore.Set("hosting.room_name", "", false);
+            JsonStore.Set("hosting.visibility", "anyone", false);
+            JsonStore.Set("hosting.port", 27777, false);
+            JsonStore.Set("hosting.save_slot", "", false);
+            _memory.Remove("hosting_room_code");
+            _memory.Remove("hosting_password");
             foreach (var r in hosting.Rules)
                 JsonStore.Set("hosting.rule." + r.Key, r.DefaultValue, false);
             if (save) JsonStore.Save();
@@ -1337,6 +1427,12 @@ namespace Psylaunch
                     if (!string.IsNullOrEmpty(s)) secrets[kv.Key] = s;
                 }
             }
+            foreach (var hk in new[] { "hosting_room_code", "hosting_password" })
+            {
+                object hv;
+                if (_memory.TryGetValue(hk, out hv) && hv is string && !string.IsNullOrEmpty((string)hv))
+                    secrets[hk] = (string)hv;
+            }
             return secrets;
         }
 
@@ -1361,6 +1457,10 @@ namespace Psylaunch
             {
                 { "mode", mode },
                 { "world", world },
+                { "roomName", GetHostingRoomName() },
+                { "visibility", GetHostingVisibility() },
+                { "port", GetHostingPort() },
+                { "saveSlot", GetHostingSaveSlot() },
                 { "rules", rules },
             };
         }

@@ -260,6 +260,98 @@ namespace Psylaunch
                         ButtonLabel = "",
                         Placeholder = "",
                     },
+                    new SynthesizedControl
+                    {
+                        Id = "hosting_room_name",
+                        Type = "text",
+                        Title = UiStr(manifest, "ui.hosting.room_name", "Room Name"),
+                        Subtitle = "",
+                        Visible = true,
+                        Enabled = true,
+                        Value = session.GetHostingRoomName(),
+                        Choices = new List<ChoiceOption>(),
+                        Unit = "",
+                        ButtonLabel = "",
+                        Placeholder = "",
+                    },
+                    new SynthesizedControl
+                    {
+                        Id = "hosting_visibility",
+                        Type = "choice",
+                        Title = UiStr(manifest, "ui.hosting.visibility", "Who Can Join"),
+                        Subtitle = "",
+                        Visible = true,
+                        Enabled = true,
+                        Value = session.GetHostingVisibility(),
+                        Choices = new List<ChoiceOption>
+                        {
+                            new ChoiceOption { Value = "anyone", Label = UiStr(manifest, "ui.hosting.visibility.anyone", "Anyone") },
+                            new ChoiceOption { Value = "friends", Label = UiStr(manifest, "ui.hosting.visibility.friends", "Friends") },
+                            new ChoiceOption { Value = "local", Label = UiStr(manifest, "ui.hosting.visibility.local", "Local Network") },
+                        },
+                        Unit = "",
+                        ButtonLabel = "",
+                        Placeholder = "",
+                    },
+                    new SynthesizedControl
+                    {
+                        Id = "hosting_room_code",
+                        Type = "text",
+                        Title = UiStr(manifest, "ui.hosting.room_code", "Room Code"),
+                        Subtitle = "",
+                        Visible = true,
+                        Enabled = true,
+                        Value = session.GetHostingRoomCode(),
+                        Choices = new List<ChoiceOption>(),
+                        Unit = "",
+                        ButtonLabel = "",
+                        Placeholder = "",
+                    },
+                    new SynthesizedControl
+                    {
+                        Id = "hosting_password",
+                        Type = "secret",
+                        Title = UiStr(manifest, "ui.hosting.password", "Password"),
+                        Subtitle = "",
+                        Visible = true,
+                        Enabled = true,
+                        Value = session.GetHostingPassword(),
+                        Choices = new List<ChoiceOption>(),
+                        Unit = "",
+                        ButtonLabel = "",
+                        Placeholder = "",
+                    },
+                    new SynthesizedControl
+                    {
+                        Id = "hosting_port",
+                        Type = "number",
+                        Title = UiStr(manifest, "ui.hosting.port", "Port"),
+                        Subtitle = "",
+                        Visible = true,
+                        Enabled = true,
+                        Value = session.GetHostingPort(),
+                        Choices = new List<ChoiceOption>(),
+                        Unit = "",
+                        ButtonLabel = "",
+                        MinValue = 1,
+                        MaxValue = 65535,
+                        Step = 1,
+                        Placeholder = "",
+                    },
+                    new SynthesizedControl
+                    {
+                        Id = "hosting_save_slot",
+                        Type = "text",
+                        Title = UiStr(manifest, "ui.hosting.save_slot", "Save Slot"),
+                        Subtitle = "",
+                        Visible = true,
+                        Enabled = true,
+                        Value = session.GetHostingSaveSlot(),
+                        Choices = new List<ChoiceOption>(),
+                        Unit = "",
+                        ButtonLabel = "",
+                        Placeholder = "",
+                    },
                 },
             });
 
@@ -393,7 +485,8 @@ namespace Psylaunch
                         var ctrlsOut = new List<object>();
                         foreach (var c in sec.Controls)
                         {
-                            object val = NormalizeControlValue(c.Type, c.Value, c.BuiltinAction, session.DataDir, session.GameDir, ready);
+                            object rawVal = string.Equals(c.Id, "hosting_room_code", StringComparison.Ordinal) ? (object)"" : c.Value;
+                            object val = NormalizeControlValue(c.Type, rawVal, c.BuiltinAction, session.DataDir, session.GameDir, ready);
                             string fmt = FormatControlValue(c.Type, val, c.Choices, c.Unit, c.ButtonLabel, manifest.UiStrings);
                             bool vis = tabVis && sec.Visible && c.Visible;
                             ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)

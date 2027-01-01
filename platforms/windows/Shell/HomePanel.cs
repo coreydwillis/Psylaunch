@@ -162,6 +162,17 @@ namespace Psylaunch.Shell
         Rectangle _rectFooter;
         string _statusTitle = "";
         string _statusSubtitle = "";
+        readonly InkLabel _lblPlayersOnline;
+
+        public void SetPlayersOnline(string text)
+        {
+            string clean = text ?? "";
+            _lblPlayersOnline.Text = clean;
+            _lblPlayersOnline.AccessibleName = clean;
+            _lblPlayersOnline.Visible = !string.IsNullOrEmpty(clean);
+            LayoutChildren();
+            Invalidate();
+        }
 
         public event Action LaunchClicked;
         public event Action<HomeRowSpec> RowClicked;
@@ -217,8 +228,18 @@ namespace Psylaunch.Shell
             };
             LaunchBtn.Click += (s, e) => { if (LaunchClicked != null) LaunchClicked(); };
 
+            _lblPlayersOnline = new InkLabel
+            {
+                Font = Theme.Caption,
+                Ink = Ink.Secondary,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Visible = false,
+            };
+
             Controls.Add(_btnMenu);
             Controls.Add(_updateBar);
+            Controls.Add(_lblPlayersOnline);
             Controls.Add(LaunchBtn);
 
             int tabIdx = 2;
@@ -306,6 +327,12 @@ namespace Psylaunch.Shell
             {
                 _updateBar.SetBounds(x, y, colW, _updateBar.MeasureNeededHeight(colW));
                 y = _updateBar.Bottom + Theme.S(12);
+            }
+
+            if (_lblPlayersOnline.Visible)
+            {
+                _lblPlayersOnline.SetBounds(x, y, colW, Theme.S(24));
+                y = _lblPlayersOnline.Bottom + Theme.S(8);
             }
 
             LaunchBtn.SetBounds(x, y, colW, Theme.S(80));

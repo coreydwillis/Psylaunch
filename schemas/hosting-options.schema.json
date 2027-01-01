@@ -15,6 +15,15 @@
     "schemaVersion": {
       "const": 1
     },
+    "exportFormat": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "exportVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
     "groups": {
       "type": "array",
       "items": {
@@ -187,7 +196,10 @@
       "properties": {
         "key": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]*$"
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "not": {
+            "pattern": "(password|passcode|secret|token)"
+          }
         },
         "labelKey": {
           "$ref": "#/$defs/stringKey"

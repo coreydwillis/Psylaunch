@@ -1030,6 +1030,60 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                 listener.stop()
                 srv.close()
 
+    def test_hosting_io_and_player_count(self) -> None:
+        from psylaunch_core import (
+            HOSTING_SETUP_MAX_BYTES,
+            PsyNetLobby,
+            compute_players_online,
+            export_hosting_setup,
+            format_players_online,
+            import_hosting_setup,
+        )
+
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        with tempfile.TemporaryDirectory() as td:
+            session = RuntimeSession(manifest, Path(td) / "data", Path(td) / "game")
+            session.set_hosting_room_name("Campfire", save=False)
+            session.set_hosting_visibility("friends", save=False)
+            session.set_hosting_port(28000, save=False)
+            session.set_hosting_save_slot("slot2", save=True)
+            session.set_hosting_room_code("CODE99")
+            session.set_hosting_password("s3cr3tPw!")
+
+            # Password & room code must not be in settings.json, but must be in secret map
+            settings_raw = (Path(td) / "data" / "settings.json").read_text(encoding="utf-8")
+            self.assertNotIn("s3cr3tPw!", settings_raw)
+            self.assertNotIn("CODE99", settings_raw)
+            secrets = session.collect_secret_map()
+            self.assertEqual(secrets.get("hosting_password"), "s3cr3tPw!")
+            self.assertEqual(secrets.get("hosting_room_code"), "CODE99")
+
+            ctx = session.build_hosting_context()
+            self.assertIsNotNone(ctx)
+            scrubbed = export_hosting_setup(manifest, ctx, include_secrets=False, room_code="CODE99", password="s3cr3tPw!")
+            self.assertNotIn("password", scrubbed)
+            self.assertNotIn("roomCode", scrubbed)
+            with_sec = export_hosting_setup(manifest, ctx, include_secrets=True, room_code="CODE99", password="s3cr3tPw!")
+            self.assertEqual(with_sec["password"], "s3cr3tPw!")
+            self.assertEqual(with_sec["roomCode"], "CODE99")
+
+            # Import skips invalid fields and rejects >64 KiB
+            scrubbed["port"] = 99999
+            scrubbed["visibility"] = "public_invalid"
+            imp = import_hosting_setup(manifest, json.dumps(scrubbed).encode("utf-8"))
+            self.assertTrue(imp.ok)
+            self.assertEqual(imp.room_name, "Campfire")
+            self.assertIn("port", imp.skipped_fields)
+            self.assertIn("visibility", imp.skipped_fields)
+            self.assertFalse(import_hosting_setup(manifest, b" " * (HOSTING_SETUP_MAX_BYTES + 1)).ok)
+
+        lobbies = [
+            PsyNetLobby("A", "127.0.0.1", 27777, 2, 4, "coop", "lv1", "H1", False, "S1", 1),
+            PsyNetLobby("B", "127.0.0.1", 27778, 3, 4, "coop", "lv2", "H2", True, "S2", 1),
+        ]
+        self.assertEqual(compute_players_online(lobbies), 5)
+        self.assertIn("5", format_players_online(manifest, 5))
+
 
 if __name__ == "__main__":
     unittest.main()

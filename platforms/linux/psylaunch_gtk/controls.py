@@ -612,7 +612,14 @@ class LinuxPadPoller:
                     name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
                 except OSError:
                     pass
-                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0, name)
+                vid = 0
+                try:
+                    vid_path = Path(f"/sys/class/input/js{idx}/device/id/vendor")
+                    if vid_path.is_file():
+                        vid = int(vid_path.read_text(encoding="utf-8").strip(), 16)
+                except (OSError, ValueError):
+                    vid = 0
+                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0, name, vid)
             except OSError:
                 continue
 
@@ -630,10 +637,13 @@ class LinuxPadPoller:
         lx = 0.0
         ly = 0.0
         first_name = ""
+        first_vid = 0
         for fd in list(self._fds.keys()):
-            btns, flx, fly, dx, dy, dev_name = self._fds[fd]
+            btns, flx, fly, dx, dy, dev_name, dev_vid = self._fds[fd]
             if not first_name and dev_name:
                 first_name = dev_name
+            if not first_vid and dev_vid:
+                first_vid = dev_vid
             while True:
                 try:
                     raw = os.read(fd, 8)
@@ -669,7 +679,7 @@ class LinuxPadPoller:
                     elif number == 7:
                         dy = norm
             if fd in self._fds:
-                self._fds[fd] = (btns, flx, fly, dx, dy, dev_name)
+                self._fds[fd] = (btns, flx, fly, dx, dy, dev_name, dev_vid)
                 all_buttons.update(btns)
                 if dx < -0.5:
                     all_buttons.add("left")
@@ -684,7 +694,7 @@ class LinuxPadPoller:
                 if abs(fly) > abs(ly):
                     ly = fly
         connected = bool(self._fds)
-        style = detect_controller_style(first_name) if connected else "none"
+        style = detect_controller_style(first_name, first_vid) if connected else "none"
         return ControllerState(connected=connected, buttons=frozenset(all_buttons), lx=lx, ly=ly, style=style, device_name=first_name)
 
     def close(self) -> None:

@@ -216,7 +216,9 @@ namespace Psylaunch.Shell
             if (SubPanel != null)
             {
                 int subTop = topBlockBottom + Theme.S(8);
-                int subPanelH = ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW);
+                int subPanelH = SubPanel is ControllerDiagramControl
+                    ? Theme.S(316)
+                    : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW);
                 SubPanel.SetBounds(padX, subTop, innerW, subPanelH);
                 totalH = SubPanel.Bottom + padY;
             }
@@ -517,10 +519,18 @@ namespace Psylaunch.Shell
 
             if (type == "controller_diagram")
             {
-                string curStyle = Convert.ToString(binding.Getter(), CultureInfo.InvariantCulture) ?? "";
-                bool defaultPs = string.Equals(curStyle, "playstation", StringComparison.OrdinalIgnoreCase);
-                var diag = new ControllerDiagramControl(binding.Title, ui, binding.Callouts, defaultPs);
-                return new RowCard(binding, diag, new List<Control> { diag.FocusTarget }, diag, null, ui, session.DataDir, gameDirFn, gameReadyFn);
+                Func<object, bool> resolvePs = val =>
+                {
+                    string s = Convert.ToString(val, CultureInfo.InvariantCulture) ?? "";
+                    if (string.Equals(s, "playstation", StringComparison.OrdinalIgnoreCase)) return true;
+                    if (string.Equals(s, "xbox", StringComparison.OrdinalIgnoreCase)) return false;
+                    return GamepadPoller.PollControllerState().Style == "playstation";
+                };
+                var diag = new ControllerDiagramControl(binding.Title, ui, binding.Callouts, resolvePs(binding.Getter()));
+                return new RowCard(binding, diag, new List<Control> { diag.FocusTarget }, diag, v =>
+                {
+                    diag.PlayStation = resolvePs(v);
+                }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
             return new RowCard(binding, null, new List<Control>(), null, null, ui, session.DataDir, gameDirFn, gameReadyFn);

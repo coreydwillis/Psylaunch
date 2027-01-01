@@ -493,6 +493,7 @@ def verify_game_edition(
     hashed_editions = [e for e in editions if isinstance(e.get("sha256"), dict) and e["sha256"]]
     fallback_editions = [e for e in editions if not (isinstance(e.get("sha256"), dict) and e["sha256"])]
 
+    root_resolved = game_dir.resolve()
     digest_cache: dict[str, str | None] = {}
 
     def _digest_for(rel_file: str) -> str | None:
@@ -501,7 +502,11 @@ def verify_game_edition(
         if _is_unsafe_rel(rel_file):
             digest_cache[rel_file] = None
             return None
-        d = sha256_file(game_dir / rel_file)
+        cand = (root_resolved / rel_file.replace("\\", "/")).resolve()
+        if not cand.is_relative_to(root_resolved) or not cand.is_file():
+            digest_cache[rel_file] = None
+            return None
+        d = sha256_file(cand)
         digest_cache[rel_file] = d
         return d
 

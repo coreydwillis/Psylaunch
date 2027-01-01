@@ -300,11 +300,8 @@ def detect_install_mode(
 
 def safe_extract_tar_archive(archive_path: Path, dest_dir: Path) -> None:
     """Safely extract a .tar.xz/.tar.gz archive, blocking traversal, escaping links, and special files."""
-    if dest_dir.is_symlink():
-        raise ValueError(f"Destination directory must not be a symlink: {dest_dir}")
-    for parent in dest_dir.parents:
-        if parent.is_symlink():
-            break
+    if dest_dir.is_symlink() or dest_dir.parent.is_symlink():
+        raise ValueError(f"Destination directory must not be or sit under a symlink: {dest_dir}")
     dest_dir.mkdir(parents=True, exist_ok=True)
     if dest_dir.is_symlink():
         raise ValueError(f"Destination directory must not be a symlink: {dest_dir}")

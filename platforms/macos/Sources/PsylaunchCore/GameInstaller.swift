@@ -399,6 +399,8 @@ public enum GameInstaller {
         let hashed = editions.filter { ($0["sha256"] as? [String: String]).map { !$0.isEmpty } ?? false }
         let fallback = editions.filter { ($0["sha256"] as? [String: String]).map { $0.isEmpty } ?? true }
 
+        let rootResolved = gameDir.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPrefix = rootResolved.path.hasSuffix("/") ? rootResolved.path : rootResolved.path + "/"
         var cache: [String: String?] = [:]
         func digestFor(_ rel: String) -> String? {
             if let existing = cache[rel] { return existing }
@@ -406,7 +408,13 @@ public enum GameInstaller {
                 cache[rel] = nil
                 return nil
             }
-            let d = sha256File(at: gameDir.appendingPathComponent(rel))
+            let normRel = rel.replacingOccurrences(of: "\\", with: "/")
+            let cand = rootResolved.appendingPathComponent(normRel).standardizedFileURL.resolvingSymlinksInPath()
+            guard cand.path.hasPrefix(rootPrefix) else {
+                cache[rel] = nil
+                return nil
+            }
+            let d = sha256File(at: cand)
             cache[rel] = d
             return d
         }

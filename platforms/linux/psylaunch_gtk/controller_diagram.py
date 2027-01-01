@@ -107,6 +107,42 @@ def _truncate_text(ctx: Any, text: str, max_w: float) -> str:
     return best
 
 
+def _wrap_text(ctx: Any, text: str, max_w: float, max_lines: int = 2) -> list[str]:
+    if not text:
+        return []
+    if max_w <= 12 or max_lines <= 1 or ctx.text_extents(text).width <= max_w:
+        return [_truncate_text(ctx, text, max_w)]
+    tokens = text.split()
+    if len(tokens) <= 1:
+        for sep in ("/", "·"):
+            if sep in text:
+                parts = [p.strip() for p in text.split(sep) if p.strip()]
+                if len(parts) > 1:
+                    tokens = [f"{p} {sep}" for p in parts[:-1]] + [parts[-1]]
+                    break
+    lines: list[str] = []
+    cur = ""
+    for i, tok in enumerate(tokens):
+        cand = tok if not cur else f"{cur} {tok}"
+        if ctx.text_extents(cand).width <= max_w:
+            cur = cand
+            continue
+        if not cur:
+            if len(lines) + 1 >= max_lines:
+                return lines + [_truncate_text(ctx, " ".join(tokens[i:]), max_w)]
+            lines.append(_truncate_text(ctx, tok, max_w))
+            cur = ""
+        else:
+            lines.append(cur)
+            if len(lines) + 1 >= max_lines:
+                rem = " ".join(tokens[i:])
+                return lines + [_truncate_text(ctx, rem, max_w)]
+            cur = tok
+    if cur:
+        lines.append(_truncate_text(ctx, cur, max_w))
+    return lines[:max_lines]
+
+
 def build_controller_diagram_widget(
     title: str,
     ui: dict[str, str],
@@ -149,7 +185,8 @@ def build_controller_diagram_widget(
     outer.append(header)
 
     area = Gtk.DrawingArea()
-    area.set_content_height(235)
+    area.set_size_request(520, 248)
+    area.set_content_height(248)
     area.set_hexpand(True)
     area.set_focusable(len(layouts) <= 1)
 
@@ -168,8 +205,8 @@ def build_controller_diagram_widget(
         dark = bool(style_mgr.get_dark())
 
         cx = w * 0.5
-        cy = h * 0.50
-        scale = max(0.5, min(w / 650.0, h / 225.0))
+        cy = h * 0.46
+        scale = max(0.5, min(w / 650.0, h / 230.0))
 
         def P(x: float, y: float) -> tuple[float, float]:
             return (cx + x * scale, cy + y * scale)
@@ -544,21 +581,21 @@ def build_controller_diagram_widget(
 
         # Callouts
         skeys = _slot_keys(layout)
-        left_x = cx - 138.0 * scale
-        right_x = cx + 138.0 * scale
+        left_x = cx - 124.0 * scale
+        right_x = cx + 124.0 * scale
         left_items = [
-            (lt_pt, cy - 64 * scale, ui[skeys["L2"]], callout_map.get("L2", "")),
-            (lb_pt, cy - 32 * scale, ui[skeys["L1"]], callout_map.get("L1", "")),
-            (view_pt, cy + 2 * scale, ui[skeys["View"]], callout_map.get("View", "")),
-            (ls_pt, cy + 36 * scale, ui[skeys["LeftStick"]], callout_map.get("LeftStick", "")),
-            (dpad_pt, cy + 70 * scale, ui[skeys["Dpad"]], callout_map.get("Dpad", "")),
+            (lt_pt, cy - 68 * scale, ui[skeys["L2"]], callout_map.get("L2", "")),
+            (lb_pt, cy - 34 * scale, ui[skeys["L1"]], callout_map.get("L1", "")),
+            (view_pt, cy, ui[skeys["View"]], callout_map.get("View", "")),
+            (ls_pt, cy + 35 * scale, ui[skeys["LeftStick"]], callout_map.get("LeftStick", "")),
+            (dpad_pt, cy + 72 * scale, ui[skeys["Dpad"]], callout_map.get("Dpad", "")),
         ]
         right_items = [
-            (rt_pt, cy - 64 * scale, ui[skeys["R2"]], callout_map.get("R2", "")),
-            (rb_pt, cy - 32 * scale, ui[skeys["R1"]], callout_map.get("R1", "")),
-            (menu_pt, cy + 2 * scale, ui[skeys["Menu"]], callout_map.get("Menu", "")),
-            (face_pt, cy + 36 * scale, ui[skeys["Face"]], callout_map.get("Face", "")),
-            (rs_pt, cy + 70 * scale, ui[skeys["RightStick"]], callout_map.get("RightStick", "")),
+            (rt_pt, cy - 68 * scale, ui[skeys["R2"]], callout_map.get("R2", "")),
+            (rb_pt, cy - 34 * scale, ui[skeys["R1"]], callout_map.get("R1", "")),
+            (menu_pt, cy, ui[skeys["Menu"]], callout_map.get("Menu", "")),
+            (face_pt, cy + 35 * scale, ui[skeys["Face"]], callout_map.get("Face", "")),
+            (rs_pt, cy + 72 * scale, ui[skeys["RightStick"]], callout_map.get("RightStick", "")),
         ]
 
         def draw_callout(anchor: tuple[float, float], edge_x: float, ly: float, align_right: bool, lbl: str, sub: str) -> None:
@@ -576,24 +613,34 @@ def build_controller_diagram_widget(
             pad = 6 * scale
             max_w = max(40.0, (edge_x - pad - 4.0) if align_right else (w - (edge_x + pad) - 4.0))
 
+            ctx.select_font_face("Sans", 0, 0)
+            ctx.set_font_size(max(9.0, 9.8 * scale))
+            sub_lines = _wrap_text(ctx, sub, max_w, max_lines=2) if sub else []
+
             ctx.select_font_face("Sans", 0, 1)
             ctx.set_font_size(max(10.0, 11.2 * scale))
             ctx.set_source_rgb(*title_col)
             shown_lbl = _truncate_text(ctx, lbl, max_w)
             ext = ctx.text_extents(shown_lbl)
             tx = (edge_x - pad - ext.width) if align_right else (edge_x + pad)
-            ty = ly + (0 if sub else 4 * scale)
+            if not sub_lines:
+                ty = ly + 4 * scale
+            elif len(sub_lines) > 1:
+                ty = ly - 2 * scale
+            else:
+                ty = ly
             ctx.move_to(tx, ty)
             ctx.show_text(shown_lbl)
-            if sub:
+            if sub_lines:
                 ctx.select_font_face("Sans", 0, 0)
-                ctx.set_font_size(max(9.2, 10.0 * scale))
+                ctx.set_font_size(max(9.0, 9.8 * scale))
                 ctx.set_source_rgb(*sub_col)
-                shown_sub = _truncate_text(ctx, sub, max_w)
-                ext2 = ctx.text_extents(shown_sub)
-                sx = (edge_x - pad - ext2.width) if align_right else (edge_x + pad)
-                ctx.move_to(sx, ly + 12 * scale)
-                ctx.show_text(shown_sub)
+                for idx, sline in enumerate(sub_lines):
+                    ext2 = ctx.text_extents(sline)
+                    sx = (edge_x - pad - ext2.width) if align_right else (edge_x + pad)
+                    sy = (ly + (9 if idx == 0 else 20) * scale) if len(sub_lines) > 1 else (ly + 11 * scale)
+                    ctx.move_to(sx, sy)
+                    ctx.show_text(sline)
 
         for anchor, ly, lbl, sub in left_items:
             draw_callout(anchor, left_x, ly, True, lbl, sub)

@@ -616,6 +616,7 @@ struct MainLauncherView: View {
 
     private var hostingTabView: some View {
         let sections = UITreeBuilder.synthesizeHostingSections(session: vm.session)
+            .filter { sec in sec.controls.contains { $0.visible } }
         return Form {
             ForEach(sections, id: \.id) { sec in
                 Section {

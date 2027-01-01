@@ -181,6 +181,7 @@ struct GenericControlRow: View {
         let a11yDesc = desc.subtitle.isEmpty ? formattedValue : desc.subtitle
         controlBody
             .disabled(!desc.enabled)
+            .opacity(desc.enabled ? 1.0 : 0.48)
             .accessibilityLabel(desc.title)
             .accessibilityHint(a11yDesc)
             .accessibilityIdentifier("ctrl_\(desc.id)")
@@ -369,13 +370,36 @@ struct GenericControlRow: View {
                 labelStack
             }
         case "rebind_table":
+            let rawMap = desc.getValue()
+            let count = (rawMap as? [String: Any])?.count ?? (rawMap as? [Any])?.count ?? 0
+            let summaryText: String
+            if count > 0 {
+                summaryText = ManifestLoader.uiText(
+                    vm.manifest.uiStrings,
+                    count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other",
+                    ["count": String(count)]
+                )
+            } else if !desc.subtitle.isEmpty {
+                summaryText = desc.subtitle
+            } else {
+                summaryText = vm.ui("ui.rebind.default_summary")
+            }
             LabeledContent {
                 Button(vm.ui("ui.rebind.configure")) {
                     showRebindSheet = true
                 }
                 .buttonStyle(.bordered)
             } label: {
-                labelStack
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(desc.title)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !summaryText.isEmpty {
+                        Text(summaryText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         case "ordered_list":
             orderedListBody

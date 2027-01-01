@@ -185,6 +185,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         *,
         is_demo: bool = False,
         install_path: Path | None = None,
+        enable_pad_poll: bool = True,
     ) -> None:
         self.session = session
         self.manifest = session.manifest
@@ -229,7 +230,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.connect("notify::is-active", self._on_active_changed)
         self.connect("close-request", self._on_close_request)
         self._refresh_all()
-        self._pad_source = GLib.timeout_add(30, self._poll_controller)
+        if enable_pad_poll:
+            self._pad_source = GLib.timeout_add(30, self._poll_controller)
 
     def _game_ready(self) -> bool:
         ready, _, _ = detect_game_edition_status(self.session)
@@ -306,7 +308,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._status_bar_label.set_visible(False)
         right_box.append(self._status_bar_label)
 
-        self._controller_hints_label = Gtk.Label(xalign=0.0, wrap=True, margin_start=16, margin_end=16, margin_bottom=8)
+        self._controller_hints_label = Gtk.Label(xalign=0.0, wrap=True, margin_top=4, margin_start=16, margin_end=16, margin_bottom=8)
         self._controller_hints_label.add_css_class("caption")
         self._controller_hints_label.add_css_class("dim-label")
         self._controller_hints_label.set_visible(False)
@@ -629,6 +631,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 rc.refresh()
                 group.add(rc.widget)
                 self._hosting_controls[cid] = rc
+            group.set_visible(any(bool(c["visible"]) for c in sec["controls"]))
             self._hosting_page.add(group)
             self._hosting_groups.append(group)
 
@@ -2389,6 +2392,7 @@ class PsylaunchApp(Adw.Application):
             self.theme,
             is_demo=self.is_demo,
             install_path=self.install_path,
+            enable_pad_poll=not bool(self.dump_ui_tree or self.snapshot_dir),
         )
         self._main_window = win
         win.present()

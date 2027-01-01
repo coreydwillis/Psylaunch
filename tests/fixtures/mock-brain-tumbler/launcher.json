@@ -59,6 +59,17 @@
       "redactPatterns": [
         "MOCK_BT_TOKEN=[^\\s]+"
       ]
+    },
+    "controller": {
+      "enabled": true,
+      "supportedTypes": ["xbox", "playstation", "nintendo"],
+      "defaultLayout": "auto",
+      "nintendoConfirmStyle": "east",
+      "recomp": {
+        "xbox": "xinput",
+        "playstation": "sdl_gamepad",
+        "nintendo": "sdl_gamepad"
+      }
     }
   },
   "settingsSchema": {

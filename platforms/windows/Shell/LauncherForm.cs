@@ -192,7 +192,8 @@ namespace Psylaunch.Shell
 
             _procTimer.Tick += (s, e) => PollGameProcess();
             _padTimer.Tick += (s, e) => InjectControllerState(ControlsFactory.GamepadPoller.PollControllerState());
-            _padTimer.Start();
+            if (!IsSnapshotOrDump())
+                _padTimer.Start();
             FormClosed += (s, e) => { _padTimer.Stop(); GamepadHid.Stop(); };
             Activated += (s, e) =>
             {
@@ -659,10 +660,13 @@ namespace Psylaunch.Shell
                 BackColor = Theme.Card,
                 ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.FixedSingle,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = Theme.S(52),
                 Font = Theme.Body,
                 IntegralHeight = false,
             };
-            _browserList.SelectedIndexChanged += (s, e) => UpdateBrowserJoinButton();
+            _browserList.DrawItem += OnBrowserListDrawItem;
+            _browserList.SelectedIndexChanged += (s, e) => { UpdateBrowserJoinButton(); _browserList.Invalidate(); };
             _browserList.DoubleClick += (s, e) => OnBrowserJoinClicked();
 
             page.Controls.Add(_browserTitleLbl);
@@ -684,6 +688,52 @@ namespace Psylaunch.Shell
             }
 
             return page;
+        }
+
+        void OnBrowserListDrawItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= _browserLobbies.Count) return;
+            var l = _browserLobbies[e.Index];
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            Color bg = selected ? Theme.ControlHover : Theme.Card;
+            using (var bgBr = new SolidBrush(bg))
+                e.Graphics.FillRectangle(bgBr, e.Bounds);
+
+            if (selected)
+            {
+                using (var accBr = new SolidBrush(Theme.Accent))
+                    e.Graphics.FillRectangle(accBr, e.Bounds.X, e.Bounds.Y + Theme.S(6), Theme.S(3), Math.Max(8, e.Bounds.Height - Theme.S(12)));
+            }
+
+            string title = !string.IsNullOrEmpty(l.HostName) ? l.HostName : (!string.IsNullOrEmpty(l.ServerName) ? l.ServerName : l.Code);
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(l.Mode)) parts.Add(l.Mode);
+            if (!string.IsNullOrEmpty(l.Level)) parts.Add(l.Level);
+            parts.Add(l.Players.ToString(CultureInfo.InvariantCulture) + "/" + l.MaxPlayers.ToString(CultureInfo.InvariantCulture));
+            if (l.HasPassword) parts.Add(Ui("ui.hosting.password"));
+            if (!l.IsCompatible) parts.Add(Ui("ui.browser.incompatible"));
+            else if (l.MaxPlayers > 0 && l.Players >= l.MaxPlayers) parts.Add(Ui("ui.browser.full"));
+            string meta = string.Join(" - ", parts.ToArray());
+            string ping = (l.PingMs.HasValue && l.PingMs.Value >= 0) ? (l.PingMs.Value.ToString(CultureInfo.InvariantCulture) + " ms") : "";
+
+            int padX = Theme.S(14);
+            int pingW = string.IsNullOrEmpty(ping) ? 0 : Theme.S(64);
+            int textW = Math.Max(Theme.S(60), e.Bounds.Width - padX * 2 - pingW);
+            var titleRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + Theme.S(8), textW, Theme.S(20));
+            var metaRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + Theme.S(28), textW, Theme.S(16));
+            TextRenderer.DrawText(e.Graphics, title, Theme.BodyStrong, titleRect, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(e.Graphics, meta, Theme.Caption, metaRect, Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (pingW > 0)
+            {
+                var pingRect = new Rectangle(e.Bounds.Right - padX - pingW, e.Bounds.Y, pingW, e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, ping, Theme.Caption, pingRect, Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            }
+
+            if (e.Index + 1 < _browserLobbies.Count)
+            {
+                using (var pen = new Pen(Theme.CardStroke, 1f))
+                    e.Graphics.DrawLine(pen, e.Bounds.X + padX, e.Bounds.Bottom - 1, e.Bounds.Right - padX, e.Bounds.Bottom - 1);
+            }
         }
 
         void OnBrowserDirectJoinClicked()
@@ -745,6 +795,13 @@ namespace Psylaunch.Shell
         {
             foreach (var a in Environment.GetCommandLineArgs())
                 if (a == "--demo" || a == "--snapshot") return true;
+            return false;
+        }
+
+        static bool IsSnapshotOrDump()
+        {
+            foreach (var a in Environment.GetCommandLineArgs())
+                if (a == "--snapshot" || a == "--dump-ui-tree") return true;
             return false;
         }
 
@@ -1123,9 +1180,9 @@ namespace Psylaunch.Shell
                     nud.Value = Math.Max(nud.Minimum, Math.Min(nud.Maximum, next));
                     return;
                 }
-                if (leaf is ComboBox)
+                if (leaf is FluentComboBox)
                 {
-                    var cb = (ComboBox)leaf;
+                    var cb = (FluentComboBox)leaf;
                     if (cb.Items.Count > 0)
                         cb.SelectedIndex = Math.Max(0, Math.Min(cb.Items.Count - 1, cb.SelectedIndex + delta));
                     return;
@@ -1162,14 +1219,14 @@ namespace Psylaunch.Shell
                 if (leaf is ToggleSwitch) { var sw = (ToggleSwitch)leaf; sw.Checked = !sw.Checked; return; }
                 if (leaf is CheckBox) { var cb = (CheckBox)leaf; cb.Checked = !cb.Checked; return; }
                 if (leaf is Button) { ((Button)leaf).PerformClick(); return; }
-                if (leaf is ComboBox) { var cmb = (ComboBox)leaf; cmb.DroppedDown = !cmb.DroppedDown; return; }
+                if (leaf is FluentComboBox) { var cmb = (FluentComboBox)leaf; cmb.DroppedDown = !cmb.DroppedDown; return; }
                 return;
             }
             if (action == "back")
             {
-                if (leaf is ComboBox && ((ComboBox)leaf).DroppedDown)
+                if (leaf is FluentComboBox && ((FluentComboBox)leaf).DroppedDown)
                 {
-                    ((ComboBox)leaf).DroppedDown = false;
+                    ((FluentComboBox)leaf).DroppedDown = false;
                     return;
                 }
                 if (activeForm != this)
@@ -1903,27 +1960,44 @@ namespace Psylaunch.Shell
         {
             if (name == "rebind")
             {
-                var dlg = new Form
+                var snapActions = new List<RebindActionSpec>
                 {
-                    Text = Ui("ui.rebind.configure"),
-                    BackColor = Theme.Window,
-                    Font = Theme.Body,
-                    ClientSize = new Size(Theme.S(460), Theme.S(260)),
-                    FormBorderStyle = FormBorderStyle.FixedDialog,
-                    StartPosition = FormStartPosition.CenterParent,
-                    MaximizeBox = false,
-                    MinimizeBox = false,
+                    new RebindActionSpec
+                    {
+                        Id = "jump",
+                        Label = "Jump",
+                        Group = "movement",
+                        AllowedDevices = new List<string> { "keyboard", "mouse", "wheel", "gamepad" },
+                        DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "Space" }, { "gamepad", "GamepadSouth" } },
+                        AllowEmpty = true,
+                    },
+                    new RebindActionSpec
+                    {
+                        Id = "interact",
+                        Label = "Interact",
+                        Group = "movement",
+                        AllowedDevices = new List<string> { "keyboard", "mouse" },
+                        DefaultBindings = new Dictionary<string, string>(StringComparer.Ordinal) { { "keyboard", "KeyE" } },
+                        AllowEmpty = true,
+                    },
                 };
-                var row = new Panel { Location = new Point(Theme.S(16), Theme.S(16)), Size = new Size(Theme.S(428), Theme.S(40)), BackColor = Theme.Card };
-                row.Controls.Add(new InkLabel { Text = Ui("ui.rebind.default_summary"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(10)), Size = new Size(Theme.S(180), Theme.S(20)) });
-                row.Controls.Add(new FluentButton { Text = Ui("ui.rebind.unbound"), Location = new Point(Theme.S(200), Theme.S(4)), Width = Theme.S(136) });
-                row.Controls.Add(new FluentButton { Text = Ui("ui.rebind.clear"), Location = new Point(Theme.S(342), Theme.S(4)), Width = Theme.S(76) });
-                var reset = new FluentButton { Text = Ui("ui.rebind.reset"), Location = new Point(Theme.S(240), Theme.S(208)), Width = Theme.S(98) };
-                var close = new FluentButton { Text = Ui("ui.rebind.close"), Location = new Point(Theme.S(346), Theme.S(208)), Width = Theme.S(98) };
-                dlg.Controls.Add(row);
-                dlg.Controls.Add(reset);
-                dlg.Controls.Add(close);
-                return dlg;
+                var binding = new ShellControlBinding
+                {
+                    Id = "snapshot_rebind",
+                    Type = "rebind_table",
+                    Title = Ui("ui.rebind.configure"),
+                    Subtitle = string.Empty,
+                    ButtonLabel = Ui("ui.rebind.configure"),
+                    Actions = snapActions,
+                    Presets = new List<RebindPresetSpec>(),
+                    Getter = () => new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "jump", new Dictionary<string, object>(StringComparer.Ordinal) { { "keyboard", "Space" }, { "gamepad", "GamepadSouth" } } },
+                        { "interact", new Dictionary<string, object>(StringComparer.Ordinal) { { "keyboard", "KeyE" } } },
+                    },
+                    Setter = _ => { },
+                };
+                return ControlsFactory.BuildRebindDialog(this, binding, _manifest.UiStrings, () => { }, () => _session.ActivePromptStyle());
             }
             if (name == "choose-game")
             {
@@ -2009,6 +2083,11 @@ namespace Psylaunch.Shell
             _statusBar.Height = Theme.S(28);
             _statusLabel.Font = Theme.Caption;
             _statusLabel.Padding = new Padding(Theme.S(14), Theme.S(6), Theme.S(14), 0);
+            if (_browserList != null)
+            {
+                _browserList.Font = Theme.Body;
+                _browserList.ItemHeight = Theme.S(52);
+            }
             foreach (var nav in _navItems.Values)
             {
                 nav.Font = Theme.Body;

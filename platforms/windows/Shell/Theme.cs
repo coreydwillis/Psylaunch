@@ -954,4 +954,297 @@ namespace Psylaunch.Shell
             Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.ControlRadius, Theme.InputActive, stroke);
         }
     }
+
+    sealed class FluentComboBox : Control
+    {
+        public sealed class ItemCollection : List<string>
+        {
+            readonly FluentComboBox _owner;
+            internal ItemCollection(FluentComboBox owner) { _owner = owner; }
+            public new void Add(string item) { base.Add(item ?? ""); _owner.Invalidate(); }
+            public new void Clear() { base.Clear(); _owner._selectedIndex = -1; _owner.Invalidate(); }
+        }
+
+        readonly ItemCollection _items;
+        readonly ListBox _listBox;
+        readonly ToolStripControlHost _host;
+        readonly ToolStripDropDown _dropDown;
+        int _selectedIndex = -1;
+        int _hoverIndex = -1;
+        int _dropDownWidth;
+        bool _hover;
+        bool _down;
+        bool _droppedDown;
+        int _lastClosedTick;
+
+        public event EventHandler SelectedIndexChanged;
+
+        public FluentComboBox()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
+            _items = new ItemCollection(this);
+            Font = Theme.Body;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            Height = Theme.S(30);
+            AccessibleRole = AccessibleRole.ComboBox;
+
+            _listBox = new ListBox
+            {
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = Theme.S(28),
+                BorderStyle = BorderStyle.None,
+                BackColor = Theme.Card,
+                ForeColor = Theme.Text,
+                Font = Theme.Body,
+                IntegralHeight = false,
+            };
+            _listBox.DrawItem += OnListDrawItem;
+            _listBox.SelectedIndexChanged += (s, e) => _listBox.Invalidate();
+            _listBox.MouseMove += (s, e) =>
+            {
+                int idx = _listBox.IndexFromPoint(e.Location);
+                if (idx != _hoverIndex) { _hoverIndex = idx; _listBox.Invalidate(); }
+            };
+            _listBox.MouseLeave += (s, e) => { _hoverIndex = -1; _listBox.Invalidate(); };
+            _listBox.MouseClick += (s, e) =>
+            {
+                int idx = _listBox.IndexFromPoint(e.Location);
+                if (idx >= 0 && idx < _items.Count)
+                {
+                    SelectedIndex = idx;
+                    _dropDown.Close();
+                }
+            };
+            _listBox.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    if (_listBox.SelectedIndex >= 0 && _listBox.SelectedIndex < _items.Count)
+                        SelectedIndex = _listBox.SelectedIndex;
+                    _dropDown.Close();
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.Escape)
+                {
+                    _dropDown.Close();
+                    e.Handled = true;
+                }
+            };
+
+            _host = new ToolStripControlHost(_listBox)
+            {
+                AutoSize = false,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+            };
+            _dropDown = new ToolStripDropDown
+            {
+                AutoSize = false,
+                Margin = Padding.Empty,
+                Padding = new Padding(1),
+                DropShadowEnabled = true,
+                BackColor = Theme.ControlStroke,
+            };
+            _dropDown.Items.Add(_host);
+            _dropDown.Closed += (s, e) =>
+            {
+                _droppedDown = false;
+                _lastClosedTick = Environment.TickCount;
+                Invalidate();
+            };
+        }
+
+        public ItemCollection Items { get { return _items; } }
+
+        public int DropDownWidth
+        {
+            get { return _dropDownWidth; }
+            set { _dropDownWidth = value; }
+        }
+
+        public int SelectedIndex
+        {
+            get { return _selectedIndex; }
+            set
+            {
+                int next = _items.Count == 0 ? -1 : Math.Max(-1, Math.Min(_items.Count - 1, value));
+                if (next == _selectedIndex) return;
+                _selectedIndex = next;
+                Invalidate();
+                var handler = SelectedIndexChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+        }
+
+        public override string Text
+        {
+            get { return (_selectedIndex >= 0 && _selectedIndex < _items.Count) ? _items[_selectedIndex] : ""; }
+            set
+            {
+                int idx = _items.IndexOf(value ?? "");
+                if (idx >= 0) SelectedIndex = idx;
+            }
+        }
+
+        public bool DroppedDown
+        {
+            get { return _droppedDown; }
+            set
+            {
+                if (value == _droppedDown) return;
+                if (value) OpenDropDown();
+                else _dropDown.Close();
+            }
+        }
+
+        void OpenDropDown()
+        {
+            if (!Enabled || _items.Count == 0 || IsDisposed) return;
+            _listBox.Font = Font;
+            _listBox.ItemHeight = Theme.S(28);
+            _listBox.BackColor = Theme.Card;
+            _listBox.ForeColor = Theme.Text;
+            _dropDown.BackColor = Theme.ControlStroke;
+
+            _listBox.BeginUpdate();
+            _listBox.Items.Clear();
+            foreach (var item in _items) _listBox.Items.Add(item);
+            if (_selectedIndex >= 0 && _selectedIndex < _listBox.Items.Count)
+                _listBox.SelectedIndex = _selectedIndex;
+            _listBox.EndUpdate();
+
+            _hoverIndex = _selectedIndex;
+            int popW = Math.Max(Width, _dropDownWidth);
+            int maxVis = Math.Min(10, _items.Count);
+            int popH = maxVis * _listBox.ItemHeight;
+            _listBox.Size = new Size(Math.Max(20, popW - 2), Math.Max(20, popH));
+            _host.Size = _listBox.Size;
+            _dropDown.Size = new Size(popW, popH + 2);
+            _droppedDown = true;
+            Invalidate();
+            _dropDown.Show(this, new Point(0, Height + 2));
+            _listBox.Focus();
+        }
+
+        void OnListDrawItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= _listBox.Items.Count) return;
+            bool selected = e.Index == _listBox.SelectedIndex;
+            bool hovered = e.Index == _hoverIndex;
+            Color bg = selected ? Theme.Accent : (hovered ? Theme.ControlHover : Theme.Card);
+            Color fg = selected ? Theme.OnAccent : Theme.Text;
+            using (var br = new SolidBrush(bg))
+                e.Graphics.FillRectangle(br, e.Bounds);
+            var textRect = new Rectangle(e.Bounds.X + Theme.S(10), e.Bounds.Y, Math.Max(10, e.Bounds.Width - Theme.S(20)), e.Bounds.Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                Convert.ToString(_listBox.Items[e.Index], CultureInfo.InvariantCulture),
+                Font,
+                textRect,
+                fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && Enabled)
+            {
+                Focus();
+                _down = true;
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_down)
+            {
+                _down = false;
+                Invalidate();
+                if (e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location) && Enabled)
+                {
+                    long sinceClose = unchecked((uint)Environment.TickCount - (uint)_lastClosedTick);
+                    if (_droppedDown) _dropDown.Close();
+                    else if (sinceClose > 150) OpenDropDown();
+                }
+            }
+            base.OnMouseUp(e);
+        }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || e.KeyCode == Keys.F4 || (e.Alt && e.KeyCode == Keys.Down))
+            {
+                DroppedDown = !DroppedDown;
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Up && !_droppedDown && _items.Count > 0)
+            {
+                SelectedIndex = Math.Max(0, _selectedIndex - 1);
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Down && !_droppedDown && _items.Count > 0)
+            {
+                SelectedIndex = Math.Min(_items.Count - 1, _selectedIndex + 1);
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Escape && _droppedDown)
+            {
+                _dropDown.Close();
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Color fill = !Enabled ? Theme.ControlDisabled : (_down ? Theme.ControlPressed : (_hover ? Theme.ControlHover : Theme.Control));
+            Color fg = !Enabled ? Theme.TextDisabled : Theme.Text;
+            Color stroke = (Focused || _droppedDown) ? Theme.Accent : Theme.ControlStroke;
+            Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.ControlRadius, fill, stroke);
+
+            var textRect = new Rectangle(Theme.S(10), 0, Math.Max(10, Width - Theme.S(34)), Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                Text,
+                Font,
+                textRect,
+                fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            var g = e.Graphics;
+            var oldSmooth = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float cx = Width - Theme.S(15);
+            float cy = Height * 0.5f;
+            float cw = 4.2f * Theme.Scale;
+            float ch = 2.4f * Theme.Scale;
+            using (var pen = new Pen(!Enabled ? Theme.TextDisabled : Theme.TextSecondary, Math.Max(1.2f, 1.4f * Theme.Scale)))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                g.DrawLines(pen, new[] {
+                    new PointF(cx - cw, cy - ch),
+                    new PointF(cx, cy + ch),
+                    new PointF(cx + cw, cy - ch),
+                });
+            }
+            g.SmoothingMode = oldSmooth;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _dropDown.Dispose();
+                _listBox.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
 }

@@ -67,6 +67,7 @@ class PsyNetLobby:
     server_name: str
     version: int
     ping_ms: int | None = None
+    is_compatible: bool = True
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,7 @@ def discover_psynet_server(
 ) -> PsyNetEndpoint | None:
     """Resolve relay server: env var -> local psynet.txt -> serverListUrl -> defaultServer."""
     mp = (capabilities or {}).get("multiplayer")
-    if not isinstance(mp, Mapping):
+    if not isinstance(mp, Mapping) or mp.get("enabled") is not True:
         return None
 
     default_raw = str(mp.get("defaultServer") or "").strip()
@@ -338,7 +339,7 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
     except ValueError:
         return None
 
-    if port < 1 or port > 65535 or players < 0 or max_players < 1 or players > max_players:
+    if port < 1 or port > 65535 or players < 0 or max_players < 1 or max_players > 16 or players > max_players:
         return None
     if version < 1 or version > 4294967295:
         return None
@@ -348,6 +349,8 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
     host_name = _sanitize_utf8_exact(parts[9], 32)
     server_name = _sanitize_utf8_exact(parts[11], 48)
     if mode is None or level is None or host_name is None or server_name is None:
+        return None
+    if (mode and not _ROOM_CODE_RE.match(mode)) or (level and not _ROOM_CODE_RE.match(level)):
         return None
 
     pw_raw = parts[10].strip().lower()
@@ -362,10 +365,11 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
     if len(parts) >= 14 and parts[13].strip():
         try:
             parsed_ping = int(parts[13].strip())
-            if parsed_ping >= 0:
-                ping_ms = parsed_ping
         except ValueError:
-            ping_ms = None
+            return None
+        if parsed_ping < 1 or parsed_ping > 5000:
+            return None
+        ping_ms = parsed_ping
 
     return PsyNetLobby(
         code=code,
@@ -405,7 +409,7 @@ def parse_server_packet(packet: str) -> dict[str, Any]:
             count = int(parts[2].strip())
         except ValueError:
             return {"kind": "INVALID"}
-        if count < 0:
+        if count < 0 or count > PSYNET_MAX_ROOMS:
             return {"kind": "INVALID"}
         return {"kind": "LIST_END", "count": count}
     if kind == "UNSUPPORTED_GAME" and len(parts) >= 3:
@@ -430,6 +434,7 @@ class PsyNetClient:
         port: int,
         game_id: str,
         timeout_seconds: float = 2.0,
+        protocol_version: int | None = None,
     ) -> PsyNetListResult:
         if not _GAME_ID_RE.match(game_id) or not _is_valid_host(host) or port < 1 or port > 65535:
             return PsyNetListResult(
@@ -471,6 +476,7 @@ class PsyNetClient:
                     game_id=game_id,
                     timeout_seconds=timeout_seconds,
                     retried=retried,
+                    protocol_version=protocol_version,
                 )
                 last_result = result
                 if result.ok:
@@ -493,6 +499,7 @@ class PsyNetClient:
         game_id: str,
         timeout_seconds: float,
         retried: bool,
+        protocol_version: int | None = None,
     ) -> PsyNetListResult:
         with socket.socket(family, socktype, proto) as sock:
             sock.settimeout(timeout_seconds)
@@ -605,6 +612,22 @@ class PsyNetClient:
                 kind = parsed.get("kind")
                 if kind == "LOBBY":
                     lobby: PsyNetLobby = parsed["lobby"]
+                    if protocol_version is not None and lobby.version != protocol_version:
+                        lobby = PsyNetLobby(
+                            code=lobby.code,
+                            host_ip=lobby.host_ip,
+                            port=lobby.port,
+                            players=lobby.players,
+                            max_players=lobby.max_players,
+                            mode=lobby.mode,
+                            level=lobby.level,
+                            host_name=lobby.host_name,
+                            has_password=lobby.has_password,
+                            server_name=lobby.server_name,
+                            version=lobby.version,
+                            ping_ms=lobby.ping_ms,
+                            is_compatible=False,
+                        )
                     if lobby.code not in seen_codes and len(lobbies) < PSYNET_MAX_ROOMS:
                         seen_codes.add(lobby.code)
                         lobbies.append(lobby)

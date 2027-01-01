@@ -1265,6 +1265,12 @@ namespace PsylaunchTests
                 ((Dictionary<string, object>)caps["multiplayer"])["serverListUrl"] = "https://example.com/psynet.txt";
                 var epUrl = PsyNetClient.DiscoverServer(caps, td, new Dictionary<string, string>(), _u => "192.0.2.5:27782\n");
                 Assert(epUrl != null && epUrl.Source == "url" && epUrl.Formatted == "192.0.2.5:27782" && epUrl.IsCustom, "url server");
+
+                var disabledCaps = new Dictionary<string, object>
+                {
+                    { "multiplayer", new Dictionary<string, object> { { "enabled", false }, { "serverListUrl", "https://example.com/psynet.txt" } } }
+                };
+                Assert(PsyNetClient.DiscoverServer(disabledCaps, td, new Dictionary<string, string>(), _u => { throw new Exception("should not fetch"); }) == null, "disabled multiplayer must not fetch");
             }
             finally
             {
@@ -1299,7 +1305,7 @@ namespace PsylaunchTests
                             }
                             else
                             {
-                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1|20"), remote);
+                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|2|20"), remote);
                                 srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_END|2"), remote);
                             }
                         }
@@ -1308,9 +1314,10 @@ namespace PsylaunchTests
                 thread.IsBackground = true;
                 thread.Start();
 
-                var res = PsyNetClient.ListLobbies("127.0.0.1", srvPort, "demo", 1.5);
+                var res = PsyNetClient.ListLobbies("127.0.0.1", srvPort, "demo", 1.5, 1);
                 Assert(res.Ok && res.Retried && res.Lobbies.Count == 2, "UDP mock should retry and return 2 lobbies");
-                Assert(res.Lobbies[0].Code == "ROOM1" && res.Lobbies[1].Code == "ROOM2", "UDP lobby order");
+                Assert(res.Lobbies[0].Code == "ROOM1" && res.Lobbies[0].IsCompatible, "ROOM1 compatible");
+                Assert(res.Lobbies[1].Code == "ROOM2" && !res.Lobbies[1].IsCompatible, "ROOM2 incompatible");
                 thread.Join(2000);
             }
         }

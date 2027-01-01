@@ -903,6 +903,9 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(ep_url.formatted, "192.0.2.5:27782")
             self.assertTrue(ep_url.is_custom)
 
+            disabled_caps = {"multiplayer": {"enabled": False, "serverListUrl": "https://example.com/psynet.txt"}}
+            self.assertIsNone(discover_psynet_server(disabled_caps, data_dir=data_dir, env={}, fetch_url=lambda _u: (_ for _ in ()).throw(AssertionError("should not fetch"))))
+
         # Mock UDP server verifying challenge-response + missing-room retry
         srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         srv.bind(("127.0.0.1", 0))
@@ -922,16 +925,17 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                         # Simulate 1 dropped room so client retries once
                         srv.sendto(b"PSYRELAY1|LIST_END|2", addr)
                     else:
-                        srv.sendto(b"PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1|20", addr)
+                        srv.sendto(b"PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|2|20", addr)
                         srv.sendto(b"PSYRELAY1|LIST_END|2", addr)
 
         t = threading.Thread(target=serve_mock, daemon=True)
         t.start()
         try:
-            res = PsyNetClient.list_lobbies("127.0.0.1", srv_port, "demo", timeout_seconds=1.5)
+            res = PsyNetClient.list_lobbies("127.0.0.1", srv_port, "demo", timeout_seconds=1.5, protocol_version=1)
             self.assertTrue(res.ok)
             self.assertTrue(res.retried)
             self.assertEqual([r.code for r in res.lobbies], ["ROOM1", "ROOM2"])
+            self.assertEqual([r.is_compatible for r in res.lobbies], [True, False])
             self.assertEqual(res.expected_count, 2)
         finally:
             srv.close()

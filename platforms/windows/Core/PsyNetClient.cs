@@ -36,6 +36,12 @@ namespace Psylaunch
         public string ServerName { get; set; }
         public long Version { get; set; }
         public int? PingMs { get; set; }
+        public bool IsCompatible { get; set; }
+
+        public PsyNetLobby()
+        {
+            IsCompatible = true;
+        }
     }
 
     public sealed class PsyNetListResult
@@ -394,7 +400,8 @@ namespace Psylaunch
                 return null;
             }
             var mp = mpObj as IDictionary<string, object>;
-            if (mp == null)
+            object enabledObj;
+            if (mp == null || !mp.TryGetValue("enabled", out enabledObj) || !(enabledObj is bool) || !(bool)enabledObj)
             {
                 return null;
             }
@@ -644,7 +651,7 @@ namespace Psylaunch
             {
                 return null;
             }
-            if (port < 1 || port > 65535 || players < 0 || maxPlayers < 1 || players > maxPlayers)
+            if (port < 1 || port > 65535 || players < 0 || maxPlayers < 1 || maxPlayers > 16 || players > maxPlayers)
             {
                 return null;
             }
@@ -658,6 +665,10 @@ namespace Psylaunch
             string hostName = SanitizeUtf8Exact(parts[9], 32);
             string serverName = SanitizeUtf8Exact(parts[11], 48);
             if (mode == null || level == null || hostName == null || serverName == null)
+            {
+                return null;
+            }
+            if ((mode.Length > 0 && !RoomCodeRegex.IsMatch(mode)) || (level.Length > 0 && !RoomCodeRegex.IsMatch(level)))
             {
                 return null;
             }
@@ -681,9 +692,13 @@ namespace Psylaunch
             if (parts.Length >= 14)
             {
                 string pingRaw = parts[13].Trim();
-                int parsedPing;
-                if (pingRaw.Length > 0 && int.TryParse(pingRaw, out parsedPing) && parsedPing >= 0)
+                if (pingRaw.Length > 0)
                 {
+                    int parsedPing;
+                    if (!int.TryParse(pingRaw, out parsedPing) || parsedPing < 1 || parsedPing > 5000)
+                    {
+                        return null;
+                    }
                     pingMs = parsedPing;
                 }
             }
@@ -740,7 +755,7 @@ namespace Psylaunch
             if (kind == "LIST_END" && parts.Length >= 3)
             {
                 int count;
-                if (int.TryParse(parts[2].Trim(), out count) && count >= 0)
+                if (int.TryParse(parts[2].Trim(), out count) && count >= 0 && count <= MaxRooms)
                 {
                     return new PsyNetParsedPacket { Kind = "LIST_END", Count = count };
                 }
@@ -766,7 +781,7 @@ namespace Psylaunch
             return new PsyNetParsedPacket { Kind = "UNKNOWN", RawKind = SanitizeText(kind, 32) };
         }
 
-        public static PsyNetListResult ListLobbies(string host, int port, string gameId, double timeoutSeconds = 2.0)
+        public static PsyNetListResult ListLobbies(string host, int port, string gameId, double timeoutSeconds = 2.0, long? protocolVersion = null)
         {
             if (string.IsNullOrEmpty(gameId) || !GameIdRegex.IsMatch(gameId) || !IsValidHost(host) || port < 1 || port > 65535)
             {
@@ -828,7 +843,7 @@ namespace Psylaunch
                     {
                         retried = true;
                     }
-                    lastResult = SingleListAttempt(endpoint, gameId, timeoutSeconds, retried);
+                    lastResult = SingleListAttempt(endpoint, gameId, timeoutSeconds, retried, protocolVersion);
                     if (lastResult.Ok)
                     {
                         if (lastResult.Lobbies.Count >= lastResult.ExpectedCount || lastResult.Lobbies.Count >= MaxRooms || attempt == 1)
@@ -849,7 +864,7 @@ namespace Psylaunch
             return lastResult;
         }
 
-        private static PsyNetListResult SingleListAttempt(IPEndPoint endpoint, string gameId, double timeoutSeconds, bool retried)
+        private static PsyNetListResult SingleListAttempt(IPEndPoint endpoint, string gameId, double timeoutSeconds, bool retried, long? protocolVersion)
         {
             using (var sock = new Socket(endpoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp))
             {
@@ -1020,6 +1035,10 @@ namespace Psylaunch
                     PsyNetParsedPacket parsed = ParseServerPacket(Encoding.UTF8.GetString(buffer, 0, received));
                     if (parsed.Kind == "LOBBY")
                     {
+                        if (protocolVersion.HasValue && parsed.Lobby.Version != protocolVersion.Value)
+                        {
+                            parsed.Lobby.IsCompatible = false;
+                        }
                         if (!seenCodes.Contains(parsed.Lobby.Code) && lobbies.Count < MaxRooms)
                         {
                             seenCodes.Add(parsed.Lobby.Code);

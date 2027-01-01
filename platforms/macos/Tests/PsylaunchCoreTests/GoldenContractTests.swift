@@ -810,5 +810,81 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(epUrl.source, "url")
         XCTAssertEqual(epUrl.formatted, "192.0.2.5:27782")
         XCTAssertTrue(epUrl.isCustom)
+
+        let disabledCaps: [String: Any] = ["multiplayer": ["enabled": false, "serverListUrl": "https://example.com/psynet.txt"]]
+        XCTAssertNil(PsyNetClient.discoverServer(capabilities: disabledCaps, dataDir: td, env: [:], fetchUrl: { _ in XCTFail("should not fetch"); return nil }))
+
+        // Mock UDP server verifying challenge-response, missing-room retry, and protocolVersion mismatch
+        let srvFd = socket(AF_INET, SOCK_DGRAM, 0)
+        XCTAssertGreaterThanOrEqual(srvFd, 0)
+        defer { close(srvFd) }
+
+        var bindAddr = sockaddr_in()
+        bindAddr.sin_family = sa_family_t(AF_INET)
+        bindAddr.sin_port = 0
+        bindAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &bindAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+
+        var actualAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actualAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(srvFd, sa, &addrLen)
+            }
+        }
+        let srvPort = Int(UInt16(bigEndian: actualAddr.sin_port))
+
+        let serverDone = expectation(description: "UDP mock server finished")
+        DispatchQueue.global().async {
+            var buf = [UInt8](repeating: 0, count: 1024)
+            var attempt = 0
+            while attempt < 2 {
+                var remote = sockaddr_storage()
+                var remoteLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let n = withUnsafeMutablePointer(to: &remote) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(srvFd, &buf, buf.count, 0, sa, &remoteLen)
+                    }
+                }
+                if n <= 0 { break }
+                let msg = String(decoding: buf[0..<n], as: UTF8.self)
+                let sendPkt: (String) -> Void = { pkt in
+                    let bytes = Array(pkt.utf8)
+                    _ = bytes.withUnsafeBytes { bptr in
+                        withUnsafePointer(to: &remote) { rptr in
+                            rptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                                sendto(srvFd, bptr.baseAddress, bytes.count, 0, sa, remoteLen)
+                            }
+                        }
+                    }
+                }
+                if msg == "PSYRELAY1|LIST3|demo" {
+                    sendPkt("PSYRELAY1|LIST_CHALLENGE|12345-67890")
+                } else if msg == "PSYRELAY1|LIST3|demo|12345-67890" {
+                    attempt += 1
+                    sendPkt("PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1|10")
+                    if attempt == 1 {
+                        sendPkt("PSYRELAY1|LIST_END|2")
+                    } else {
+                        sendPkt("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|2|20")
+                        sendPkt("PSYRELAY1|LIST_END|2")
+                    }
+                }
+            }
+            serverDone.fulfill()
+        }
+
+        let listRes = PsyNetClient.listLobbies(host: "127.0.0.1", port: srvPort, gameId: "demo", timeoutSeconds: 1.5, protocolVersion: 1)
+        wait(for: [serverDone], timeout: 3.0)
+        XCTAssertTrue(listRes.ok)
+        XCTAssertTrue(listRes.retried)
+        XCTAssertEqual(listRes.lobbies.map { $0.code }, ["ROOM1", "ROOM2"])
+        XCTAssertEqual(listRes.lobbies.map { $0.isCompatible }, [true, false])
+        XCTAssertEqual(listRes.expectedCount, 2)
     }
 }

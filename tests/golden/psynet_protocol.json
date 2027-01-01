@@ -41,11 +41,16 @@
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|abc|2|m|l|h|0|s|1",
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|0|m|l|h|0|s|1",
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|5|4|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|2|17|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|bad mode|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|m|l|h|0|s|1|0",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|m|l|h|0|s|1|5001",
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|mode_longer_than_24_bytes_x|l|h|0|s|1",
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|m|l|h|0|s|0",
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|2",
     "PSYRELAY1|LIST_CHALLENGE|not-a-valid-token!",
-    "PSYRELAY1|LIST_END|-1"
+    "PSYRELAY1|LIST_END|-1",
+    "PSYRELAY1|LIST_END|65"
   ],
   "error_packets": [
     {

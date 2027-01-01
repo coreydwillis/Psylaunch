@@ -36,6 +36,7 @@ public struct PsyNetLobby: Equatable {
     public let serverName: String
     public let version: Int
     public let pingMs: Int?
+    public let isCompatible: Bool
 
     public init(
         code: String,
@@ -49,7 +50,8 @@ public struct PsyNetLobby: Equatable {
         hasPassword: Bool,
         serverName: String,
         version: Int,
-        pingMs: Int? = nil
+        pingMs: Int? = nil,
+        isCompatible: Bool = true
     ) {
         self.code = code
         self.hostIp = hostIp
@@ -63,6 +65,7 @@ public struct PsyNetLobby: Equatable {
         self.serverName = serverName
         self.version = version
         self.pingMs = pingMs
+        self.isCompatible = isCompatible
     }
 }
 
@@ -267,7 +270,8 @@ public enum PsyNetClient {
         env: [String: String]? = nil,
         fetchUrl: ((String) -> String?)? = nil
     ) -> PsyNetEndpoint? {
-        guard let mp = capabilities?["multiplayer"] as? [String: Any] else {
+        guard let mp = capabilities?["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else {
             return nil
         }
         let defaultRaw = (mp["defaultServer"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -378,7 +382,7 @@ public enum PsyNetClient {
 
         guard let port = Int(parts[4]), port >= 1, port <= 65535 else { return nil }
         guard let players = Int(parts[5]), players >= 0 else { return nil }
-        guard let maxPlayers = Int(parts[6]), maxPlayers >= 1, players <= maxPlayers else { return nil }
+        guard let maxPlayers = Int(parts[6]), maxPlayers >= 1, maxPlayers <= 16, players <= maxPlayers else { return nil }
         guard let version = Int(parts[12].trimmingCharacters(in: .whitespacesAndNewlines)), version >= 1, version <= 4_294_967_295 else {
             return nil
         }
@@ -387,6 +391,10 @@ public enum PsyNetClient {
               let level = sanitizeUtf8Exact(parts[8], maxBytes: 16),
               let hostName = sanitizeUtf8Exact(parts[9], maxBytes: 32),
               let serverName = sanitizeUtf8Exact(parts[11], maxBytes: 48) else {
+            return nil
+        }
+        if (!mode.isEmpty && !matchesPattern(mode, "^[A-Za-z0-9_-]{1,24}$")) ||
+           (!level.isEmpty && !matchesPattern(level, "^[A-Za-z0-9_-]{1,16}$")) {
             return nil
         }
 
@@ -403,7 +411,8 @@ public enum PsyNetClient {
         var pingMs: Int? = nil
         if parts.count >= 14 {
             let pRaw = parts[13].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !pRaw.isEmpty, let p = Int(pRaw), p >= 0 {
+            if !pRaw.isEmpty {
+                guard let p = Int(pRaw), p >= 1, p <= 5000 else { return nil }
                 pingMs = p
             }
         }
@@ -440,7 +449,7 @@ public enum PsyNetClient {
             guard let lobby = parseLobbyPacket(packet) else { return .invalid }
             return .lobby(lobby)
         case "LIST_END":
-            guard parts.count >= 3, let count = Int(parts[2].trimmingCharacters(in: .whitespacesAndNewlines)), count >= 0 else {
+            guard parts.count >= 3, let count = Int(parts[2].trimmingCharacters(in: .whitespacesAndNewlines)), count >= 0, count <= maxRooms else {
                 return .invalid
             }
             return .listEnd(count: count)
@@ -461,7 +470,8 @@ public enum PsyNetClient {
         host: String,
         port: Int,
         gameId: String,
-        timeoutSeconds: Double = 2.0
+        timeoutSeconds: Double = 2.0,
+        protocolVersion: Int? = nil
     ) -> PsyNetListResult {
         guard matchesPattern(gameId, "^[a-z0-9_-]{1,16}$"), isValidHost(host), port >= 1, port <= 65535 else {
             return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"))
@@ -488,7 +498,7 @@ public enum PsyNetClient {
             var retried = false
             for attempt in 0..<2 {
                 if attempt == 1 { retried = true }
-                lastResult = singleListAttempt(addr: node.pointee, gameId: gameId, timeoutSeconds: timeoutSeconds, retried: retried)
+                lastResult = singleListAttempt(addr: node.pointee, gameId: gameId, timeoutSeconds: timeoutSeconds, retried: retried, protocolVersion: protocolVersion)
                 if lastResult.ok {
                     if lastResult.lobbies.count >= lastResult.expectedCount || lastResult.lobbies.count >= maxRooms || attempt == 1 {
                         return lastResult
@@ -521,7 +531,8 @@ public enum PsyNetClient {
         addr: addrinfo,
         gameId: String,
         timeoutSeconds: Double,
-        retried: Bool
+        retried: Bool,
+        protocolVersion: Int? = nil
     ) -> PsyNetListResult {
         let fd = socket(addr.ai_family, addr.ai_socktype, addr.ai_protocol)
         guard fd >= 0 else {
@@ -604,7 +615,24 @@ public enum PsyNetClient {
             }
             let packet = String(decoding: buffer[0..<received], as: UTF8.self)
             switch parseServerPacket(packet) {
-            case .lobby(let lobby):
+            case .lobby(let parsedLobby):
+                let lobby = (protocolVersion != nil && parsedLobby.version != protocolVersion!)
+                    ? PsyNetLobby(
+                        code: parsedLobby.code,
+                        hostIp: parsedLobby.hostIp,
+                        port: parsedLobby.port,
+                        players: parsedLobby.players,
+                        maxPlayers: parsedLobby.maxPlayers,
+                        mode: parsedLobby.mode,
+                        level: parsedLobby.level,
+                        hostName: parsedLobby.hostName,
+                        hasPassword: parsedLobby.hasPassword,
+                        serverName: parsedLobby.serverName,
+                        version: parsedLobby.version,
+                        pingMs: parsedLobby.pingMs,
+                        isCompatible: false
+                    )
+                    : parsedLobby
                 if !seenCodes.contains(lobby.code) && lobbies.count < maxRooms {
                     seenCodes.insert(lobby.code)
                     lobbies.append(lobby)

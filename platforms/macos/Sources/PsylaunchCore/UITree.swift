@@ -432,7 +432,7 @@ public enum UITreeBuilder {
                 for sec in synthesizeHostingSections(session: session) {
                     var ctrlsOut: [[String: Any]] = []
                     for c in sec.controls {
-                        let rawVal: Any = (c.id == "hosting_room_code") ? "" : c.value
+                        let rawVal: Any? = (c.id == "hosting_room_code") ? "" : c.value
                         let val = normalizeControlValue(
                             type: c.type, raw: rawVal, builtinAction: c.builtinAction,
                             dataDir: session.dataDir, gameDir: session.gameDir, gameReady: ready

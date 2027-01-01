@@ -1176,6 +1176,17 @@ final class GoldenContractTests: XCTestCase {
             let copyDir = td.appendingPathComponent("mock_copy")
             try FileManager.default.copyItem(at: mockDcoteDir, to: copyDir)
             let lp = copyDir.appendingPathComponent("launcher.json")
+            let smManifest = try ManifestLoader.load(manifestDir: copyDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let smSession = try RuntimeSession(manifest: smManifest, dataDir: td.appendingPathComponent("sm_data"), gameDir: nil)
+            XCTAssertTrue(smSession.simpleModeSupported)
+            XCTAssertFalse(smSession.getSimpleMode())
+            try smSession.setSimpleMode(true, save: true)
+            XCTAssertTrue(smSession.isTabHiddenBySimpleMode("graphics"))
+            let smTree = UITreeBuilder.buildUITree(session: smSession)
+            let smNav = (smTree["navItems"] as? [[String: Any]]) ?? []
+            XCTAssertEqual(smNav.first(where: { ($0["id"] as? String) == "graphics" })?["visible"] as? Bool, false)
+            try smSession.setSimpleMode(false, save: true)
+            XCTAssertFalse(smSession.isTabHiddenBySimpleMode("graphics"))
             var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: lp)) as! [String: Any]
             var caps = doc["capabilities"] as! [String: Any]
             var cc = caps["controller"] as! [String: Any]

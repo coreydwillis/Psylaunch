@@ -60,6 +60,13 @@ Formal schemas live in [schemas/game-adapter.schema.json](../schemas/game-adapte
 
 Older adapters that do not implement `read_settings` fall back to manifest defaults for `adapter_managed` controls.
 
+### Launch Context (`build_launch_plan`)
+When invoking `build_launch_plan`, the launcher passes:
+- `payload.launchMode`: declared mode from `home.launchModes` (such as `"default"`, `"multiplayer_join"`, or `"multiplayer_host"`).
+- `payload.hosting`: when `launchMode` is `"multiplayer_host"` (or hosting options exist), includes `{ "mode", "world", "rules" }` with `rules` filtered to rules visible for the active hosting mode.
+- `payload.invite`: optional invite metadata object when joining a session.
+- `payload.secrets`: a key/value map of `secret` controls sent over `stdin` only. Never place secret values in `args`, `env`, `preflightWarnings`, logs, UI-tree dumps, or Problem Reports.
+
 ### Secret Redaction
 - Never echo values of `secret` controls (such as room passwords or API tokens) back in `stdout` messages, `stderr` logs, `preflightWarnings` or Problem Reports.
 - Redact sensitive keys (`password`, `token`, `secret`, `api_key`, `authorization`, `room_code`, `invite`) and user home directories before storing diagnostic logs.

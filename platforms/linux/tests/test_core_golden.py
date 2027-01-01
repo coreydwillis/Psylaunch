@@ -441,6 +441,76 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                 if outside.exists():
                     outside.unlink()
 
+    def test_launch_context_secrets_and_update_check_throttle(self) -> None:
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        runner = GameAdapterRunner(manifest.adapter["command"], DEMO_DIR, platform="linux", environment="native")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            session = RuntimeSession(manifest, data_dir, game_dir)
+
+            secret = "super-secret-token-xyz"
+            session.set_value("access_token", secret)
+            session.set_hosting_mode("coop")
+            session.set_hosting_rule("friendly_fire", True)
+            session.set_hosting_rule("lap_count", 7)
+
+            p_def = session.assemble_launch_plan(runner, launch_mode="default")
+            self.assertNotIn("--join", p_def.args)
+            self.assertNotIn("--host", p_def.args)
+
+            p_join = session.assemble_launch_plan(runner, launch_mode="multiplayer_join", invite={"code": "INV-42"})
+            self.assertIn("--join", p_join.args)
+            self.assertIn("INV-42", p_join.args)
+
+            p_host = session.assemble_launch_plan(runner, launch_mode="multiplayer_host")
+            self.assertIn("--host", p_host.args)
+            self.assertIn("--mode", p_host.args)
+            self.assertIn("coop", p_host.args)
+            self.assertIn("--rule-friendly_fire=True", p_host.args)
+            self.assertFalse(any(a.startswith("--rule-lap_count=") for a in p_host.args))
+            self.assertEqual(p_host.env.get("SKYLINE_HAS_SECRET"), "1")
+            self.assertEqual(p_host.preflight_warnings, ["Friendly fire is enabled for this session."])
+            self.assertNotIn(secret, json.dumps(p_host.args))
+            self.assertNotIn(secret, json.dumps(p_host.env))
+
+            from psylaunch_core import generate_problem_report
+
+            report = generate_problem_report(
+                manifest,
+                data_dir=data_dir,
+                game_dir=game_dir,
+                edition_status="supported",
+                edition_label="Verified",
+                settings=session.all_settings_snapshot(include_secrets=False),
+                extra_secrets=session.collect_secret_values(),
+            )
+            self.assertNotIn(secret, report)
+
+            st = session.launcher_state
+            self.assertTrue(st.check_updates_on_start)
+            self.assertTrue(st.should_auto_check_updates())
+            st.set_last_update_check_utc()
+            self.assertFalse(st.should_auto_check_updates())
+            session.set_value("check_updates_on_start", False)
+            self.assertFalse(session.get_value("check_updates_on_start"))
+            self.assertFalse(st.should_auto_check_updates(now_utc=time.time() + 100000))
+
+            leaky_plan = root / "leaky_plan.py"
+            leaky_plan.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "s = req['payload']['secrets']['access_token']\n"
+                "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [s], 'cwd': '.', 'env': {}, 'preflightWarnings': []}}))\n",
+                encoding="utf-8",
+            )
+            leaky_runner = GameAdapterRunner([sys.executable, str(leaky_plan)], root)
+            with self.assertRaises(RuntimeError):
+                session.assemble_launch_plan(leaky_runner)
+
 
 if __name__ == "__main__":
     unittest.main()

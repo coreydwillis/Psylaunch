@@ -47,6 +47,10 @@
     "ui.hosting.section_session": "Session Setup",
     "ui.hosting.mode": "Game Mode",
     "ui.hosting.world": "World",
+    "ui.hosting.start": "Start Hosting",
+    "ui.launch.warnings.title": "Launch Warnings",
+    "ui.launch.warnings.continue": "Continue",
+    "ui.launch.warnings.cancel": "Cancel",
     "ui.home.status.compatible": "Compatible game copy",
     "ui.home.status.unsupported": "Unsupported or encrypted game copy",
     "ui.home.status.unknown_edition": "Unverified game copy",
@@ -215,6 +219,10 @@
     },
     "std.launcher.update_channel.stable": "Stable",
     "std.launcher.update_channel.prerelease": "Pre-release",
+    "std.launcher.check_updates_on_start.title": {
+      "text": "Check for Updates on Start",
+      "keywords": ["auto update", "startup", "release"]
+    },
     "std.launcher.problem_report.title": {
       "text": "Make a Problem Report",
       "keywords": ["bug report", "logs", "diagnostics", "redacted"]
@@ -462,6 +470,12 @@
         { "value": "stable", "labelKey": "std.launcher.update_channel.stable" },
         { "value": "prerelease", "labelKey": "std.launcher.update_channel.prerelease" }
       ]
+    },
+    "std.launcher.check_updates_on_start": {
+      "type": "toggle",
+      "titleKey": "std.launcher.check_updates_on_start.title",
+      "default": true,
+      "requiresBind": false
     },
     "std.launcher.problem_report": {
       "type": "action_row",

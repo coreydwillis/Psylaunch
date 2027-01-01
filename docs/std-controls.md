@@ -41,6 +41,7 @@ For every `std.*` control, a game manifest (`launcher.json`) can choose one of t
 | Controls | `std.controls.rebind_table` | `rebind_table` | N/A | Conflict-swapping keyboard, mouse and gamepad bindings |
 | Launcher | `std.launcher.appearance` | `segmented` | `"system"` | Built-in System / Light / Dark switcher |
 | Launcher | `std.launcher.update_channel` | `segmented` | `"stable"` | Built-in Stable / Pre-release channel selector |
+| Launcher | `std.launcher.check_updates_on_start` | `toggle` | `true` | Built-in quiet startup update check (24-hour throttle) |
 | Launcher | `std.launcher.problem_report` | `action_row` | N/A | Built-in redacted diagnostic report action |
 | Game | `std.game.install_location` | `path_picker` | N/A | Built-in game directory selector (portal-safe on Flatpak) |
 | Game | `std.game.saves_folder` | `action_row` | N/A | Built-in open saves directory action |

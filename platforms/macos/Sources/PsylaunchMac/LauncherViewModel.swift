@@ -224,11 +224,22 @@ final class LauncherViewModel: ObservableObject {
         bump()
     }
 
-    func checkForUpdates() {
+    func checkUpdatesOnStartupIfNeeded() {
+        guard let upCap = manifest.capabilities["updater"] as? [String: Any],
+              JsonValues.asBool(upCap["enabled"]) == true,
+              session.launcherState.shouldAutoCheckUpdates() else {
+            return
+        }
+        checkForUpdates(quiet: true)
+    }
+
+    func checkForUpdates(quiet: Bool = false) {
         guard let repo = manifest.product["repository"] as? String, !repo.isEmpty,
               let upCap = manifest.capabilities["updater"] as? [String: Any],
               JsonValues.asBool(upCap["enabled"]) == true else {
-            statusMessage = ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+            if !quiet {
+                statusMessage = ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+            }
             return
         }
         let prefix = (upCap["assetPrefix"] as? String) ?? ""
@@ -239,16 +250,24 @@ final class LauncherViewModel: ObservableObject {
                 let found = try SelfUpdater.checkForUpdates(repository: repo, currentTag: currentTag, assetPrefix: prefix, includePrereleases: includePre)
                 Task { @MainActor in
                     guard let self else { return }
+                    try? self.session.launcherState.setLastUpdateCheckUtc()
                     if let found {
                         self.setAvailableUpdate(found)
                     } else {
                         self.setAvailableUpdate(nil)
-                        self.statusMessage = self.ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+                        if !quiet {
+                            self.statusMessage = self.ui("ui.update.up_to_date", fallback: "Launcher is up to date")
+                        }
                     }
                 }
             } catch {
                 Task { @MainActor in
-                    self?.statusMessage = error.localizedDescription
+                    guard let self else { return }
+                    if quiet {
+                        try? self.session.launcherState.setLastUpdateCheckUtc()
+                    } else {
+                        self.statusMessage = error.localizedDescription
+                    }
                 }
             }
         }
@@ -431,7 +450,11 @@ final class LauncherViewModel: ObservableObject {
         case "open_tab":
             if !row.actionTarget.isEmpty { showPage(row.actionTarget) }
         case "launch_mode":
-            launchGame()
+            launchGame(launchMode: row.actionTarget.isEmpty ? "default" : row.actionTarget)
+        case "adapter_action":
+            if !row.actionTarget.isEmpty {
+                runAction(builtinAction: nil, actionId: row.actionTarget)
+            }
         case "open_link":
             if let url = URL(string: row.actionTarget), url.scheme == "https" {
                 NSWorkspace.shared.open(url)
@@ -488,7 +511,7 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    func launchGame() {
+    func launchGame(launchMode: String = "default", invite: [String: Any]? = nil) {
         guard launchState == .idle else { return }
         let status = editionStatus
         guard status.ready else {
@@ -496,38 +519,51 @@ final class LauncherViewModel: ObservableObject {
             return
         }
         do {
-            let plan = try session.assembleLaunchPlan(adapterRunner: adapterRunner)
+            let plan = try session.assembleLaunchPlan(adapterRunner: adapterRunner, launchMode: launchMode, invite: invite)
             guard !plan.executable.isEmpty else { return }
-            let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
-            guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
-                statusMessage = "Launch executable not found: \(plan.executable)"
-                return
+            if !plan.preflightWarnings.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = ui("ui.launch.warnings.title", fallback: "Launch Warnings")
+                alert.informativeText = plan.preflightWarnings.joined(separator: "\n")
+                alert.addButton(withTitle: ui("ui.launch.warnings.continue", fallback: "Continue"))
+                alert.addButton(withTitle: ui("ui.launch.warnings.cancel", fallback: "Cancel"))
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
-            launchState = .starting
-            bump()
-            let proc = Process()
-            proc.executableURL = exeURL
-            proc.arguments = plan.args
-            proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
-            var env = ProcessInfo.processInfo.environment
-            for (k, v) in plan.env { env[k] = v }
-            proc.environment = env
-            proc.terminationHandler = { [weak self] _ in
-                Task { @MainActor in
-                    self?.gameProcess = nil
-                    self?.launchState = .idle
-                    self?.bump()
-                }
-            }
-            try proc.run()
-            gameProcess = proc
-            launchState = .running
-            bump()
+            try spawnLaunchPlan(plan)
         } catch {
             launchState = .idle
             statusMessage = error.localizedDescription
             bump()
         }
+    }
+
+    private func spawnLaunchPlan(_ plan: LaunchPlan) throws {
+        let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
+        guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
+            statusMessage = "Launch executable not found: \(plan.executable)"
+            return
+        }
+        launchState = .starting
+        bump()
+        let proc = Process()
+        proc.executableURL = exeURL
+        proc.arguments = plan.args
+        proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
+        var env = ProcessInfo.processInfo.environment
+        for (k, v) in plan.env { env[k] = v }
+        proc.environment = env
+        proc.terminationHandler = { [weak self] _ in
+            Task { @MainActor in
+                self?.gameProcess = nil
+                self?.launchState = .idle
+                self?.bump()
+            }
+        }
+        try proc.run()
+        gameProcess = proc
+        launchState = .running
+        bump()
     }
 
     func openGuideLink() {

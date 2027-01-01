@@ -265,6 +265,22 @@ class LintManifestTests(unittest.TestCase):
             self.assertTrue(any("locators[0].paths[0]" in e for e in errors), errors)
             self.assertTrue(any("problemReport.logFiles[0]" in e for e in errors), errors)
 
+    def test_undeclared_launch_mode_row_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["home"]["rows"].append(
+                {
+                    "id": "bad_launch",
+                    "kind": "action",
+                    "titleKey": "ui.home.menu.play",
+                    "action": {"kind": "launch_mode", "target": "undeclared_mode"},
+                }
+            )
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("undeclared mode" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

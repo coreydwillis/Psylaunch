@@ -733,6 +733,10 @@ def lint_game_dir(
             action = row.get("action") or {}
             if action.get("kind") == "open_tab" and action.get("target") not in tab_ids:
                 errors.append(f"{rloc}: open_tab references unknown tab {action.get('target')!r}")
+            if action.get("kind") == "launch_mode":
+                declared_modes = set(home.get("launchModes") or [])
+                if action.get("target") not in declared_modes:
+                    errors.append(f"{rloc}: launch_mode references undeclared mode {action.get('target')!r}")
             if "visibleWhen" in row:
                 deferred_predicates.append((row["visibleWhen"], f"{rloc}.visibleWhen"))
             if "enabledWhen" in row:

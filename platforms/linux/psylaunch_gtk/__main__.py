@@ -136,6 +136,9 @@ def run_headless_play(
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
         return 0
 
+    for warning in plan.preflight_warnings:
+        sys.stderr.write(f"Warning: {warning}\n")
+
     exe = resolve_launch_executable(plan.executable, plan.cwd)
     if not exe or not (Path(exe).is_file() and os.access(exe, os.X_OK)):
         sys.stderr.write(f"Launch executable not found or not executable: {plan.executable}\n")

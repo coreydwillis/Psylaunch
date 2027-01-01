@@ -49,6 +49,9 @@ namespace Psylaunch.Shell
                 AtomicFiles.WriteText(planOut, MiniJson.Write(payload, true));
             if (dryRun) return 0;
 
+            foreach (var warning in plan.PreflightWarnings)
+                Console.Error.WriteLine("Warning: " + warning);
+
             string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return 1;
             var psi = new ProcessStartInfo(exe)
@@ -263,6 +266,7 @@ namespace Psylaunch.Shell
                         {
                             txManager.MarkStartupHealthy();
                             form.StartBackgroundDiscoveryIfNeeded();
+                            form.CheckUpdatesOnStartupIfNeeded();
                         };
                     }
                     Application.Run(form);

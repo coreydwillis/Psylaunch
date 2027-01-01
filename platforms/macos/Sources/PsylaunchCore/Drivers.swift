@@ -355,6 +355,7 @@ public final class LauncherState {
     public private(set) var gameDir: String = ""
     public private(set) var appearance: String = "system"
     public private(set) var updateChannel: String = "stable"
+    public private(set) var checkUpdatesOnStart: Bool = true
     public private(set) var lastUpdateCheckUtc: String = ""
 
     public init(dataDir: URL) {
@@ -370,6 +371,7 @@ public final class LauncherState {
         if let gd = raw["gameDir"] as? String { gameDir = gd }
         if let app = raw["appearance"] as? String, ["system", "light", "dark"].contains(app) { appearance = app }
         if let ch = raw["updateChannel"] as? String, ["stable", "prerelease"].contains(ch) { updateChannel = ch }
+        if let cu = JsonValues.asBool(raw["checkUpdatesOnStart"]) { checkUpdatesOnStart = cu }
         if let lu = raw["lastUpdateCheckUtc"] as? String { lastUpdateCheckUtc = lu }
     }
 
@@ -379,6 +381,7 @@ public final class LauncherState {
             "gameDir": gameDir,
             "appearance": appearance,
             "updateChannel": updateChannel,
+            "checkUpdatesOnStart": checkUpdatesOnStart,
             "lastUpdateCheckUtc": lastUpdateCheckUtc,
         ]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
@@ -399,6 +402,31 @@ public final class LauncherState {
     public func setUpdateChannel(_ value: String, save: Bool = true) throws {
         updateChannel = ["stable", "prerelease"].contains(value) ? value : "stable"
         if save { try self.save() }
+    }
+
+    public func setCheckUpdatesOnStart(_ enabled: Bool, save: Bool = true) throws {
+        checkUpdatesOnStart = enabled
+        if save { try self.save() }
+    }
+
+    public func setLastUpdateCheckUtc(_ isoUtc: String? = nil, save: Bool = true) {
+        if let isoUtc {
+            lastUpdateCheckUtc = isoUtc
+        } else {
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime]
+            lastUpdateCheckUtc = fmt.string(from: Date())
+        }
+        if save { try? self.save() }
+    }
+
+    public func shouldAutoCheckUpdates(now: Date = Date()) -> Bool {
+        if !checkUpdatesOnStart { return false }
+        if lastUpdateCheckUtc.isEmpty { return true }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        guard let prev = fmt.date(from: lastUpdateCheckUtc) else { return true }
+        return now.timeIntervalSince(prev) >= 86400
     }
 }
 
@@ -525,6 +553,7 @@ public final class RuntimeSession {
         guard let bind = ctrl.bind else {
             if controlId == "appearance" { return launcherState.appearance }
             if controlId == "update_channel" { return launcherState.updateChannel }
+            if controlId == "check_updates_on_start" { return launcherState.checkUpdatesOnStart }
             return memory[controlId] ?? ctrl.defaultValue
         }
         let driver = (bind["driver"] as? String) ?? ""
@@ -571,6 +600,10 @@ public final class RuntimeSession {
             }
             if controlId == "update_channel" {
                 try launcherState.setUpdateChannel((value as? String) ?? "stable", save: save)
+                return
+            }
+            if controlId == "check_updates_on_start" {
+                try launcherState.setCheckUpdatesOnStart(JsonValues.asBool(value) ?? true, save: save)
                 return
             }
             if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
@@ -797,15 +830,35 @@ public final class RuntimeSession {
         return snap
     }
 
-    public func collectSecretValues() -> [String] {
-        var secrets: [String] = []
+    public func collectSecretMap() -> [String: String] {
+        var secrets: [String: String] = [:]
         for (cid, ctrl) in manifest.controlsById where ctrl.type == "secret" {
-            if let s = getValue(cid) as? String, !s.isEmpty { secrets.append(s) }
+            if let s = getValue(cid) as? String, !s.isEmpty { secrets[cid] = s }
         }
         return secrets
     }
 
-    public func assembleLaunchPlan(adapterRunner: GameAdapterRunner?) throws -> LaunchPlan {
+    public func collectSecretValues() -> [String] {
+        Array(collectSecretMap().values)
+    }
+
+    public func buildHostingContext() -> [String: Any]? {
+        guard let hosting = manifest.hosting else { return nil }
+        let mode = getHostingMode()
+        let world = getHostingWorld()
+        var rules: [String: Any] = [:]
+        for rule in hosting.rules {
+            if !rule.modes.isEmpty && !rule.modes.contains(mode) { continue }
+            rules[rule.key] = getHostingRule(rule.key) ?? NSNull()
+        }
+        return ["mode": mode, "world": world, "rules": rules]
+    }
+
+    public func assembleLaunchPlan(
+        adapterRunner: GameAdapterRunner?,
+        launchMode: String = "default",
+        invite: [String: Any]? = nil
+    ) throws -> LaunchPlan {
         var executable = ""
         var args: [String] = []
         var cwd = gameDir.path
@@ -813,22 +866,36 @@ public final class RuntimeSession {
         var warnings: [String] = []
 
         if let adapterRunner {
+            let secretMap = collectSecretMap()
+            var payload: [String: Any] = ["launchMode": launchMode.isEmpty ? "default" : launchMode]
+            if let hostingCtx = buildHostingContext() { payload["hosting"] = hostingCtx }
+            if let invite { payload["invite"] = invite }
+            if !secretMap.isEmpty { payload["secrets"] = secretMap }
             let res = try adapterRunner.invoke(
                 hook: "build_launch_plan",
                 gameDir: gameDir.path,
                 dataDir: dataDir.path,
                 settings: allSettingsSnapshot(includeSecrets: false),
-                secrets: collectSecretValues()
+                payload: payload,
+                secrets: Array(secretMap.values)
             )
             guard res.ok, let body = res.result else {
                 throw AdapterError(res.errorMessage ?? "build_launch_plan failed")
             }
             executable = (body["executable"] as? String) ?? ""
-            args = (body["args"] as? [String]) ?? []
+            let rawArgs = (body["args"] as? [String]) ?? []
             if let bodyCwd = body["cwd"] as? String, !bodyCwd.isEmpty { cwd = bodyCwd }
+            var rawEnv: [String: String] = [:]
             if let bodyEnv = body["env"] as? [String: Any] {
-                for (k, v) in bodyEnv { env[k] = String(describing: v) }
+                for (k, v) in bodyEnv { rawEnv[k] = String(describing: v) }
             }
+            for secVal in secretMap.values where !secVal.isEmpty {
+                if rawArgs.contains(where: { $0.contains(secVal) }) || rawEnv.values.contains(where: { $0.contains(secVal) }) {
+                    throw AdapterError("Adapter launch plan leaked a secret value into args or env")
+                }
+            }
+            args = rawArgs
+            for (k, v) in rawEnv { env[k] = v }
             warnings = (body["preflightWarnings"] as? [String]) ?? []
         }
 

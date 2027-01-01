@@ -42,6 +42,7 @@ namespace Psylaunch.Shell
         readonly Dictionary<string, RowCard> _hostingControls = new Dictionary<string, RowCard>(StringComparer.Ordinal);
         readonly Dictionary<string, IDictionary<string, object>> _sectionPredicates = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
         Panel _hostingPage;
+        FluentButton _btnStartHosting;
         string _activePage = "home";
         bool _updateVisible = false;
         string _updateMessage = "";
@@ -153,7 +154,7 @@ namespace Psylaunch.Shell
             Controls.Add(_sidebar);
 
             _homePanel = new HomePanel(_manifest) { Dock = DockStyle.Fill };
-            _homePanel.LaunchClicked += StartGame;
+            _homePanel.LaunchClicked += () => StartGame();
             _homePanel.RowClicked += OnHomeRowClicked;
             _homePanel.ChooseGameClicked += OnChooseGame;
             _homePanel.MenuClicked += ShowOverflowMenu;
@@ -435,6 +436,14 @@ namespace Psylaunch.Shell
             }
             if (!string.IsNullOrEmpty(hostingTabId))
                 _tabSections[hostingTabId] = sections;
+            _btnStartHosting = new FluentButton
+            {
+                Text = Ui("ui.hosting.start", "Start Hosting"),
+                Accent = true,
+                AccessibleName = Ui("ui.hosting.start", "Start Hosting"),
+            };
+            _btnStartHosting.Click += (s, e) => StartGame("multiplayer_host");
+            _hostingPage.Controls.Add(_btnStartHosting);
             _hostingPage.ResumeLayout();
             if (_activePage == hostingTabId) LayoutPage(_hostingPage, hostingTabId);
         }
@@ -552,6 +561,14 @@ namespace Psylaunch.Shell
                 }
                 y += Theme.S(10);
             }
+            if (page == _hostingPage && _btnStartHosting != null)
+            {
+                int bw = _btnStartHosting.IdealWidth(120);
+                _btnStartHosting.SetBounds(pad + contentW - bw, y, bw, _btnStartHosting.Height);
+                _btnStartHosting.TabIndex = tabIdx++;
+                _btnStartHosting.Enabled = GameReady() && _launchState == "idle";
+                y += _btnStartHosting.Height + Theme.S(10);
+            }
             page.AutoScrollMinSize = new Size(0, y + Theme.S(16));
         }
 
@@ -624,16 +641,36 @@ namespace Psylaunch.Shell
         void RestoreCurrentTabDefaults()
         {
             if (_activePage == "home") return;
-            _session.RestoreTabDefaults(_activePage, true);
+            try
+            {
+                _session.RestoreTabDefaults(_activePage, true);
+            }
+            catch (Exception ex)
+            {
+                SetStatus(ex.Message);
+            }
             RefreshAll();
         }
 
         void OnHomeRowClicked(HomeRowSpec row)
         {
             if (row.ActionKind == "open_tab" && !string.IsNullOrEmpty(row.ActionTarget)) ShowPage(row.ActionTarget);
-            else if (row.ActionKind == "launch_mode") StartGame();
+            else if (row.ActionKind == "launch_mode") StartGame(string.IsNullOrEmpty(row.ActionTarget) ? "default" : row.ActionTarget);
+            else if (row.ActionKind == "adapter_action" && !string.IsNullOrEmpty(row.ActionTarget)) RunAdapterAction(row.ActionTarget);
             else if (row.ActionKind == "open_link" && row.ActionTarget.StartsWith("https://", StringComparison.Ordinal))
                 Process.Start(new ProcessStartInfo(row.ActionTarget) { UseShellExecute = true });
+        }
+
+        void RunAdapterAction(string actionId)
+        {
+            if (string.IsNullOrEmpty(actionId) || _runner == null) return;
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", actionId } };
+            var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
+            object msg;
+            if (res.Ok && res.Result != null && res.Result.TryGetValue("message", out msg) && msg != null)
+                SetStatus(msg.ToString());
+            else if (!res.Ok && !string.IsNullOrEmpty(res.ErrorMessage))
+                SetStatus(res.ErrorMessage);
         }
 
         void OnControlAction(ShellControlBinding binding)
@@ -671,7 +708,16 @@ namespace Psylaunch.Shell
             SetStatus(Ui("ui.report.saved", "Saved redacted problem report") + ": problem-report.txt");
         }
 
-        void CheckForUpdates()
+        public void CheckUpdatesOnStartupIfNeeded()
+        {
+            object upObj, enObj;
+            var upCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("updater", out upObj) ? upObj as IDictionary<string, object> : null;
+            bool enabled = upCap != null && upCap.TryGetValue("enabled", out enObj) && enObj is bool && (bool)enObj;
+            if (enabled && _session.State.ShouldAutoCheckUpdates())
+                CheckForUpdates(true);
+        }
+
+        void CheckForUpdates(bool quiet = false)
         {
             object repoObj, upObj;
             string repo = _manifest.Product != null && _manifest.Product.TryGetValue("repository", out repoObj) && repoObj is string ? (string)repoObj : "";
@@ -680,7 +726,7 @@ namespace Psylaunch.Shell
             bool enabled = upCap != null && upCap.TryGetValue("enabled", out enObj) && enObj is bool && (bool)enObj;
             if (string.IsNullOrEmpty(repo) || !enabled)
             {
-                SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
+                if (!quiet) SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
                 return;
             }
             string prefix = upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
@@ -694,10 +740,11 @@ namespace Psylaunch.Shell
                     if (IsDisposed || !IsHandleCreated) return;
                     BeginInvoke((Action)(() =>
                     {
+                        try { _session.State.SetLastUpdateCheckUtc(); } catch { }
                         if (found == null)
                         {
                             SetAvailableUpdate(null);
-                            SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
+                            if (!quiet) SetStatus(Ui("ui.update.up_to_date", "Launcher is up to date"));
                         }
                         else
                         {
@@ -708,7 +755,13 @@ namespace Psylaunch.Shell
                 catch (Exception ex)
                 {
                     if (IsDisposed || !IsHandleCreated) return;
-                    BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (quiet)
+                            try { _session.State.SetLastUpdateCheckUtc(); } catch { }
+                        else
+                            SetStatus(ex.Message);
+                    }));
                 }
             }) { IsBackground = true };
             t.Start();
@@ -883,7 +936,7 @@ namespace Psylaunch.Shell
             _statusBar.Visible = !string.IsNullOrEmpty(message);
         }
 
-        void StartGame()
+        void StartGame(string launchMode = "default", IDictionary<string, object> invite = null)
         {
             if (_launchState != "idle") return;
             bool ready;
@@ -895,9 +948,65 @@ namespace Psylaunch.Shell
                 return;
             }
             LaunchPlan plan;
-            try { plan = _session.AssembleLaunchPlan(_runner); }
+            try { plan = _session.AssembleLaunchPlan(_runner, launchMode, invite); }
             catch (Exception ex) { SetStatus(ex.Message); return; }
             if (string.IsNullOrEmpty(plan.Executable)) return;
+            if (plan.PreflightWarnings != null && plan.PreflightWarnings.Count > 0)
+            {
+                if (!ConfirmPreflightWarnings(plan.PreflightWarnings))
+                    return;
+            }
+            SpawnLaunchPlan(plan);
+        }
+
+        bool ConfirmPreflightWarnings(IList<string> warnings)
+        {
+            using (var dlg = new Form())
+            {
+                dlg.Text = Ui("ui.launch.warnings.title", "Launch Warnings");
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.BackColor = Theme.Window;
+                dlg.Font = Theme.Body;
+                dlg.ClientSize = new Size(Theme.S(440), Theme.S(180));
+
+                var lbl = new InkLabel
+                {
+                    Text = string.Join("\n", warnings),
+                    Font = Theme.Body,
+                    Ink = Ink.Primary,
+                    AutoSize = false,
+                    Location = new Point(Theme.S(16), Theme.S(16)),
+                    Size = new Size(Theme.S(408), Theme.S(104)),
+                };
+                var btnCancel = new FluentButton
+                {
+                    Text = Ui("ui.launch.warnings.cancel", "Cancel"),
+                };
+                btnCancel.Width = btnCancel.IdealWidth(80);
+                var btnCont = new FluentButton
+                {
+                    Text = Ui("ui.launch.warnings.continue", "Continue"),
+                    Accent = true,
+                };
+                btnCont.Width = btnCont.IdealWidth(90);
+                int by = Theme.S(132);
+                btnCont.Location = new Point(Theme.S(424) - btnCont.Width, by);
+                btnCancel.Location = new Point(btnCont.Left - Theme.S(8) - btnCancel.Width, by);
+                btnCancel.Click += (s, e) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
+                btnCont.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+
+                dlg.Controls.Add(lbl);
+                dlg.Controls.Add(btnCancel);
+                dlg.Controls.Add(btnCont);
+                return dlg.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
+        void SpawnLaunchPlan(LaunchPlan plan)
+        {
             string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
             {

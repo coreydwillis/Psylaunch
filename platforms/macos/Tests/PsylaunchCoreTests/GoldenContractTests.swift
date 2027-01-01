@@ -440,4 +440,72 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(cleanProblems, [])
     }
     #endif
+
+    func testLaunchContextSecretsAndUpdateCheckThrottle() throws {
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let cmd = manifest.adapter!["command"] as! [String]
+        let runner = try GameAdapterRunner(command: cmd, manifestDir: demoDir, platform: "macos", environment: "native")
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+
+            let secret = "super-secret-token-xyz"
+            try session.setValue("access_token", value: secret)
+            try session.setHostingMode("coop")
+            try session.setHostingRule("friendly_fire", value: true)
+            try session.setHostingRule("lap_count", value: 7)
+
+            let pDef = try session.assembleLaunchPlan(adapterRunner: runner, launchMode: "default")
+            XCTAssertFalse(pDef.args.contains("--join"))
+            XCTAssertFalse(pDef.args.contains("--host"))
+
+            let pJoin = try session.assembleLaunchPlan(adapterRunner: runner, launchMode: "multiplayer_join", invite: ["code": "INV-42"])
+            XCTAssertTrue(pJoin.args.contains("--join"))
+            XCTAssertTrue(pJoin.args.contains("INV-42"))
+
+            let pHost = try session.assembleLaunchPlan(adapterRunner: runner, launchMode: "multiplayer_host")
+            XCTAssertTrue(pHost.args.contains("--host"))
+            XCTAssertTrue(pHost.args.contains("coop"))
+            XCTAssertTrue(pHost.args.contains("--rule-friendly_fire=True"))
+            XCTAssertFalse(pHost.args.contains { $0.hasPrefix("--rule-lap_count=") })
+            XCTAssertEqual(pHost.env["SKYLINE_HAS_SECRET"], "1")
+            XCTAssertEqual(pHost.preflightWarnings, ["Friendly fire is enabled for this session."])
+            XCTAssertFalse(pHost.args.joined(separator: " ").contains(secret))
+            XCTAssertFalse(pHost.env.values.joined(separator: " ").contains(secret))
+
+            let report = ProblemReportGenerator.generate(
+                manifest: manifest,
+                dataDir: dataDir,
+                gameDir: gameDir,
+                editionStatus: "supported",
+                editionLabel: "Verified",
+                settings: session.allSettingsSnapshot(includeSecrets: false),
+                extraSecrets: session.collectSecretValues()
+            )
+            XCTAssertFalse(report.contains(secret))
+
+            let st = session.launcherState
+            XCTAssertTrue(st.checkUpdatesOnStart)
+            XCTAssertTrue(st.shouldAutoCheckUpdates())
+            try st.setLastUpdateCheckUtc()
+            XCTAssertFalse(st.shouldAutoCheckUpdates())
+            try session.setValue("check_updates_on_start", value: false)
+            XCTAssertEqual(session.getValue("check_updates_on_start") as? Bool, false)
+            XCTAssertFalse(st.shouldAutoCheckUpdates(now: Date().addingTimeInterval(100000)))
+
+            let leakyPlan = td.appendingPathComponent("leaky_plan.py")
+            let leakyCode = """
+            import json, sys
+            req = json.loads(sys.stdin.read())
+            s = req['payload']['secrets']['access_token']
+            print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [s], 'cwd': '.', 'env': {}, 'preflightWarnings': []}}))
+            """
+            try leakyCode.write(to: leakyPlan, atomically: true, encoding: .utf8)
+            let leakyRunner = try GameAdapterRunner(command: ["python3", leakyPlan.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 10000)
+            XCTAssertThrowsError(try session.assembleLaunchPlan(adapterRunner: leakyRunner))
+        }
+    }
 }

@@ -364,10 +364,11 @@ def build_ui_tree(
                         game_dir=session.game_dir,
                         game_ready=ready,
                     )
+                    resolved_choices = session.resolve_choices(ctrl)
                     fmt = format_control_value(
                         ctrl.type,
                         val,
-                        choices=ctrl.choices,
+                        choices=resolved_choices,
                         unit=ctrl.unit,
                         button_label=ctrl.button_label,
                         ui_strings=ui,
@@ -382,7 +383,7 @@ def build_ui_tree(
                             "enabled": enabled,
                             "value": val,
                             "formattedValue": fmt,
-                            "choices": [{"value": opt.value, "label": opt.label} for opt in ctrl.choices],
+                            "choices": [{"value": opt.value, "label": opt.label} for opt in resolved_choices],
                             "tabOrder": tab_order if ctrl_vis else -1,
                             "accessibleLabel": ctrl.title,
                             "accessibleDescription": ctrl.subtitle if ctrl.subtitle else fmt,

@@ -248,6 +248,9 @@ namespace Psylaunch.Shell
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
+                if (!isDemo && string.IsNullOrEmpty(dumpPath) && string.IsNullOrEmpty(snapDir))
+                    session.EnableSystemDynamicChoices();
+
                 using (var form = new LauncherForm(session, runner, effectiveTheme))
                 {
                     if (!string.IsNullOrEmpty(dumpPath))

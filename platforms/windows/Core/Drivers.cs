@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Psylaunch
@@ -552,6 +553,201 @@ namespace Psylaunch
         }
     }
 
+    public struct DisplayModeSize
+    {
+        public int Width;
+        public int Height;
+        public DisplayModeSize(int width, int height) { Width = width; Height = height; }
+    }
+
+    public sealed class MonitorInfo
+    {
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public double ScaleFactor { get; set; }
+        public bool IsPrimary { get; set; }
+        public List<DisplayModeSize> Modes { get; set; }
+
+        public MonitorInfo(int width, int height, double scaleFactor = 1.0, bool isPrimary = false, List<DisplayModeSize> modes = null)
+        {
+            Width = width;
+            Height = height;
+            ScaleFactor = scaleFactor;
+            IsPrimary = isPrimary;
+            Modes = modes ?? new List<DisplayModeSize>();
+        }
+    }
+
+    public static class DisplayModes
+    {
+        static readonly DisplayModeSize[] StandardModes = new[]
+        {
+            new DisplayModeSize(1280, 720), new DisplayModeSize(1280, 800), new DisplayModeSize(1366, 768),
+            new DisplayModeSize(1600, 900), new DisplayModeSize(1920, 1080), new DisplayModeSize(1920, 1200),
+            new DisplayModeSize(2560, 1080), new DisplayModeSize(2560, 1440), new DisplayModeSize(2560, 1600),
+            new DisplayModeSize(3440, 1440), new DisplayModeSize(3840, 2160),
+        };
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DISPLAY_DEVICE
+        {
+            public int cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+            public int StateFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion;
+            public short dmDriverVersion;
+            public short dmSize;
+            public short dmDriverExtra;
+            public int dmFields;
+            public int dmPositionX;
+            public int dmPositionY;
+            public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput;
+            public short dmColor;
+            public short dmDuplex;
+            public short dmYResolution;
+            public short dmTTOption;
+            public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel;
+            public int dmPelsWidth;
+            public int dmPelsHeight;
+            public int dmDisplayFlags;
+            public int dmDisplayFrequency;
+            public int dmICMMethod;
+            public int dmICMIntent;
+            public int dmMediaType;
+            public int dmDitherType;
+            public int dmReserved1;
+            public int dmReserved2;
+            public int dmPanningWidth;
+            public int dmPanningHeight;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+        public static List<MonitorInfo> DetectSystemMonitors()
+        {
+            var result = new List<MonitorInfo>();
+            if (Path.DirectorySeparatorChar != '\\') return result;
+            try
+            {
+                const int DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x1;
+                const int DISPLAY_DEVICE_PRIMARY_DEVICE = 0x4;
+                for (uint d = 0; d < 16; d++)
+                {
+                    var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE)) };
+                    if (!EnumDisplayDevices(null, d, ref dd, 0)) break;
+                    if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0) continue;
+                    bool isPrimary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
+                    var modes = new List<DisplayModeSize>();
+                    for (int i = 0; i < 1024; i++)
+                    {
+                        var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+                        if (!EnumDisplaySettings(dd.DeviceName, i, ref dm)) break;
+                        if (dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480)
+                            modes.Add(new DisplayModeSize(dm.dmPelsWidth, dm.dmPelsHeight));
+                    }
+                    var cur = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+                    int cw = 0, ch = 0;
+                    if (EnumDisplaySettings(dd.DeviceName, -1, ref cur))
+                    {
+                        cw = cur.dmPelsWidth;
+                        ch = cur.dmPelsHeight;
+                    }
+                    result.Add(new MonitorInfo(cw, ch, 1.0, isPrimary, modes));
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        public static List<ChoiceOption> BuildChoices(
+            IList<MonitorInfo> monitors,
+            object savedValue = null,
+            IDictionary<string, string> uiStrings = null,
+            string environment = "native",
+            DisplayModeSize? gamescopeSize = null,
+            bool isSteamDeck = false,
+            string autoLabel = "Automatic")
+        {
+            MonitorInfo selected = null;
+            if (monitors != null)
+            {
+                foreach (var m in monitors)
+                    if (m.IsPrimary) { selected = m; break; }
+                if (selected == null && monitors.Count > 0) selected = monitors[0];
+            }
+            var rawModes = new List<DisplayModeSize>();
+            var seenPairs = new HashSet<string>(StringComparer.Ordinal);
+            Action<int, int> addMode = (w, h) =>
+            {
+                if (w < 640 || h < 480) return;
+                string k = w + "x" + h;
+                if (seenPairs.Add(k)) rawModes.Add(new DisplayModeSize(w, h));
+            };
+            if (selected != null)
+            {
+                if (selected.Modes != null && selected.Modes.Count > 0)
+                {
+                    foreach (var m in selected.Modes) addMode(m.Width, m.Height);
+                }
+                else if (selected.Width > 0 && selected.Height > 0)
+                {
+                    int pw = (int)Math.Round(selected.Width * selected.ScaleFactor);
+                    int ph = (int)Math.Round(selected.Height * selected.ScaleFactor);
+                    addMode(pw, ph);
+                    foreach (var sm in StandardModes)
+                        if (sm.Width <= pw && sm.Height <= ph) addMode(sm.Width, sm.Height);
+                }
+            }
+            if (environment == "steam_deck" || isSteamDeck) addMode(1280, 800);
+            if (gamescopeSize.HasValue) addMode(gamescopeSize.Value.Width, gamescopeSize.Value.Height);
+
+            rawModes.Sort((a, b) =>
+            {
+                int areaA = a.Width * a.Height;
+                int areaB = b.Width * b.Height;
+                if (areaA != areaB) return areaA.CompareTo(areaB);
+                if (a.Width != b.Width) return a.Width.CompareTo(b.Width);
+                return a.Height.CompareTo(b.Height);
+            });
+
+            var choices = new List<ChoiceOption> { new ChoiceOption { Value = "auto", Label = autoLabel } };
+            var seenVals = new HashSet<string>(StringComparer.Ordinal) { "auto" };
+            foreach (var m in rawModes)
+            {
+                string val = m.Width + "x" + m.Height;
+                if (seenVals.Add(val))
+                    choices.Add(new ChoiceOption { Value = val, Label = m.Width + " x " + m.Height });
+            }
+            var savedStr = savedValue as string;
+            if (!string.IsNullOrEmpty(savedStr) && !seenVals.Contains(savedStr))
+            {
+                string pretty = savedStr.Replace("x", " x ");
+                string label = uiStrings != null
+                    ? ManifestLoader.UiText(uiStrings, "ui.display.unavailable_suffix", new KeyValuePair<string, string>("label", pretty))
+                    : pretty + " (unavailable on this display)";
+                choices.Add(new ChoiceOption { Value = savedStr, Label = label });
+            }
+            return choices;
+        }
+    }
+
     public sealed class RuntimeSession
     {
         public ResolvedManifest Manifest { get; private set; }
@@ -560,15 +756,19 @@ namespace Psylaunch
         public JsonStoreDriver JsonStore { get; private set; }
         public GameAdapterRunner AdapterRunner { get; private set; }
         public LauncherState State { get; private set; }
+        public bool UseSystemDynamicChoices { get; private set; }
+        IList<MonitorInfo> _systemMonitors;
+        List<ChoiceOption> _adapterPromptPacks;
         readonly Dictionary<string, IniDriver> _iniDrivers = new Dictionary<string, IniDriver>(StringComparer.Ordinal);
         readonly Dictionary<string, object> _memory = new Dictionary<string, object>(StringComparer.Ordinal);
 
-        public RuntimeSession(ResolvedManifest manifest, string dataDir, string gameDir, GameAdapterRunner adapterRunner = null)
+        public RuntimeSession(ResolvedManifest manifest, string dataDir, string gameDir, GameAdapterRunner adapterRunner = null, bool useSystemDynamicChoices = false)
         {
             Manifest = manifest;
             DataDir = Path.GetFullPath(dataDir);
             GameDir = Path.GetFullPath(gameDir);
             AdapterRunner = adapterRunner;
+            UseSystemDynamicChoices = useSystemDynamicChoices;
             State = new LauncherState(DataDir);
 
             var schema = manifest.SettingsSchema;
@@ -582,6 +782,91 @@ namespace Psylaunch
             var migs = schema.TryGetValue("migrations", out migObj) ? migObj as IList<object> : null;
             JsonStore = new JsonStoreDriver(storePath, version, migs);
             LoadAdapterManagedSettings();
+        }
+
+        public void EnableSystemDynamicChoices(IList<MonitorInfo> monitors = null)
+        {
+            UseSystemDynamicChoices = true;
+            _systemMonitors = monitors;
+        }
+
+        public List<ChoiceOption> ResolveChoices(ControlSpec ctrl)
+        {
+            if (ctrl.DynamicSource == "display_modes" && UseSystemDynamicChoices)
+            {
+                var mons = _systemMonitors ?? DisplayModes.DetectSystemMonitors();
+                string autoLabel = ctrl.Choices != null && ctrl.Choices.Count > 0 && string.Equals(ctrl.Choices[0].Value as string, "auto", StringComparison.Ordinal)
+                    ? ctrl.Choices[0].Label : "Automatic";
+                return DisplayModes.BuildChoices(mons, GetValue(ctrl.Id), Manifest.UiStrings, Manifest.Environment, null, false, autoLabel);
+            }
+            if (ctrl.DynamicSource == "controller_prompts")
+            {
+                var outList = new List<ChoiceOption>(ctrl.Choices ?? new List<ChoiceOption>());
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var c in outList)
+                {
+                    string sv = Convert.ToString(c.Value, CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrEmpty(sv)) seen.Add(sv);
+                }
+                object cpObj;
+                var extra = Manifest.Capabilities != null && Manifest.Capabilities.TryGetValue("controllerPrompts", out cpObj)
+                    ? cpObj as IList<object> : null;
+                if (extra != null)
+                {
+                    foreach (var item in extra)
+                    {
+                        var d = item as IDictionary<string, object>;
+                        if (d == null) continue;
+                        object vo, lo, lko;
+                        string val = d.TryGetValue("value", out vo) ? vo as string : null;
+                        if (string.IsNullOrEmpty(val) || !seen.Add(val)) continue;
+                        string lbl = d.TryGetValue("label", out lo) ? lo as string : "";
+                        if (string.IsNullOrEmpty(lbl) && d.TryGetValue("labelKey", out lko) && lko is string)
+                        {
+                            string lk = (string)lko;
+                            if (Manifest.UiStrings != null && Manifest.UiStrings.ContainsKey(lk)) lbl = Manifest.UiStrings[lk];
+                        }
+                        outList.Add(new ChoiceOption { Value = val, Label = string.IsNullOrEmpty(lbl) ? val : lbl });
+                    }
+                }
+                object adapterFlagObj;
+                bool fromAdapter = Manifest.Capabilities != null
+                    && Manifest.Capabilities.TryGetValue("controllerPromptsFromAdapter", out adapterFlagObj)
+                    && adapterFlagObj is bool && (bool)adapterFlagObj;
+                if (AdapterRunner != null && fromAdapter)
+                {
+                    if (_adapterPromptPacks == null)
+                    {
+                        _adapterPromptPacks = new List<ChoiceOption>();
+                        try
+                        {
+                            var res = AdapterRunner.Invoke("list_prompt_packs", GameDir, DataDir, AllSettingsSnapshot(false), null, null, null);
+                            object packsObj;
+                            if (res.Ok && res.Result != null && res.Result.TryGetValue("packs", out packsObj) && packsObj is IList<object>)
+                            {
+                                foreach (var pObj in (IList<object>)packsObj)
+                                {
+                                    var pd = pObj as IDictionary<string, object>;
+                                    if (pd == null) continue;
+                                    object pv, pl;
+                                    string val = pd.TryGetValue("value", out pv) ? pv as string : null;
+                                    if (string.IsNullOrEmpty(val)) continue;
+                                    string lbl = pd.TryGetValue("label", out pl) && pl is string ? (string)pl : val;
+                                    _adapterPromptPacks.Add(new ChoiceOption { Value = val, Label = lbl });
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    foreach (var opt in _adapterPromptPacks)
+                    {
+                        string ov = Convert.ToString(opt.Value, CultureInfo.InvariantCulture);
+                        if (!string.IsNullOrEmpty(ov) && seen.Add(ov)) outList.Add(opt);
+                    }
+                }
+                return outList;
+            }
+            return ctrl.Choices;
         }
 
         void LoadAdapterManagedSettings()

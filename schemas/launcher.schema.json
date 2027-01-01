@@ -308,6 +308,12 @@
             ]
           }
         },
+        "controllerPrompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/choiceOption"
+          }
+        },
         "mods": {
           "type": "object",
           "additionalProperties": false,

@@ -16,7 +16,7 @@ For every `std.*` control, a game manifest (`launcher.json`) can choose one of t
 
 | Family | Control ID | Type | Default | Hardware / OS Behavior |
 | :--- | :--- | :--- | :--- | :--- |
-| Display | `std.display.resolution` | `choice` | `"auto"` | Enumerates monitor modes; detects Steam Deck `1280x800` and gamescope sessions |
+| Display | `std.display.resolution` | `choice` | `"auto"` | Enumerates primary monitor physical modes (`EnumDisplaySettings` / `CGDisplayCopyAllDisplayModes` / GDK monitors), Steam Deck `1280x800`, and gamescope dimensions in interactive mode; preserves unavailable saved values; uses fixed catalog list in `--demo`, `--dump-ui-tree`, and `--snapshot` |
 | Display | `std.display.window_mode` | `segmented` | `"fullscreen"` | `borderless` restricted to `windows` (native fullscreen on macOS/Linux is already borderless) |
 | Display | `std.display.vsync` | `toggle` | `true` | Standard boolean toggle |
 | Display | `std.display.frame_rate_cap` | `slider` | `60` | Range `30` to `240` FPS |

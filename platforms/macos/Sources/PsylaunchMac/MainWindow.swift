@@ -514,7 +514,7 @@ struct MainLauncherView: View {
                             type: ctrl.type,
                             title: ctrl.title,
                             subtitle: ctrl.subtitle,
-                            choices: ctrl.choices,
+                            choices: vm.session.resolveChoices(ctrl),
                             unit: ctrl.unit,
                             buttonLabel: ctrl.buttonLabel,
                             placeholder: ctrl.placeholder,

@@ -511,6 +511,77 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 session.assemble_launch_plan(leaky_runner)
 
+    def test_display_modes_and_controller_prompts(self) -> None:
+        from psylaunch_core import MonitorInfo, build_display_mode_choices
+
+        # Ultrawide + two monitors (selects primary)
+        uw = [
+            MonitorInfo(width=1920, height=1080, scale_factor=1.0, is_primary=False),
+            MonitorInfo(width=3440, height=1440, scale_factor=1.0, is_primary=True, modes=((1920, 1080), (3440, 1440))),
+        ]
+        uw_vals = [c.value for c in build_display_mode_choices(uw)]
+        self.assertEqual(uw_vals, ["auto", "1920x1080", "3440x1440"])
+
+        # 150% scaling: 1280x720 logical -> 1920x1080 physical
+        scaled = [MonitorInfo(width=1280, height=720, scale_factor=1.5, is_primary=True)]
+        scaled_vals = [c.value for c in build_display_mode_choices(scaled)]
+        self.assertIn("1920x1080", scaled_vals)
+        self.assertNotIn("3840x2160", scaled_vals)
+
+        # Steam Deck + gamescope
+        deck_vals = [c.value for c in build_display_mode_choices([], environment="steam_deck", gamescope_size=(1280, 800))]
+        self.assertEqual(deck_vals, ["auto", "1280x800"])
+
+        # No display
+        self.assertEqual([c.value for c in build_display_mode_choices([])], ["auto"])
+
+        # Saved unavailable resolution preserved without overwriting
+        manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+        manifest.capabilities["controllerPrompts"] = [
+            {"value": "xbox", "label": "Xbox"},
+            {"value": "playstation", "label": "PlayStation"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            session.set_value("resolution", "3440x1440")
+            session.enable_system_dynamic_choices(monitors=[MonitorInfo(width=1920, height=1080, scale_factor=1.0, is_primary=True)])
+            res_choices = session.resolve_choices(manifest.controls_by_id["resolution"])
+            self.assertEqual(session.get_value("resolution"), "3440x1440")
+            self.assertEqual(res_choices[-1].value, "3440x1440")
+            self.assertIn("unavailable on this display", res_choices[-1].label)
+
+            from psylaunch_core import ChoiceOption, ControlSpec
+
+            prompt_ctrl = ControlSpec(
+                id="prompt_icons",
+                type="choice",
+                title="Prompts",
+                subtitle="",
+                choices=(ChoiceOption(value="auto", label="Automatic"),),
+                unit="",
+                button_label="",
+                placeholder="",
+                picker_mode="",
+                default="auto",
+                min_value=None,
+                max_value=None,
+                step=None,
+                dynamic_source="controller_prompts",
+                bind=None,
+                visible_when=None,
+                enabled_when=None,
+                builtin_action=None,
+                action_id=None,
+                keywords=(),
+            )
+            prompt_vals = [c.value for c in session.resolve_choices(prompt_ctrl)]
+            self.assertEqual(prompt_vals, ["auto", "xbox", "playstation"])
+
 
 if __name__ == "__main__":
     unittest.main()

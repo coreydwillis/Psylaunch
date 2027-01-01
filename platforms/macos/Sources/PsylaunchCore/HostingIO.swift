@@ -125,19 +125,8 @@ public enum HostingIO {
     }
 
     private static func isExactInt(_ val: Any?) -> Int? {
-        guard let val = val, !(val is Bool), let num = val as? NSNumber else { return nil }
-        let d = num.doubleValue
-        guard d.isFinite && floor(d) == d && d >= Double(Int.min) && d <= Double(Int.max) else { return nil }
-        return Int(d)
-    }
-
-    private static func choiceMatches(_ a: Any, _ b: Any) -> Bool {
-        if let sa = a as? String, let sb = b as? String { return sa == sb }
-        if let ba = a as? Bool, let bb = b as? Bool { return ba == bb }
-        if !(a is Bool), !(b is Bool), let na = a as? NSNumber, let nb = b as? NSNumber {
-            return na.doubleValue == nb.doubleValue
-        }
-        return false
+        guard let d = JsonValues.asNumber(val), d.isFinite, floor(d) == d else { return nil }
+        return Int(exactly: d)
     }
 
     public static func importSetup(manifest: ResolvedManifest, rawData: Data) -> HostingImportResult {
@@ -216,16 +205,15 @@ public enum HostingIO {
                     }
                     switch spec.type {
                     case "toggle":
-                        if let b = v as? Bool { rulesOut[k] = b }
+                        if let b = JsonValues.asBool(v) { rulesOut[k] = b }
                         else { skipped.append("rules.\(k)") }
                     case "choice":
-                        let isScalar = (v is String) || (!(v is Bool) && (v is NSNumber))
-                        let ok = isScalar && (spec.choices.isEmpty || spec.choices.contains { choiceMatches($0.value, v) })
+                        let isScalar = (v is String) || (JsonValues.asNumber(v) != nil)
+                        let ok = isScalar && (spec.choices.isEmpty || spec.choices.contains { JsonValues.equals($0.value, v) })
                         if ok { rulesOut[k] = v }
                         else { skipped.append("rules.\(k)") }
                     case "number":
-                        if !(v is Bool), let num = v as? NSNumber {
-                            let d = num.doubleValue
+                        if let d = JsonValues.asNumber(v) {
                             var ok = d.isFinite
                             if spec.whole && floor(d) != d { ok = false }
                             if let minV = spec.minValue, d < minV { ok = false }

@@ -1798,7 +1798,7 @@ namespace Psylaunch.Shell
                     try
                     {
                         byte[] bytes = HostingIO.ExportSetupBytes(_manifest, ctx, includeSecrets, _session.GetHostingRoomCode(), _session.GetHostingPassword());
-                        AtomicFiles.WriteText(dlg.FileName, Encoding.UTF8.GetString(bytes));
+                        AtomicFiles.WriteText(dlg.FileName, System.Text.Encoding.UTF8.GetString(bytes));
                     }
                     catch (InvalidOperationException) { }
                 }

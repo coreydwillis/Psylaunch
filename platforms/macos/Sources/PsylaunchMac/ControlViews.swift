@@ -370,20 +370,7 @@ struct GenericControlRow: View {
                 labelStack
             }
         case "rebind_table":
-            let rawMap = desc.getValue()
-            let count = (rawMap as? [String: Any])?.count ?? (rawMap as? [Any])?.count ?? 0
-            let summaryText: String
-            if count > 0 {
-                summaryText = ManifestLoader.uiText(
-                    vm.manifest.uiStrings,
-                    count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other",
-                    ["count": String(count)]
-                )
-            } else if !desc.subtitle.isEmpty {
-                summaryText = desc.subtitle
-            } else {
-                summaryText = vm.ui("ui.rebind.default_summary")
-            }
+            let summaryText = rebindSummaryText
             LabeledContent {
                 Button(vm.ui("ui.rebind.configure")) {
                     showRebindSheet = true
@@ -436,6 +423,22 @@ struct GenericControlRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var rebindSummaryText: String {
+        let rawMap = desc.getValue()
+        let count = (rawMap as? [String: Any])?.count ?? (rawMap as? [Any])?.count ?? 0
+        if count > 0 {
+            return ManifestLoader.uiText(
+                vm.manifest.uiStrings,
+                count == 1 ? "ui.rebind.count_one" : "ui.rebind.count_other",
+                ["count": String(count)]
+            )
+        }
+        if !desc.subtitle.isEmpty {
+            return desc.subtitle
+        }
+        return vm.ui("ui.rebind.default_summary")
     }
 
     private var choiceIndexBinding: Binding<Int> {

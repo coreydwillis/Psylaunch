@@ -629,8 +629,10 @@ public final class RuntimeSession {
                     }
                     adapterPromptPacks = packs
                 }
-                for opt in adapterPromptPacks ?? [] where seen.insert(opt.value).inserted {
-                    out.append(opt)
+                for opt in adapterPromptPacks ?? [] {
+                    if let ov = opt.value as? String, seen.insert(ov).inserted {
+                        out.append(opt)
+                    }
                 }
             }
             return out

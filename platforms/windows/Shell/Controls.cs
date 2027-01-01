@@ -527,7 +527,7 @@ namespace Psylaunch.Shell
                     return GamepadPoller.PollControllerState().Style == "playstation";
                 };
                 var diag = new ControllerDiagramControl(binding.Title, ui, binding.Callouts, resolvePs(binding.Getter()));
-                return new RowCard(binding, diag, new List<Control> { diag.FocusTarget }, diag, v =>
+                return new RowCard(binding, diag.FocusTarget, new List<Control>(), diag, v =>
                 {
                     diag.PlayStation = resolvePs(v);
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);

@@ -1183,7 +1183,7 @@ final class GoldenContractTests: XCTestCase {
             try smSession.setSimpleMode(true, save: true)
             XCTAssertTrue(smSession.isTabHiddenBySimpleMode("graphics"))
             let smTree = UITreeBuilder.buildUITree(session: smSession)
-            let smNav = (smTree["navItems"] as? [[String: Any]]) ?? []
+            let smNav = (smTree["navigation"] as? [[String: Any]]) ?? []
             XCTAssertEqual(smNav.first(where: { ($0["id"] as? String) == "graphics" })?["visible"] as? Bool, false)
             try smSession.setSimpleMode(false, save: true)
             XCTAssertFalse(smSession.isTabHiddenBySimpleMode("graphics"))

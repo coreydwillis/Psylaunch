@@ -1571,7 +1571,7 @@ namespace PsylaunchTests
                 session.SetSimpleMode(true, true);
                 Assert(session.IsTabHiddenBySimpleMode("graphics"), "simpleMode hides graphics tab");
                 var smTree = UITreeBuilder.BuildUITree(session);
-                var smNav = (List<object>)smTree["navItems"];
+                var smNav = (List<object>)smTree["navigation"];
                 bool gfxVis = false;
                 foreach (IDictionary<string, object> ni in smNav)
                     if (string.Equals(ni["id"] as string, "graphics", StringComparison.Ordinal)) gfxVis = (bool)ni["visible"];

@@ -568,7 +568,13 @@ struct RebindSheetView: View {
         }
         .padding(20)
         .frame(minWidth: 460)
-        .onAppear { loadBindings() }
-        .onDisappear { stopCapture() }
+        .onAppear {
+            loadBindings()
+            vm.rebindDismissHandler = { dismiss() }
+        }
+        .onDisappear {
+            stopCapture()
+            vm.rebindDismissHandler = nil
+        }
     }
 }

@@ -59,12 +59,6 @@ public final class ControllerNavProcessor {
         isGameRunning: Bool = false,
         isCapturingBinding: Bool = false
     ) -> [ControllerNavAction] {
-        if !state.connected || !isFocused || isGameRunning || isCapturingBinding {
-            prevButtons = state.buttons
-            repeatDir = nil
-            return []
-        }
-
         var cur = state.buttons
         let ax = abs(state.lx)
         let ay = abs(state.ly)
@@ -72,6 +66,12 @@ public final class ControllerNavProcessor {
             cur.insert(state.ly < 0 ? "up" : "down")
         } else if ax > ay && ax > stickThreshold {
             cur.insert(state.lx < 0 ? "left" : "right")
+        }
+
+        if !state.connected || !isFocused || isGameRunning || isCapturingBinding {
+            prevButtons = cur
+            repeatDir = nil
+            return []
         }
 
         let pressed = cur.subtracting(prevButtons)

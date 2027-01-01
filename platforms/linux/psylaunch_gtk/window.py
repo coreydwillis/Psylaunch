@@ -805,7 +805,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if action in ("page_prev", "page_next"):
             if win is not self or self.stack.get_visible_child_name() == "home" or not self.manifest.tabs:
                 return
-            tab_ids = [t.id for t in self.manifest.tabs]
+            tab_ids = [t.id for t in self.manifest.tabs if self.session.is_visible(t.visible_when)]
+            if not tab_ids:
+                return
             cur = self.stack.get_visible_child_name()
             idx = tab_ids.index(cur) if cur in tab_ids else 0
             nxt = tab_ids[(idx + (-1 if action == "page_prev" else 1)) % len(tab_ids)]

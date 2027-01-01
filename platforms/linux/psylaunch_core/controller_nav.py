@@ -55,11 +55,6 @@ class ControllerNavProcessor:
         is_game_running: bool = False,
         is_capturing_binding: bool = False,
     ) -> list[str]:
-        if not state.connected or not is_focused or is_game_running or is_capturing_binding:
-            self._prev_buttons = set(state.buttons)
-            self._repeat_dir = None
-            return []
-
         cur = set(state.buttons)
         ax = abs(state.lx)
         ay = abs(state.ly)
@@ -67,6 +62,11 @@ class ControllerNavProcessor:
             cur.add(DIR_UP if state.ly < 0 else DIR_DOWN)
         elif ax > ay and ax > self.stick_threshold:
             cur.add(DIR_LEFT if state.lx < 0 else DIR_RIGHT)
+
+        if not state.connected or not is_focused or is_game_running or is_capturing_binding:
+            self._prev_buttons = cur
+            self._repeat_dir = None
+            return []
 
         pressed = cur - self._prev_buttons
         self._prev_buttons = cur

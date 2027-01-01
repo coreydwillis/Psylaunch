@@ -35,6 +35,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var activeRebindTitle: String? = nil
     @Published var controllerConnected: Bool = false
     @Published var isCapturingRebind: Bool = false
+    var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
     private var gameProcess: Process? = nil
@@ -607,7 +608,7 @@ final class LauncherViewModel: ObservableObject {
             if gp.buttonB.isPressed { buttons.insert("b") }
             if gp.leftShoulder.isPressed { buttons.insert("lb") }
             if gp.rightShoulder.isPressed { buttons.insert("rb") }
-            if gp.buttonMenu.isPressed { buttons.insert("start") }
+            if gp.buttonMenu.isPressed || gp.buttonOptions?.isPressed == true { buttons.insert("start") }
             let sx = Double(gp.leftThumbstick.xAxis.value)
             let sy = Double(-gp.leftThumbstick.yAxis.value)
             if abs(sx) > abs(lx) { lx = sx }
@@ -706,13 +707,15 @@ final class LauncherViewModel: ObservableObject {
                 showingWhatsNew = false
             } else if showingPrep {
                 showingPrep = false
+            } else if let dismissRebind = rebindDismissHandler {
+                dismissRebind()
             } else if activeRebindTitle != nil {
                 activeRebindTitle = nil
             } else if activePage != "home" {
                 showPage("home")
             }
         case .pagePrev, .pageNext:
-            guard activePage != "home" else { return }
+            guard !showingWhatsNew, !showingPrep, rebindDismissHandler == nil, activePage != "home" else { return }
             let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) }.map { $0.id }
             guard !visibleTabs.isEmpty else { return }
             let idx = visibleTabs.firstIndex(of: activePage) ?? 0
@@ -720,6 +723,7 @@ final class LauncherViewModel: ObservableObject {
             let nxt = visibleTabs[(idx + step + visibleTabs.count) % visibleTabs.count]
             showPage(nxt)
         case .launch:
+            guard !showingWhatsNew, !showingPrep, rebindDismissHandler == nil else { return }
             if launchState == .idle {
                 launchGame()
             }

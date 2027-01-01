@@ -64,20 +64,23 @@ namespace Psylaunch
             bool isCapturingBinding = false)
         {
             var actions = new List<string>();
+            var cur = state != null ? new HashSet<string>(state.Buttons, StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+            if (state != null)
+            {
+                double ax = Math.Abs(state.LX);
+                double ay = Math.Abs(state.LY);
+                if (ay >= ax && ay > _stickThreshold)
+                    cur.Add(state.LY < 0 ? "up" : "down");
+                else if (ax > ay && ax > _stickThreshold)
+                    cur.Add(state.LX < 0 ? "left" : "right");
+            }
+
             if (state == null || !state.Connected || !isFocused || isGameRunning || isCapturingBinding)
             {
-                _prevButtons = state != null ? new HashSet<string>(state.Buttons, StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+                _prevButtons = cur;
                 _repeatDir = null;
                 return actions;
             }
-
-            var cur = new HashSet<string>(state.Buttons, StringComparer.Ordinal);
-            double ax = Math.Abs(state.LX);
-            double ay = Math.Abs(state.LY);
-            if (ay >= ax && ay > _stickThreshold)
-                cur.Add(state.LY < 0 ? "up" : "down");
-            else if (ax > ay && ax > _stickThreshold)
-                cur.Add(state.LX < 0 ? "left" : "right");
 
             var pressed = new HashSet<string>(cur, StringComparer.Ordinal);
             pressed.ExceptWith(_prevButtons);

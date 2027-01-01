@@ -458,6 +458,26 @@ class LintManifestTests(unittest.TestCase):
             self.assertTrue(any("rebind_table" in e or "rebindControlId" in e for e in errors), errors)
             self.assertTrue(any("playstation" in e for e in errors), errors)
 
+    def test_controller_omitted_supported_types_rejects_nintendo_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "defaultLayout": "nintendo",
+                "recomp": {"nintendo": "sdl_gamepad"},
+            }
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "controller_diagram":
+                            ctrl["supportedTypes"] = ["xbox", "nintendo"]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("defaultLayout" in e and "nintendo" in e for e in errors), errors)
+            self.assertTrue(any("recomp.nintendo" in e for e in errors), errors)
+            self.assertTrue(any("supportedTypes" in e and "nintendo" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

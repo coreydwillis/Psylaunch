@@ -42,6 +42,7 @@ VALID_CAPABILITIES = (
     "controller_nintendo",
 )
 VALID_CONTROLLER_TYPES = ("xbox", "playstation", "nintendo")
+DEFAULT_CONTROLLER_TYPES = ("xbox", "playstation")
 VALID_CONTROLLER_BACKENDS = (
     "xinput",
     "directinput",
@@ -677,21 +678,22 @@ def lint_game_dir(
     controller_cap = capabilities.get("controller") if isinstance(capabilities, dict) else None
     if isinstance(controller_cap, dict):
         raw_st = controller_cap.get("supportedTypes")
-        if raw_st is not None:
-            if not isinstance(raw_st, list) or not raw_st:
-                errors.append("capabilities.controller.supportedTypes: must be a non-empty list")
-            else:
-                seen_st: set[str] = set()
-                valid_st: list[str] = []
-                for idx, ct in enumerate(raw_st):
-                    if ct not in VALID_CONTROLLER_TYPES:
-                        errors.append(f"capabilities.controller.supportedTypes[{idx}]: unknown controller type {ct!r}")
-                    elif ct in seen_st:
-                        errors.append(f"capabilities.controller.supportedTypes[{idx}]: duplicate controller type {ct!r}")
-                    else:
-                        seen_st.add(ct)
-                        valid_st.append(ct)
-                declared_controller_types = valid_st
+        if raw_st is None:
+            declared_controller_types = list(DEFAULT_CONTROLLER_TYPES)
+        elif not isinstance(raw_st, list) or not raw_st:
+            errors.append("capabilities.controller.supportedTypes: must be a non-empty list")
+        else:
+            seen_st: set[str] = set()
+            valid_st: list[str] = []
+            for idx, ct in enumerate(raw_st):
+                if ct not in VALID_CONTROLLER_TYPES:
+                    errors.append(f"capabilities.controller.supportedTypes[{idx}]: unknown controller type {ct!r}")
+                elif ct in seen_st:
+                    errors.append(f"capabilities.controller.supportedTypes[{idx}]: duplicate controller type {ct!r}")
+                else:
+                    seen_st.add(ct)
+                    valid_st.append(ct)
+            declared_controller_types = valid_st
         def_layout = controller_cap.get("defaultLayout")
         if def_layout is not None:
             if def_layout != "auto" and def_layout not in VALID_CONTROLLER_TYPES:

@@ -509,6 +509,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._hosting_page.add(group)
             self._hosting_groups.append(group)
 
+        start_group = Adw.PreferencesGroup()
+        start_btn = Gtk.Button(label=self.ui.get("ui.hosting.start", "Start Hosting"))
+        start_btn.add_css_class("suggested-action")
+        start_btn.connect("clicked", lambda _b: self._start_game(launch_mode="multiplayer_host"))
+        start_group.add(start_btn)
+        self._hosting_page.add(start_group)
+        self._hosting_groups.append(start_group)
+
     def _set_control_value(self, control_id: str, value: Any) -> None:
         self.session.set_value(control_id, value, save=True)
         if control_id == "appearance" and isinstance(value, str):
@@ -627,16 +635,37 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def _on_restore_clicked(self, _btn) -> None:
         cur = self.stack.get_visible_child_name()
         if cur and cur != "home":
-            self.session.restore_tab_defaults(cur, save=True)
+            try:
+                self.session.restore_tab_defaults(cur, save=True)
+            except Exception as exc:
+                self._set_status(str(exc))
             self._refresh_all()
 
     def _on_home_row_activated(self, spec) -> None:
         if spec.action_kind == "open_tab" and spec.action_target:
             self.show_page(spec.action_target)
         elif spec.action_kind == "launch_mode":
-            self._start_game()
+            self._start_game(launch_mode=spec.action_target or "default")
+        elif spec.action_kind == "adapter_action" and spec.action_target:
+            self._run_adapter_action(spec.action_target)
         elif spec.action_kind == "open_link" and spec.action_target.startswith("https://"):
             Gio.AppInfo.launch_default_for_uri(spec.action_target, None)
+
+    def _run_adapter_action(self, action_id: str) -> None:
+        if self.runner is None or not action_id:
+            return
+        res = self.runner.invoke(
+            "run_action",
+            game_dir=str(self.session.game_dir),
+            data_dir=str(self.session.data_dir),
+            settings=self.session.all_settings_snapshot(include_secrets=False),
+            payload={"actionId": action_id},
+            secrets=self.session.collect_secret_values(),
+        )
+        if res.ok and res.result and res.result.get("message"):
+            self._set_status(str(res.result["message"]))
+        elif not res.ok:
+            self._set_status(res.error_message or "")
 
     def _on_control_action(self, binding: ControlBinding) -> None:
         if binding.builtin_action == "open_game_folder":
@@ -805,11 +834,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.btn_update_action.set_label(self.ui.get(action_key, fallback))
         self.update_bar.set_visible(True)
 
-    def _on_check_for_updates(self) -> None:
+    def _on_check_for_updates(self, *, quiet: bool = False) -> None:
         repo = str(self.manifest.product.get("repository") or "")
         up_cap = self.manifest.capabilities.get("updater") or {}
         if not repo or not up_cap.get("enabled"):
-            self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
+            if not quiet:
+                self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
             return
         prefix = str(up_cap.get("assetPrefix") or "")
         include_pre = self.session.get_value("update_channel") == "prerelease"
@@ -819,13 +849,19 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             try:
                 found = check_for_updates(repo, cur_tag, asset_prefix=prefix, include_prereleases=include_pre)
             except Exception as exc:
-                GLib.idle_add(self._set_status, str(exc))
+                if not quiet:
+                    GLib.idle_add(self._set_status, str(exc))
                 return
 
             def _apply() -> bool:
+                try:
+                    self.session.launcher_state.set_last_update_check_utc()
+                except Exception:
+                    pass
                 if found is None:
                     self.set_available_update(None)
-                    self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
+                    if not quiet:
+                        self._set_status(self.ui.get("ui.update.up_to_date", "Launcher is up to date"))
                 else:
                     self.set_available_update(found)
                 return False
@@ -1043,7 +1079,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         )
         dlg.present(self)
 
-    def _start_game(self) -> None:
+    def _start_game(self, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
         if self._launch_state != "idle":
             return
         ready, _, status_sub = detect_game_edition_status(self.session)
@@ -1051,12 +1087,48 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._set_status(status_sub)
             return
         try:
-            plan = self.session.assemble_launch_plan(self.runner)
+            plan = self.session.assemble_launch_plan(self.runner, launch_mode=launch_mode, invite=invite)
         except Exception as exc:
             self._set_status(str(exc))
             return
         if not plan.executable:
             return
+        if plan.preflight_warnings:
+            self._confirm_preflight_warnings(plan)
+            return
+        self._spawn_launch_plan(plan)
+
+    def _confirm_preflight_warnings(self, plan: Any) -> None:
+        dlg = Gtk.Window(
+            title=self.ui.get("ui.launch.warnings.title", "Launch Warnings"),
+            transient_for=self,
+            modal=True,
+            default_width=460,
+        )
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=16,
+            margin_bottom=16,
+            margin_start=16,
+            margin_end=16,
+        )
+        body = Gtk.Label(label="\n".join(plan.preflight_warnings), wrap=True, xalign=0)
+        box.append(body)
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btns.set_halign(Gtk.Align.END)
+        cancel_btn = Gtk.Button(label=self.ui.get("ui.launch.warnings.cancel", "Cancel"))
+        cancel_btn.connect("clicked", lambda _b: dlg.close())
+        cont_btn = Gtk.Button(label=self.ui.get("ui.launch.warnings.continue", "Continue"))
+        cont_btn.add_css_class("suggested-action")
+        cont_btn.connect("clicked", lambda _b: (dlg.close(), self._spawn_launch_plan(plan)))
+        btns.append(cancel_btn)
+        btns.append(cont_btn)
+        box.append(btns)
+        dlg.set_child(box)
+        dlg.present()
+
+    def _spawn_launch_plan(self, plan: Any) -> None:
         exe = resolve_launch_executable(plan.executable, plan.cwd)
         env = os.environ.copy()
         env.update(plan.env)
@@ -1351,6 +1423,9 @@ class PsylaunchApp(Adw.Application):
                 return False
 
             GLib.timeout_add(1000, _mark_healthy)
+            up_cap = self.manifest.capabilities.get("updater") or {}
+            if up_cap.get("enabled") and self.session.launcher_state.should_auto_check_updates():
+                win._on_check_for_updates(quiet=True)
             if not self.session.launcher_state.game_dir and not self.session.game_dir.is_dir():
                 def _discover_worker() -> None:
                     from psylaunch_core import discover_game_installs

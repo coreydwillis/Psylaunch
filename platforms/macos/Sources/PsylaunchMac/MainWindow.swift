@@ -537,6 +537,16 @@ struct MainLauncherView: View {
                     Text(sec.title)
                 }
             }
+            Section {
+                HStack {
+                    Spacer()
+                    Button(vm.ui("ui.hosting.start", fallback: "Start Hosting")) {
+                        vm.launchGame(launchMode: "multiplayer_host")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!vm.editionStatus.ready || vm.launchState != .idle)
+                }
+            }
         }
         .formStyle(.grouped)
     }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -347,6 +348,7 @@ class LauncherState:
         self.game_dir: str = ""
         self.appearance: str = "system"
         self.update_channel: str = "stable"
+        self.check_updates_on_start: bool = True
         self.last_update_check_utc: str = ""
         self.load()
 
@@ -368,6 +370,9 @@ class LauncherState:
         ch = raw.get("updateChannel")
         if isinstance(ch, str) and ch in ("stable", "prerelease"):
             self.update_channel = ch
+        cu = raw.get("checkUpdatesOnStart")
+        if isinstance(cu, bool):
+            self.check_updates_on_start = cu
         lu = raw.get("lastUpdateCheckUtc")
         if isinstance(lu, str):
             self.last_update_check_utc = lu
@@ -379,6 +384,7 @@ class LauncherState:
             "gameDir": self.game_dir,
             "appearance": self.appearance,
             "updateChannel": self.update_channel,
+            "checkUpdatesOnStart": self.check_updates_on_start,
             "lastUpdateCheckUtc": self.last_update_check_utc,
         }
         tmp = self.path.with_name(self.path.name + ".tmp")
@@ -399,6 +405,33 @@ class LauncherState:
         self.update_channel = channel if channel in ("stable", "prerelease") else "stable"
         if save:
             self.save()
+
+    def set_check_updates_on_start(self, enabled: bool, *, save: bool = True) -> None:
+        self.check_updates_on_start = bool(enabled)
+        if save:
+            self.save()
+
+    def set_last_update_check_utc(self, iso_utc: str | None = None, *, save: bool = True) -> None:
+        if iso_utc is None:
+            iso_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.last_update_check_utc = iso_utc
+        if save:
+            self.save()
+
+    def should_auto_check_updates(self, now_utc: datetime | None = None) -> bool:
+        if not self.check_updates_on_start:
+            return False
+        if not self.last_update_check_utc:
+            return True
+        try:
+            raw = self.last_update_check_utc.replace("Z", "+00:00")
+            prev = datetime.fromisoformat(raw)
+            if prev.tzinfo is None:
+                prev = prev.replace(tzinfo=timezone.utc)
+            now = now_utc or datetime.now(timezone.utc)
+            return (now - prev) >= timedelta(hours=24)
+        except ValueError:
+            return True
 
 
 class RuntimeSession:
@@ -499,6 +532,8 @@ class RuntimeSession:
                 return self.launcher_state.appearance
             if control_id == "update_channel":
                 return self.launcher_state.update_channel
+            if control_id == "check_updates_on_start":
+                return self.launcher_state.check_updates_on_start
             return copy.deepcopy(self._memory.get(control_id, ctrl.default))
         driver = bind.get("driver")
         if driver == "adapter":
@@ -544,6 +579,9 @@ class RuntimeSession:
                 return
             if control_id == "update_channel":
                 self.launcher_state.set_update_channel(str(value or "stable"), save=save)
+                return
+            if control_id == "check_updates_on_start":
+                self.launcher_state.set_check_updates_on_start(bool(value), save=save)
                 return
             self._memory[control_id] = copy.deepcopy(value)
             return
@@ -751,16 +789,38 @@ class RuntimeSession:
             snap[cid] = self.get_value(cid)
         return snap
 
-    def collect_secret_values(self) -> list[str]:
-        secrets: list[str] = []
+    def collect_secret_map(self) -> dict[str, str]:
+        secrets: dict[str, str] = {}
         for cid, ctrl in self.manifest.controls_by_id.items():
             if ctrl.type == "secret":
                 val = self.get_value(cid)
                 if isinstance(val, str) and val:
-                    secrets.append(val)
+                    secrets[cid] = val
         return secrets
 
-    def assemble_launch_plan(self, adapter_runner: GameAdapterRunner | None = None) -> LaunchPlan:
+    def collect_secret_values(self) -> list[str]:
+        return list(self.collect_secret_map().values())
+
+    def build_hosting_context(self) -> dict[str, Any] | None:
+        hosting = self.manifest.hosting
+        if hosting is None:
+            return None
+        mode = self.get_hosting_mode()
+        world = self.get_hosting_world()
+        rules: dict[str, Any] = {}
+        for rule in hosting.rules:
+            if rule.modes and mode not in rule.modes:
+                continue
+            rules[rule.key] = self.get_hosting_rule(rule.key)
+        return {"mode": mode, "world": world, "rules": rules}
+
+    def assemble_launch_plan(
+        self,
+        adapter_runner: GameAdapterRunner | None = None,
+        *,
+        launch_mode: str = "default",
+        invite: dict[str, Any] | None = None,
+    ) -> LaunchPlan:
         args: list[str] = []
         env: dict[str, str] = {}
         executable = ""
@@ -768,12 +828,22 @@ class RuntimeSession:
         warnings: list[str] = []
 
         if adapter_runner is not None:
+            secret_map = self.collect_secret_map()
+            payload: dict[str, Any] = {"launchMode": launch_mode or "default"}
+            hosting_ctx = self.build_hosting_context()
+            if hosting_ctx is not None:
+                payload["hosting"] = hosting_ctx
+            if invite is not None:
+                payload["invite"] = invite
+            if secret_map:
+                payload["secrets"] = secret_map
             result = adapter_runner.invoke(
                 "build_launch_plan",
                 game_dir=str(self.game_dir),
                 data_dir=str(self.data_dir),
                 settings=self.all_settings_snapshot(include_secrets=False),
-                secrets=self.collect_secret_values(),
+                payload=payload,
+                secrets=list(secret_map.values()),
             )
             if not result.ok or result.result is None:
                 raise RuntimeError(result.error_message or "build_launch_plan failed")

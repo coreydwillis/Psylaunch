@@ -860,6 +860,61 @@ namespace PsylaunchTests
             Console.WriteLine("PASS phase3_lifecycle");
         }
 
+        static void TestLaunchContextSecretsAndUpdateCheckThrottle(string demoDir, string stdPath)
+        {
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+                var cmd = new List<string>();
+                foreach (var c in (IList<object>)manifest.Adapter["command"]) cmd.Add((string)c);
+                var runner = new GameAdapterRunner(cmd, demoDir, "windows", "native", 10000);
+                var session = new RuntimeSession(manifest, dataDir, gameDir);
+
+                string secret = "super-secret-token-xyz";
+                session.SetValue("access_token", secret);
+                session.SetHostingMode("coop");
+                session.SetHostingRule("friendly_fire", true);
+                session.SetHostingRule("lap_count", 7);
+
+                var pDef = session.AssembleLaunchPlan(runner, "default");
+                Assert(!pDef.Args.Contains("--join") && !pDef.Args.Contains("--host"), "Default mode unexpected flags");
+
+                var invite = new Dictionary<string, object>(StringComparer.Ordinal) { { "code", "INV-42" } };
+                var pJoin = session.AssembleLaunchPlan(runner, "multiplayer_join", invite);
+                Assert(pJoin.Args.Contains("--join") && pJoin.Args.Contains("INV-42"), "Join mode args mismatch");
+
+                var pHost = session.AssembleLaunchPlan(runner, "multiplayer_host");
+                Assert(pHost.Args.Contains("--host") && pHost.Args.Contains("coop"), "Host mode args mismatch");
+                Assert(pHost.Args.Contains("--rule-friendly_fire=True"), "Missing friendly_fire rule");
+                foreach (var a in pHost.Args)
+                    Assert(!a.StartsWith("--rule-lap_count=", StringComparison.Ordinal), "Hidden rule leaked into hosting args");
+                string hasSec;
+                Assert(pHost.Env.TryGetValue("SKYLINE_HAS_SECRET", out hasSec) && hasSec == "1", "Secret missing from adapter stdin");
+                Assert(pHost.PreflightWarnings.Count == 1 && pHost.PreflightWarnings[0] == "Friendly fire is enabled for this session.", "Preflight warnings mismatch");
+                foreach (var a in pHost.Args) Assert(!a.Contains(secret), "Secret leaked into args");
+                foreach (var kv in pHost.Env) Assert(!kv.Value.Contains(secret), "Secret leaked into env");
+
+                string report = ProblemReportGenerator.Generate(
+                    manifest, dataDir, gameDir, "supported", "Verified",
+                    session.AllSettingsSnapshot(false), session.CollectSecretValues());
+                Assert(!report.Contains(secret), "Secret leaked into problem report");
+
+                var st = session.State;
+                Assert(st.CheckUpdatesOnStart, "check_updates_on_start default should be true");
+                Assert(st.ShouldAutoCheckUpdates(), "Initial startup check should run");
+                st.SetLastUpdateCheckUtc();
+                Assert(!st.ShouldAutoCheckUpdates(), "24h throttle should block immediate re-check");
+                session.SetValue("check_updates_on_start", false);
+                Assert(Equals(session.GetValue("check_updates_on_start"), false), "Toggle value mismatch");
+                Assert(!st.ShouldAutoCheckUpdates(DateTime.UtcNow.AddDays(2)), "Disabled toggle should block startup check");
+            });
+            Console.WriteLine("PASS launch_context_and_update_throttle");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -893,6 +948,7 @@ namespace PsylaunchTests
                 TestAdapterAndSafePaths(demoDir, stdPath);
                 TestUITreeAndHosting(demoDir, stdPath);
                 TestPhase3Lifecycle(root, stdPath);
+                TestLaunchContextSecretsAndUpdateCheckThrottle(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

@@ -107,6 +107,9 @@ func runHeadlessPlay(
         }
         return 0
     }
+    for warning in plan.preflightWarnings {
+        FileHandle.standardError.write(Data("Warning: \(warning)\n".utf8))
+    }
     let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
     guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
         FileHandle.standardError.write(Data("Launch executable not found: \(plan.executable)\n".utf8))
@@ -279,6 +282,7 @@ func runCLI() -> Int32 {
                     txManager.markStartupHealthy()
                 }
                 vm.startBackgroundDiscoveryIfNeeded()
+                vm.checkUpdatesOnStartupIfNeeded()
             }
             app.run()
             return 0

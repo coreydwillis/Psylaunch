@@ -130,20 +130,50 @@ def handle_run_action(req: dict) -> dict:
 
 def handle_build_launch_plan(req: dict) -> dict:
     settings = req.get("settings") or {}
+    payload = req.get("payload") or {}
+    secrets = payload.get("secrets") or req.get("secrets") or {}
     game_dir = req.get("gameDir") or req["dataDir"]
     args = ["--demo"]
     env = {"SKYLINE_DEMO": "1"}
+    warnings: list[str] = []
     if settings.get("show_fps"):
         env["SKYLINE_SHOW_FPS"] = "1"
     if settings.get("gamescope_mode") and req["platform"] == "linux":
         args.append("--gamescope")
+
+    launch_mode = str(payload.get("launchMode") or "default")
+    if launch_mode == "multiplayer_join":
+        args.append("--join")
+        invite = payload.get("invite")
+        if isinstance(invite, dict) and invite.get("code"):
+            args.extend(["--invite", str(invite["code"])])
+    elif launch_mode == "multiplayer_host":
+        args.append("--host")
+        hosting = payload.get("hosting") or {}
+        mode = hosting.get("mode")
+        if mode:
+            args.extend(["--mode", str(mode)])
+        world = hosting.get("world")
+        if world:
+            args.extend(["--world", str(world)])
+        rules = hosting.get("rules") or {}
+        if isinstance(rules, dict):
+            for key in sorted(rules.keys()):
+                if any(s in str(key).lower() for s in SECRET_KEYS):
+                    continue
+                args.append(f"--rule-{key}={rules[key]}")
+            if rules.get("friendly_fire") is True:
+                warnings.append("Friendly fire is enabled for this session.")
+        if any(bool(v) for v in secrets.values()):
+            env["SKYLINE_HAS_SECRET"] = "1"
+
     return _ok(
         {
             "executable": "skyline-sample-bin",
             "args": args,
             "cwd": game_dir,
             "env": env,
-            "preflightWarnings": [],
+            "preflightWarnings": warnings,
         }
     )
 

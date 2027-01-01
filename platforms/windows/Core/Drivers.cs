@@ -457,6 +457,7 @@ namespace Psylaunch
         public string GameDir { get; private set; }
         public string Appearance { get; private set; }
         public string UpdateChannel { get; private set; }
+        public bool CheckUpdatesOnStart { get; private set; }
         public string LastUpdateCheckUtc { get; private set; }
 
         public LauncherState(string dataDir)
@@ -465,6 +466,7 @@ namespace Psylaunch
             GameDir = "";
             Appearance = "system";
             UpdateChannel = "stable";
+            CheckUpdatesOnStart = true;
             LastUpdateCheckUtc = "";
             Load();
         }
@@ -488,6 +490,7 @@ namespace Psylaunch
                     string c = (string)v;
                     if (c == "stable" || c == "prerelease") UpdateChannel = c;
                 }
+                if (raw.TryGetValue("checkUpdatesOnStart", out v) && v is bool) CheckUpdatesOnStart = (bool)v;
                 if (raw.TryGetValue("lastUpdateCheckUtc", out v) && v is string) LastUpdateCheckUtc = (string)v;
             }
             catch { }
@@ -501,6 +504,7 @@ namespace Psylaunch
                 { "gameDir", GameDir ?? "" },
                 { "appearance", Appearance ?? "system" },
                 { "updateChannel", UpdateChannel ?? "stable" },
+                { "checkUpdatesOnStart", CheckUpdatesOnStart },
                 { "lastUpdateCheckUtc", LastUpdateCheckUtc ?? "" },
             };
             AtomicFiles.WriteText(FilePath, MiniJson.Write(payload, true) + "\n");
@@ -522,6 +526,29 @@ namespace Psylaunch
         {
             UpdateChannel = (channel == "stable" || channel == "prerelease") ? channel : "stable";
             if (save) Save();
+        }
+
+        public void SetCheckUpdatesOnStart(bool enabled, bool save = true)
+        {
+            CheckUpdatesOnStart = enabled;
+            if (save) Save();
+        }
+
+        public void SetLastUpdateCheckUtc(string isoUtc = null, bool save = true)
+        {
+            LastUpdateCheckUtc = !string.IsNullOrEmpty(isoUtc) ? isoUtc : DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            if (save) Save();
+        }
+
+        public bool ShouldAutoCheckUpdates(DateTime? nowUtc = null)
+        {
+            if (!CheckUpdatesOnStart) return false;
+            if (string.IsNullOrEmpty(LastUpdateCheckUtc)) return true;
+            DateTime prev;
+            if (!DateTime.TryParse(LastUpdateCheckUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out prev))
+                return true;
+            DateTime now = nowUtc ?? DateTime.UtcNow;
+            return (now - prev) >= TimeSpan.FromHours(24);
         }
     }
 
@@ -669,6 +696,7 @@ namespace Psylaunch
             {
                 if (controlId == "appearance") return State.Appearance;
                 if (controlId == "update_channel") return State.UpdateChannel;
+                if (controlId == "check_updates_on_start") return State.CheckUpdatesOnStart;
                 object mv;
                 return _memory.TryGetValue(controlId, out mv) ? MiniJson.DeepClone(mv) : MiniJson.DeepClone(ctrl.DefaultValue);
             }
@@ -720,6 +748,11 @@ namespace Psylaunch
                 if (controlId == "update_channel")
                 {
                     State.SetUpdateChannel(value as string ?? "stable", save);
+                    return;
+                }
+                if (controlId == "check_updates_on_start")
+                {
+                    State.SetCheckUpdatesOnStart(value is bool ? (bool)value : true, save);
                     return;
                 }
                 _memory[controlId] = MiniJson.DeepClone(value);
@@ -981,27 +1014,66 @@ namespace Psylaunch
             return snap;
         }
 
-        public List<string> CollectSecretValues()
+        public Dictionary<string, string> CollectSecretMap()
         {
-            var secrets = new List<string>();
+            var secrets = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var kv in Manifest.ControlsById)
             {
                 if (kv.Value.Type == "secret")
                 {
                     var s = GetValue(kv.Key) as string;
-                    if (!string.IsNullOrEmpty(s)) secrets.Add(s);
+                    if (!string.IsNullOrEmpty(s)) secrets[kv.Key] = s;
                 }
             }
             return secrets;
         }
 
-        public LaunchPlan AssembleLaunchPlan(GameAdapterRunner runner)
+        public List<string> CollectSecretValues()
+        {
+            return new List<string>(CollectSecretMap().Values);
+        }
+
+        public Dictionary<string, object> BuildHostingContext()
+        {
+            var hosting = Manifest.Hosting;
+            if (hosting == null) return null;
+            string mode = GetHostingMode();
+            string world = GetHostingWorld();
+            var rules = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var rule in hosting.Rules)
+            {
+                if (rule.Modes != null && rule.Modes.Count > 0 && !rule.Modes.Contains(mode)) continue;
+                rules[rule.Key] = GetHostingRule(rule.Key);
+            }
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "mode", mode },
+                { "world", world },
+                { "rules", rules },
+            };
+        }
+
+        public LaunchPlan AssembleLaunchPlan(GameAdapterRunner runner, string launchMode = "default", IDictionary<string, object> invite = null)
         {
             var plan = new LaunchPlan();
             plan.Cwd = GameDir;
             if (runner != null)
             {
-                var res = runner.Invoke("build_launch_plan", GameDir, DataDir, AllSettingsSnapshot(false), null, CollectSecretValues(), null);
+                var secretMap = CollectSecretMap();
+                var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "launchMode", string.IsNullOrEmpty(launchMode) ? "default" : launchMode },
+                };
+                var hostingCtx = BuildHostingContext();
+                if (hostingCtx != null) payload["hosting"] = hostingCtx;
+                if (invite != null) payload["invite"] = invite;
+                if (secretMap.Count > 0)
+                {
+                    var secObj = new Dictionary<string, object>(StringComparer.Ordinal);
+                    foreach (var kv in secretMap) secObj[kv.Key] = kv.Value;
+                    payload["secrets"] = secObj;
+                }
+                var res = runner.Invoke("build_launch_plan", GameDir, DataDir, AllSettingsSnapshot(false), payload, new List<string>(secretMap.Values), null);
                 if (!res.Ok || res.Result == null)
                     throw new InvalidOperationException(res.ErrorMessage ?? "build_launch_plan failed");
                 plan.Executable = StrProp(res.Result, "executable");

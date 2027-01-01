@@ -785,6 +785,13 @@
             }
           }
         },
+        "launchModes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "rows": {
           "type": "array",
           "items": {

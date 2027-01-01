@@ -133,6 +133,7 @@
       "titleKey": "home.launch.title",
       "subtitleKey": "home.launch.subtitle"
     },
+    "launchModes": ["default", "multiplayer_join", "multiplayer_host"],
     "rows": [
       {
         "id": "join_expedition",
@@ -485,6 +486,7 @@
           "controls": [
             { "id": "appearance", "use": "std.launcher.appearance" },
             { "id": "update_channel", "use": "std.launcher.update_channel" },
+            { "id": "check_updates_on_start", "use": "std.launcher.check_updates_on_start", "visibleWhen": { "capability": "updater", "equals": true } },
             { "id": "game_folder", "use": "std.game.install_location" },
             { "id": "saves_folder", "use": "std.game.saves_folder" },
             { "id": "problem_report", "use": "std.launcher.problem_report" },

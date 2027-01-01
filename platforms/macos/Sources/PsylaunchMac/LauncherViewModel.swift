@@ -886,7 +886,7 @@ final class LauncherViewModel: ObservableObject {
                     self.playersOnlineText = nil
                     self.browserLobbies = localRooms
                     if localRooms.isEmpty {
-                        let key = res.errorStringKey ?? PsyNetClient.errorKey(forCode: res.errorCode ?? "offline")
+                        let key = res.errorStringKey ?? "ui.psynet.offline"
                         let raw = self.ui(key)
                         self.browserStatus = raw.replacingOccurrences(of: "{min_version}", with: res.minVersion ?? "")
                     } else {
@@ -920,7 +920,7 @@ final class LauncherViewModel: ObservableObject {
 
     func hostFromBrowser() {
         if let hostingTab = manifest.tabs.first(where: { $0.kind == "hosting" }) {
-            selectPage(hostingTab.id)
+            showPage(hostingTab.id)
             return
         }
         launchGame(launchMode: "multiplayer_host")

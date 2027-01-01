@@ -708,8 +708,8 @@ struct MainLauncherView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if lobby.pingMs >= 0 {
-                        let pingText = "\(lobby.pingMs) ms"
+                    if let ping = lobby.pingMs, ping >= 0 {
+                        let pingText = "\(ping) ms"
                         Text(pingText)
                             .font(.caption)
                             .foregroundStyle(.secondary)

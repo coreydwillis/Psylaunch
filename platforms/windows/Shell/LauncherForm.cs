@@ -644,7 +644,7 @@ namespace Psylaunch.Shell
             page.Controls.Add(_browserStatusLbl);
             page.Controls.Add(_browserList);
 
-            if (_isDemo)
+            if (IsDemoOrSnapshot())
             {
                 object mpObj, pvObj;
                 var mp = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("multiplayer", out mpObj) ? mpObj as IDictionary<string, object> : null;
@@ -654,6 +654,13 @@ namespace Psylaunch.Shell
             }
 
             return page;
+        }
+
+        static bool IsDemoOrSnapshot()
+        {
+            foreach (var a in Environment.GetCommandLineArgs())
+                if (a == "--demo" || a == "--snapshot") return true;
+            return false;
         }
 
         void LayoutBrowserPage()
@@ -728,7 +735,7 @@ namespace Psylaunch.Shell
                 if (l.HasPassword) parts.Add(Ui("ui.hosting.password"));
                 if (!l.IsCompatible) parts.Add(Ui("ui.browser.incompatible"));
                 else if (l.MaxPlayers > 0 && l.Players >= l.MaxPlayers) parts.Add(Ui("ui.browser.full"));
-                if (l.PingMs >= 0) parts.Add(l.PingMs.ToString(CultureInfo.InvariantCulture) + " ms");
+                if (l.PingMs.HasValue && l.PingMs.Value >= 0) parts.Add(l.PingMs.Value.ToString(CultureInfo.InvariantCulture) + " ms");
                 _browserList.Items.Add(title + "  (" + string.Join(" - ", parts.ToArray()) + ")");
                 if (prevKey != null && LobbyKey(l) == prevKey) selIdx = i;
             }
@@ -757,7 +764,7 @@ namespace Psylaunch.Shell
 
         void ManualBrowserRefresh()
         {
-            if (_isDemo) return;
+            if (IsDemoOrSnapshot()) return;
             if (_browserStatusLbl != null)
             {
                 _browserStatusLbl.Text = Ui("ui.browser.loading");
@@ -806,7 +813,6 @@ namespace Psylaunch.Shell
                     var box = new FluentTextBox { Font = Theme.Body, UseSystemPasswordChar = true, Location = new Point(Theme.S(16), Theme.S(44)), Size = new Size(Theme.S(308), Theme.S(28)) };
                     var ok = new FluentButton { Text = Ui("ui.browser.join"), Location = new Point(Theme.S(234), Theme.S(84)), Size = new Size(Theme.S(90), Theme.S(30)) };
                     ok.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
-                    dlg.AcceptButton = ok;
                     dlg.Controls.Add(lbl);
                     dlg.Controls.Add(box);
                     dlg.Controls.Add(ok);

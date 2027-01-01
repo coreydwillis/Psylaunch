@@ -444,7 +444,12 @@ namespace Psylaunch.Shell
             {
                 ftb.RefreshTheme();
             }
-            else if (root is TextBox || root is ListBox || root is ComboBox || root is NumericUpDown)
+            else if (root is ListBox)
+            {
+                root.BackColor = Card;
+                root.ForeColor = Text;
+            }
+            else if (root is TextBox || root is ComboBox || root is NumericUpDown)
             {
                 root.BackColor = InputActive;
                 root.ForeColor = Text;

@@ -204,13 +204,18 @@ class LinuxShellTests(unittest.TestCase):
         self.assertEqual(LauncherWindow._walk_layout_problems(None, box, "test"), [])  # type: ignore[arg-type]
 
     def test_controller_navigation_and_hints(self) -> None:
-        import gi
+        try:
+            import gi
 
-        gi.require_version("Gtk", "4.0")
-        gi.require_version("Adw", "1")
-        from gi.repository import Adw
-        from psylaunch_core import ControllerState, RuntimeSession, load_manifest
-        from psylaunch_gtk.window import PsylaunchWindow
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gtk
+            from psylaunch_core import ControllerState, RuntimeSession, load_manifest
+            from psylaunch_gtk.window import PsylaunchWindow
+        except (ImportError, ValueError):
+            self.skipTest("GTK 4 bindings not available")
+        if not Gtk.init_check():
+            self.skipTest("GTK 4 display not available")
 
         manifest = load_manifest(DEMO_DIR, platform="linux", environment="native", std_catalog_path=STD_PATH)
         with tempfile.TemporaryDirectory() as td:

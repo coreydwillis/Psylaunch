@@ -727,7 +727,7 @@ namespace Psylaunch.Shell
                 if (leaf is HomeRowCard) { ((HomeRowCard)leaf).PerformClick(); return; }
                 if (leaf is ToggleSwitch) { var sw = (ToggleSwitch)leaf; sw.Checked = !sw.Checked; return; }
                 if (leaf is CheckBox) { var cb = (CheckBox)leaf; cb.Checked = !cb.Checked; return; }
-                if (leaf is ButtonBase) { ((ButtonBase)leaf).PerformClick(); return; }
+                if (leaf is Button) { ((Button)leaf).PerformClick(); return; }
                 if (leaf is ComboBox) { var cmb = (ComboBox)leaf; cmb.DroppedDown = !cmb.DroppedDown; return; }
                 return;
             }

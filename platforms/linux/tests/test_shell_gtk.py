@@ -209,12 +209,12 @@ class LinuxShellTests(unittest.TestCase):
 
             gi.require_version("Gtk", "4.0")
             gi.require_version("Adw", "1")
-            from gi.repository import Adw, Gtk
+            from gi.repository import Adw, Gdk, Gtk
             from psylaunch_core import ControllerState, RuntimeSession, load_manifest
             from psylaunch_gtk.window import PsylaunchWindow
         except (ImportError, ValueError):
             self.skipTest("GTK 4 bindings not available")
-        if not Gtk.init_check():
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
             self.skipTest("GTK 4 display not available")
 
         manifest = load_manifest(DEMO_DIR, platform="linux", environment="native", std_catalog_path=STD_PATH)

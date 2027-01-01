@@ -34,7 +34,7 @@ namespace Psylaunch
         public string HostName { get; set; }
         public bool HasPassword { get; set; }
         public string ServerName { get; set; }
-        public string Version { get; set; }
+        public long Version { get; set; }
         public int? PingMs { get; set; }
     }
 
@@ -136,6 +136,16 @@ namespace Psylaunch
                 }
             }
             return sb.ToString().Trim();
+        }
+
+        private static string SanitizeUtf8Exact(string value, int maxBytes)
+        {
+            string cleaned = SanitizeText(value, maxBytes * 2);
+            if (Encoding.UTF8.GetByteCount(cleaned) > maxBytes)
+            {
+                return null;
+            }
+            return cleaned;
         }
 
         public static string FormatHostPort(string host, int port)
@@ -271,10 +281,108 @@ namespace Psylaunch
             return true;
         }
 
+        private static string DefaultHttpsFetch(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("https://", StringComparison.Ordinal))
+            {
+                return null;
+            }
+            try
+            {
+#if NET8_0_OR_GREATER
+                using (var client = new System.Net.Http.HttpClient())
+                {
+                    client.Timeout = TimeSpan.FromSeconds(2);
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("Psylaunch");
+                    using (var resp = client.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+                    {
+                        if (!resp.IsSuccessStatusCode)
+                        {
+                            return null;
+                        }
+                        using (var stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                        {
+                            byte[] buf = new byte[4096];
+                            int total = 0;
+                            while (total < buf.Length)
+                            {
+                                int n = stream.Read(buf, total, buf.Length - total);
+                                if (n <= 0)
+                                {
+                                    break;
+                                }
+                                total += n;
+                            }
+                            return Encoding.UTF8.GetString(buf, 0, total);
+                        }
+                    }
+                }
+#else
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Timeout = 2000;
+                req.ReadWriteTimeout = 2000;
+                req.UserAgent = "Psylaunch";
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    if ((int)resp.StatusCode >= 400)
+                    {
+                        return null;
+                    }
+                    using (var stream = resp.GetResponseStream())
+                    {
+                        if (stream == null)
+                        {
+                            return null;
+                        }
+                        byte[] buf = new byte[4096];
+                        int total = 0;
+                        while (total < buf.Length)
+                        {
+                            int n = stream.Read(buf, total, buf.Length - total);
+                            if (n <= 0)
+                            {
+                                break;
+                            }
+                            total += n;
+                        }
+                        return Encoding.UTF8.GetString(buf, 0, total);
+                    }
+                }
+#endif
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static bool TryParseServerListText(string text, out string host, out int port)
+        {
+            host = null;
+            port = DefaultPort;
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+            string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string stripped = lines[i].Trim();
+                if (stripped.Length == 0 || stripped.StartsWith("#", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                return TryParseHostPort(stripped, out host, out port);
+            }
+            return false;
+        }
+
         public static PsyNetEndpoint DiscoverServer(
             IDictionary<string, object> capabilities,
             string dataDir = null,
-            IDictionary<string, string> env = null)
+            IDictionary<string, string> env = null,
+            Func<string, string> fetchUrl = null)
         {
             if (capabilities == null)
             {
@@ -331,22 +439,13 @@ namespace Psylaunch
                         var fi = new FileInfo(filePath);
                         if (fi.Length <= 4096)
                         {
-                            string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
-                            for (int i = 0; i < lines.Length; i++)
+                            string content = File.ReadAllText(filePath, Encoding.UTF8);
+                            string fHost;
+                            int fPort;
+                            if (TryParseServerListText(content, out fHost, out fPort))
                             {
-                                string stripped = lines[i].Trim();
-                                if (stripped.Length == 0 || stripped.StartsWith("#", StringComparison.Ordinal))
-                                {
-                                    continue;
-                                }
-                                string fHost;
-                                int fPort;
-                                if (TryParseHostPort(stripped, out fHost, out fPort))
-                                {
-                                    bool isCustom = !hasDefault || !string.Equals(fHost, defHost, StringComparison.Ordinal) || fPort != defPort;
-                                    return new PsyNetEndpoint { Host = fHost, Port = fPort, Source = "file", IsCustom = isCustom };
-                                }
-                                break;
+                                bool isCustom = !hasDefault || !string.Equals(fHost, defHost, StringComparison.Ordinal) || fPort != defPort;
+                                return new PsyNetEndpoint { Host = fHost, Port = fPort, Source = "file", IsCustom = isCustom };
                             }
                         }
                     }
@@ -356,6 +455,20 @@ namespace Psylaunch
                 }
                 catch (UnauthorizedAccessException)
                 {
+                }
+            }
+
+            string listUrl = GetString(mp, "serverListUrl").Trim();
+            if (listUrl.StartsWith("https://", StringComparison.Ordinal))
+            {
+                Func<string, string> fetcher = fetchUrl ?? DefaultHttpsFetch;
+                string body = fetcher(listUrl);
+                string uHost;
+                int uPort;
+                if (TryParseServerListText(body, out uHost, out uPort))
+                {
+                    bool isCustom = !hasDefault || !string.Equals(uHost, defHost, StringComparison.Ordinal) || uPort != defPort;
+                    return new PsyNetEndpoint { Host = uHost, Port = uPort, Source = "url", IsCustom = isCustom };
                 }
             }
 
@@ -526,18 +639,29 @@ namespace Psylaunch
             int port;
             int players;
             int maxPlayers;
-            if (!int.TryParse(parts[4], out port) || !int.TryParse(parts[5], out players) || !int.TryParse(parts[6], out maxPlayers))
+            long version;
+            if (!int.TryParse(parts[4], out port) || !int.TryParse(parts[5], out players) || !int.TryParse(parts[6], out maxPlayers) || !long.TryParse(parts[12].Trim(), out version))
             {
                 return null;
             }
-            if (port < 1 || port > 65535 || players < 0 || maxPlayers < 0)
+            if (port < 1 || port > 65535 || players < 0 || maxPlayers < 1 || players > maxPlayers)
+            {
+                return null;
+            }
+            if (version < 1 || version > 4294967295L)
             {
                 return null;
             }
 
-            string mode = SanitizeText(parts[7], 64);
-            string level = SanitizeText(parts[8], 64);
-            string hostName = SanitizeText(parts[9], 64);
+            string mode = SanitizeUtf8Exact(parts[7], 24);
+            string level = SanitizeUtf8Exact(parts[8], 16);
+            string hostName = SanitizeUtf8Exact(parts[9], 32);
+            string serverName = SanitizeUtf8Exact(parts[11], 48);
+            if (mode == null || level == null || hostName == null || serverName == null)
+            {
+                return null;
+            }
+
             string pwRaw = parts[10].Trim().ToLowerInvariant();
             bool hasPassword;
             if (pwRaw == "1" || pwRaw == "true")
@@ -552,9 +676,6 @@ namespace Psylaunch
             {
                 return null;
             }
-
-            string serverName = SanitizeText(parts[11], 64);
-            string version = SanitizeText(parts[12], 32);
 
             int? pingMs = null;
             if (parts.Length >= 14)
@@ -690,26 +811,42 @@ namespace Psylaunch
                 };
             }
 
-            var endpoint = new IPEndPoint(addresses[0], port);
-            bool retried = false;
-            PsyNetListResult result = null;
-            for (int attempt = 0; attempt < 2; attempt++)
+            PsyNetListResult lastResult = new PsyNetListResult
             {
-                if (attempt == 1)
+                Ok = false,
+                ErrorCode = "offline",
+                ErrorStringKey = ErrorKeyForCode("offline")
+            };
+
+            for (int addrIdx = 0; addrIdx < addresses.Length; addrIdx++)
+            {
+                var endpoint = new IPEndPoint(addresses[addrIdx], port);
+                bool retried = false;
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    retried = true;
+                    if (attempt == 1)
+                    {
+                        retried = true;
+                    }
+                    lastResult = SingleListAttempt(endpoint, gameId, timeoutSeconds, retried);
+                    if (lastResult.Ok)
+                    {
+                        if (lastResult.Lobbies.Count >= lastResult.ExpectedCount || lastResult.Lobbies.Count >= MaxRooms || attempt == 1)
+                        {
+                            return lastResult;
+                        }
+                    }
+                    else if (lastResult.ErrorCode != "offline")
+                    {
+                        return lastResult;
+                    }
                 }
-                result = SingleListAttempt(endpoint, gameId, timeoutSeconds, retried);
-                if (!result.Ok)
+                if (lastResult.Ok)
                 {
-                    return result;
-                }
-                if (result.Lobbies.Count >= result.ExpectedCount || result.Lobbies.Count >= MaxRooms)
-                {
-                    return result;
+                    return lastResult;
                 }
             }
-            return result;
+            return lastResult;
         }
 
         private static PsyNetListResult SingleListAttempt(IPEndPoint endpoint, string gameId, double timeoutSeconds, bool retried)
@@ -752,9 +889,9 @@ namespace Psylaunch
                     }
                     sock.ReceiveTimeout = remaining;
                     int received;
+                    EndPoint remote = new IPEndPoint(endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                     try
                     {
-                        EndPoint remote = new IPEndPoint(endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                         received = sock.ReceiveFrom(buffer, ref remote);
                     }
                     catch (SocketException)
@@ -766,6 +903,11 @@ namespace Psylaunch
                             ErrorStringKey = ErrorKeyForCode("offline"),
                             Retried = retried
                         };
+                    }
+
+                    if (!endpoint.Equals(remote))
+                    {
+                        continue;
                     }
 
                     PsyNetParsedPacket parsed = ParseServerPacket(Encoding.UTF8.GetString(buffer, 0, received));
@@ -841,19 +983,10 @@ namespace Psylaunch
                     int remaining = timeoutMs - (int)sw.ElapsedMilliseconds;
                     if (remaining <= 0)
                     {
-                        if (lobbies.Count > 0)
-                        {
-                            return new PsyNetListResult
-                            {
-                                Ok = true,
-                                Lobbies = lobbies,
-                                ExpectedCount = lobbies.Count,
-                                Retried = retried
-                            };
-                        }
                         return new PsyNetListResult
                         {
                             Ok = false,
+                            Lobbies = lobbies,
                             ErrorCode = "offline",
                             ErrorStringKey = ErrorKeyForCode("offline"),
                             Retried = retried
@@ -862,30 +995,26 @@ namespace Psylaunch
 
                     sock.ReceiveTimeout = remaining;
                     int received;
+                    EndPoint remote = new IPEndPoint(endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                     try
                     {
-                        EndPoint remote = new IPEndPoint(endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                         received = sock.ReceiveFrom(buffer, ref remote);
                     }
                     catch (SocketException)
                     {
-                        if (lobbies.Count > 0)
-                        {
-                            return new PsyNetListResult
-                            {
-                                Ok = true,
-                                Lobbies = lobbies,
-                                ExpectedCount = lobbies.Count,
-                                Retried = retried
-                            };
-                        }
                         return new PsyNetListResult
                         {
                             Ok = false,
+                            Lobbies = lobbies,
                             ErrorCode = "offline",
                             ErrorStringKey = ErrorKeyForCode("offline"),
                             Retried = retried
                         };
+                    }
+
+                    if (!endpoint.Equals(remote))
+                    {
+                        continue;
                     }
 
                     PsyNetParsedPacket parsed = ParseServerPacket(Encoding.UTF8.GetString(buffer, 0, received));

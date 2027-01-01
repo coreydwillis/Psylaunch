@@ -800,5 +800,15 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(epEnv.source, "env")
         XCTAssertEqual(epEnv.formatted, "[::1]:27781")
         XCTAssertTrue(epEnv.isCustom)
+
+        try? FileManager.default.removeItem(at: td.appendingPathComponent("psynet.txt"))
+        var capsWithUrl = caps
+        var mpWithUrl = (caps["multiplayer"] as? [String: Any]) ?? [:]
+        mpWithUrl["serverListUrl"] = "https://example.com/psynet.txt"
+        capsWithUrl["multiplayer"] = mpWithUrl
+        let epUrl = try XCTUnwrap(PsyNetClient.discoverServer(capabilities: capsWithUrl, dataDir: td, env: [:], fetchUrl: { _ in "192.0.2.5:27782\n" }))
+        XCTAssertEqual(epUrl.source, "url")
+        XCTAssertEqual(epUrl.formatted, "192.0.2.5:27782")
+        XCTAssertTrue(epUrl.isCustom)
     }
 }

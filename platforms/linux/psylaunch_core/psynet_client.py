@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import socket
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
+import urllib.request
 
 PSYNET_PROTOCOL_PREFIX = "PSYRELAY1"
 PSYNET_DEFAULT_PORT = 27779
@@ -64,7 +65,7 @@ class PsyNetLobby:
     host_name: str
     has_password: bool
     server_name: str
-    version: str
+    version: int
     ping_ms: int | None = None
 
 
@@ -103,6 +104,13 @@ def sanitize_psynet_text(value: str, max_len: int = 64) -> str:
         if len(cleaned) >= max_len:
             break
     return "".join(cleaned).strip()
+
+
+def _sanitize_utf8_exact(value: str, max_bytes: int) -> str | None:
+    cleaned = sanitize_psynet_text(value, max_len=max_bytes * 2)
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        return None
+    return cleaned
 
 
 def format_host_port(host: str, port: int) -> str:
@@ -160,12 +168,38 @@ def parse_host_port(raw: str, default_port: int = PSYNET_DEFAULT_PORT) -> tuple[
     return host, port
 
 
+def _default_https_fetch(url: str, max_bytes: int = 4096, timeout_seconds: float = 2.0) -> str | None:
+    if not url.startswith("https://"):
+        return None
+    req = urllib.request.Request(url, headers={"User-Agent": "Psylaunch"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            if getattr(resp, "status", 200) >= 400:
+                return None
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raw = raw[:max_bytes]
+            return raw.decode("utf-8", errors="replace")
+    except Exception:
+        return None
+
+
+def _parse_server_list_text(text: str) -> tuple[str, int] | None:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return parse_host_port(stripped)
+    return None
+
+
 def discover_psynet_server(
     capabilities: Mapping[str, Any] | None,
     data_dir: Path | str | None = None,
     env: Mapping[str, str] | None = None,
+    fetch_url: Callable[[str], str | None] | None = None,
 ) -> PsyNetEndpoint | None:
-    """Resolve relay server in priority order: env var -> psynet.txt -> defaultServer."""
+    """Resolve relay server: env var -> local psynet.txt -> serverListUrl -> defaultServer."""
     mp = (capabilities or {}).get("multiplayer")
     if not isinstance(mp, Mapping):
         return None
@@ -187,17 +221,22 @@ def discover_psynet_server(
         psynet_path = Path(data_dir) / PSYNET_SERVER_FILE
         try:
             if psynet_path.is_file() and psynet_path.stat().st_size <= 4096:
-                for line in psynet_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    stripped = line.strip()
-                    if not stripped or stripped.startswith("#"):
-                        continue
-                    parsed = parse_host_port(stripped)
-                    if parsed is not None:
-                        is_custom = default_parsed is None or parsed != default_parsed
-                        return PsyNetEndpoint(host=parsed[0], port=parsed[1], source="file", is_custom=is_custom)
-                    break
+                parsed = _parse_server_list_text(psynet_path.read_text(encoding="utf-8", errors="replace"))
+                if parsed is not None:
+                    is_custom = default_parsed is None or parsed != default_parsed
+                    return PsyNetEndpoint(host=parsed[0], port=parsed[1], source="file", is_custom=is_custom)
         except OSError:
             pass
+
+    list_url = str(mp.get("serverListUrl") or "").strip()
+    if list_url.startswith("https://"):
+        fetcher = fetch_url if fetch_url is not None else _default_https_fetch
+        body = fetcher(list_url)
+        if body:
+            parsed = _parse_server_list_text(body)
+            if parsed is not None:
+                is_custom = default_parsed is None or parsed != default_parsed
+                return PsyNetEndpoint(host=parsed[0], port=parsed[1], source="url", is_custom=is_custom)
 
     if default_parsed is not None:
         return PsyNetEndpoint(host=default_parsed[0], port=default_parsed[1], source="default", is_custom=False)
@@ -295,15 +334,22 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
         port = int(parts[4])
         players = int(parts[5])
         max_players = int(parts[6])
+        version = int(parts[12].strip())
     except ValueError:
         return None
 
-    if port < 1 or port > 65535 or players < 0 or max_players < 0:
+    if port < 1 or port > 65535 or players < 0 or max_players < 1 or players > max_players:
+        return None
+    if version < 1 or version > 4294967295:
         return None
 
-    mode = sanitize_psynet_text(parts[7], 64)
-    level = sanitize_psynet_text(parts[8], 64)
-    host_name = sanitize_psynet_text(parts[9], 64)
+    mode = _sanitize_utf8_exact(parts[7], 24)
+    level = _sanitize_utf8_exact(parts[8], 16)
+    host_name = _sanitize_utf8_exact(parts[9], 32)
+    server_name = _sanitize_utf8_exact(parts[11], 48)
+    if mode is None or level is None or host_name is None or server_name is None:
+        return None
+
     pw_raw = parts[10].strip().lower()
     if pw_raw in ("1", "true"):
         has_password = True
@@ -311,9 +357,6 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
         has_password = False
     else:
         return None
-
-    server_name = sanitize_psynet_text(parts[11], 64)
-    version = sanitize_psynet_text(parts[12], 32)
 
     ping_ms: int | None = None
     if len(parts) >= 14 and parts[13].strip():
@@ -410,26 +453,36 @@ class PsyNetClient:
                 error_string_key=error_key_for_code("offline"),
             )
 
-        family, socktype, proto, _, sockaddr = addr_infos[0]
-        retried = False
-
-        for attempt in range(2):
-            if attempt == 1:
-                retried = True
-            result = PsyNetClient._single_list_attempt(
-                family=family,
-                socktype=socktype,
-                proto=proto,
-                sockaddr=sockaddr,
-                game_id=game_id,
-                timeout_seconds=timeout_seconds,
-                retried=retried,
-            )
-            if not result.ok:
-                return result
-            if len(result.lobbies) >= result.expected_count or len(result.lobbies) >= PSYNET_MAX_ROOMS:
-                return result
-        return result
+        last_result = PsyNetListResult(
+            ok=False,
+            error_code="offline",
+            error_string_key=error_key_for_code("offline"),
+        )
+        for family, socktype, proto, _, sockaddr in addr_infos:
+            retried = False
+            for attempt in range(2):
+                if attempt == 1:
+                    retried = True
+                result = PsyNetClient._single_list_attempt(
+                    family=family,
+                    socktype=socktype,
+                    proto=proto,
+                    sockaddr=sockaddr,
+                    game_id=game_id,
+                    timeout_seconds=timeout_seconds,
+                    retried=retried,
+                )
+                last_result = result
+                if result.ok:
+                    if len(result.lobbies) >= result.expected_count or len(result.lobbies) >= PSYNET_MAX_ROOMS:
+                        return result
+                    if attempt == 1:
+                        return result
+                elif result.error_code != "offline":
+                    return result
+            if last_result.ok:
+                return last_result
+        return last_result
 
     @staticmethod
     def _single_list_attempt(
@@ -467,7 +520,7 @@ class PsyNetClient:
                     )
                 sock.settimeout(remaining)
                 try:
-                    data, _ = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
+                    data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
                 except OSError:
                     return PsyNetListResult(
                         ok=False,
@@ -475,6 +528,8 @@ class PsyNetClient:
                         error_string_key=error_key_for_code("offline"),
                         retried=retried,
                     )
+                if remote[:2] != sockaddr[:2]:
+                    continue
                 parsed = parse_server_packet(data.decode("utf-8", errors="replace"))
                 kind = parsed.get("kind")
                 if kind == "LIST_CHALLENGE":
@@ -526,36 +581,26 @@ class PsyNetClient:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    if lobbies:
-                        return PsyNetListResult(
-                            ok=True,
-                            lobbies=lobbies,
-                            expected_count=len(lobbies),
-                            retried=retried,
-                        )
                     return PsyNetListResult(
                         ok=False,
+                        lobbies=lobbies,
                         error_code="offline",
                         error_string_key=error_key_for_code("offline"),
                         retried=retried,
                     )
                 sock.settimeout(remaining)
                 try:
-                    data, _ = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
+                    data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
                 except OSError:
-                    if lobbies:
-                        return PsyNetListResult(
-                            ok=True,
-                            lobbies=lobbies,
-                            expected_count=len(lobbies),
-                            retried=retried,
-                        )
                     return PsyNetListResult(
                         ok=False,
+                        lobbies=lobbies,
                         error_code="offline",
                         error_string_key=error_key_for_code("offline"),
                         retried=retried,
                     )
+                if remote[:2] != sockaddr[:2]:
+                    continue
                 parsed = parse_server_packet(data.decode("utf-8", errors="replace"))
                 kind = parsed.get("kind")
                 if kind == "LOBBY":

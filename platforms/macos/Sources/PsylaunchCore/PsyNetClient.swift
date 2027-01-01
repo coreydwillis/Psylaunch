@@ -34,7 +34,7 @@ public struct PsyNetLobby: Equatable {
     public let hostName: String
     public let hasPassword: Bool
     public let serverName: String
-    public let version: String
+    public let version: Int
     public let pingMs: Int?
 
     public init(
@@ -48,7 +48,7 @@ public struct PsyNetLobby: Equatable {
         hostName: String,
         hasPassword: Bool,
         serverName: String,
-        version: String,
+        version: Int,
         pingMs: Int? = nil
     ) {
         self.code = code
@@ -156,6 +156,14 @@ public enum PsyNetClient {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static func sanitizeUtf8Exact(_ value: String, maxBytes: Int) -> String? {
+        let cleaned = sanitizeText(value, maxLen: maxBytes * 2)
+        if cleaned.utf8.count > maxBytes {
+            return nil
+        }
+        return cleaned
+    }
+
     public static func formatHostPort(host: String, port: Int) -> String {
         if host.contains(":") && !host.hasPrefix("[") {
             return "[\(host)]:\(port)"
@@ -226,10 +234,38 @@ public enum PsyNetClient {
         return (host, port)
     }
 
+    private static func defaultHttpsFetch(_ urlStr: String) -> String? {
+        guard urlStr.hasPrefix("https://"), let url = URL(string: urlStr) else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.0)
+        req.setValue("Psylaunch", forHTTPHeaderField: "User-Agent")
+        let sem = DispatchSemaphore(value: 0)
+        var result: String? = nil
+        let task = URLSession.shared.dataTask(with: req) { data, resp, _ in
+            defer { sem.signal() }
+            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 { return }
+            guard let d = data else { return }
+            let bounded = d.prefix(4096)
+            result = String(data: bounded, encoding: .utf8)
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + 2.5)
+        return result
+    }
+
+    private static func parseServerListText(_ text: String) -> (String, Int)? {
+        for line in text.components(separatedBy: .newlines) {
+            let stripped = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripped.isEmpty || stripped.hasPrefix("#") { continue }
+            return parseHostPort(stripped)
+        }
+        return nil
+    }
+
     public static func discoverServer(
         capabilities: [String: Any]?,
         dataDir: URL? = nil,
-        env: [String: String]? = nil
+        env: [String: String]? = nil,
+        fetchUrl: ((String) -> String?)? = nil
     ) -> PsyNetEndpoint? {
         guard let mp = capabilities?["multiplayer"] as? [String: Any] else {
             return nil
@@ -250,16 +286,19 @@ public enum PsyNetClient {
             let fileURL = dir.appendingPathComponent(serverFilename)
             if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
                let size = attrs[.size] as? NSNumber, size.intValue <= 4096,
-               let content = try? String(contentsOf: fileURL, encoding: .utf8) {
-                for line in content.components(separatedBy: .newlines) {
-                    let stripped = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if stripped.isEmpty || stripped.hasPrefix("#") { continue }
-                    if let parsed = parseHostPort(stripped) {
-                        let isCustom = defaultParsed == nil || parsed.0 != defaultParsed!.0 || parsed.1 != defaultParsed!.1
-                        return PsyNetEndpoint(host: parsed.0, port: parsed.1, source: "file", isCustom: isCustom)
-                    }
-                    break
-                }
+               let content = try? String(contentsOf: fileURL, encoding: .utf8),
+               let parsed = parseServerListText(content) {
+                let isCustom = defaultParsed == nil || parsed.0 != defaultParsed!.0 || parsed.1 != defaultParsed!.1
+                return PsyNetEndpoint(host: parsed.0, port: parsed.1, source: "file", isCustom: isCustom)
+            }
+        }
+
+        let listUrl = (mp["serverListUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if listUrl.hasPrefix("https://") {
+            let fetcher = fetchUrl ?? defaultHttpsFetch
+            if let body = fetcher(listUrl), let parsed = parseServerListText(body) {
+                let isCustom = defaultParsed == nil || parsed.0 != defaultParsed!.0 || parsed.1 != defaultParsed!.1
+                return PsyNetEndpoint(host: parsed.0, port: parsed.1, source: "url", isCustom: isCustom)
             }
         }
 
@@ -339,11 +378,17 @@ public enum PsyNetClient {
 
         guard let port = Int(parts[4]), port >= 1, port <= 65535 else { return nil }
         guard let players = Int(parts[5]), players >= 0 else { return nil }
-        guard let maxPlayers = Int(parts[6]), maxPlayers >= 0 else { return nil }
+        guard let maxPlayers = Int(parts[6]), maxPlayers >= 1, players <= maxPlayers else { return nil }
+        guard let version = Int(parts[12].trimmingCharacters(in: .whitespacesAndNewlines)), version >= 1, version <= 4_294_967_295 else {
+            return nil
+        }
 
-        let mode = sanitizeText(parts[7], maxLen: 64)
-        let level = sanitizeText(parts[8], maxLen: 64)
-        let hostName = sanitizeText(parts[9], maxLen: 64)
+        guard let mode = sanitizeUtf8Exact(parts[7], maxBytes: 24),
+              let level = sanitizeUtf8Exact(parts[8], maxBytes: 16),
+              let hostName = sanitizeUtf8Exact(parts[9], maxBytes: 32),
+              let serverName = sanitizeUtf8Exact(parts[11], maxBytes: 48) else {
+            return nil
+        }
 
         let pwRaw = parts[10].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasPassword: Bool
@@ -354,9 +399,6 @@ public enum PsyNetClient {
         } else {
             return nil
         }
-
-        let serverName = sanitizeText(parts[11], maxLen: 64)
-        let version = sanitizeText(parts[12], maxLen: 32)
 
         var pingMs: Int? = nil
         if parts.count >= 14 {
@@ -435,22 +477,30 @@ public enum PsyNetClient {
 
         var res: UnsafeMutablePointer<addrinfo>?
         let status = getaddrinfo(host, String(port), &hints, &res)
-        guard status == 0, let firstAddr = res else {
+        guard status == 0, res != nil else {
             return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"))
         }
         defer { freeaddrinfo(res) }
 
-        var retried = false
         var lastResult = PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"))
-        for attempt in 0..<2 {
-            if attempt == 1 { retried = true }
-            lastResult = singleListAttempt(addr: firstAddr.pointee, gameId: gameId, timeoutSeconds: timeoutSeconds, retried: retried)
-            if !lastResult.ok {
+        var cursor = res
+        while let node = cursor {
+            var retried = false
+            for attempt in 0..<2 {
+                if attempt == 1 { retried = true }
+                lastResult = singleListAttempt(addr: node.pointee, gameId: gameId, timeoutSeconds: timeoutSeconds, retried: retried)
+                if lastResult.ok {
+                    if lastResult.lobbies.count >= lastResult.expectedCount || lastResult.lobbies.count >= maxRooms || attempt == 1 {
+                        return lastResult
+                    }
+                } else if lastResult.errorCode != "offline" {
+                    return lastResult
+                }
+            }
+            if lastResult.ok {
                 return lastResult
             }
-            if lastResult.lobbies.count >= lastResult.expectedCount || lastResult.lobbies.count >= maxRooms {
-                return lastResult
-            }
+            cursor = node.pointee.ai_next
         }
         return lastResult
     }
@@ -471,7 +521,7 @@ public enum PsyNetClient {
         addr: addrinfo,
         gameId: String,
         timeoutSeconds: Double,
-        retried: Bool
+        retried: bool
     ) -> PsyNetListResult {
         let fd = socket(addr.ai_family, addr.ai_socktype, addr.ai_protocol)
         guard fd >= 0 else {
@@ -479,11 +529,15 @@ public enum PsyNetClient {
         }
         defer { close(fd) }
 
+        guard connect(fd, addr.ai_addr, addr.ai_addrlen) == 0 else {
+            return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
+        }
+
         let initialMsg = "\(protocolPrefix)|LIST3|\(gameId)"
         let initialData = Array(initialMsg.utf8)
         let sentInitial = initialData.withUnsafeBytes { ptr -> Int in
             guard let base = ptr.baseAddress else { return -1 }
-            return sendto(fd, base, initialData.count, 0, addr.ai_addr, addr.ai_addrlen)
+            return send(fd, base, initialData.count, 0)
         }
         if sentInitial < 0 {
             return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
@@ -499,7 +553,7 @@ public enum PsyNetClient {
                 return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
             }
             setSocketTimeout(fd, seconds: remaining)
-            let received = recvfrom(fd, &buffer, buffer.count, 0, nil, nil)
+            let received = recv(fd, &buffer, buffer.count, 0)
             if received <= 0 {
                 return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
             }
@@ -528,7 +582,7 @@ public enum PsyNetClient {
         }
         let sentChallenged = challengedData.withUnsafeBytes { ptr -> Int in
             guard let base = ptr.baseAddress else { return -1 }
-            return sendto(fd, base, challengedData.count, 0, addr.ai_addr, addr.ai_addrlen)
+            return send(fd, base, challengedData.count, 0)
         }
         if sentChallenged < 0 {
             return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
@@ -541,18 +595,12 @@ public enum PsyNetClient {
         while true {
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0 {
-                if !lobbies.isEmpty {
-                    return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: lobbies.count, retried: retried)
-                }
-                return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
+                return PsyNetListResult(ok: false, lobbies: lobbies, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
             }
             setSocketTimeout(fd, seconds: remaining)
-            let received = recvfrom(fd, &buffer, buffer.count, 0, nil, nil)
+            let received = recv(fd, &buffer, buffer.count, 0)
             if received <= 0 {
-                if !lobbies.isEmpty {
-                    return PsyNetListResult(ok: true, lobbies: lobbies, expectedCount: lobbies.count, retried: retried)
-                }
-                return PsyNetListResult(ok: false, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
+                return PsyNetListResult(ok: false, lobbies: lobbies, errorCode: "offline", errorStringKey: errorKeyForCode("offline"), retried: retried)
             }
             let packet = String(decoding: buffer[0..<received], as: UTF8.self)
             switch parseServerPacket(packet) {

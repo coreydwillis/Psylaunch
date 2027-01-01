@@ -895,6 +895,14 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(ep_env.formatted, "[::1]:27781")
             self.assertTrue(ep_env.is_custom)
 
+            (data_dir / "psynet.txt").unlink()
+            caps["multiplayer"]["serverListUrl"] = "https://example.com/psynet.txt"
+            ep_url = discover_psynet_server(caps, data_dir=data_dir, env={}, fetch_url=lambda _u: "192.0.2.5:27782\n")
+            self.assertIsNotNone(ep_url)
+            self.assertEqual(ep_url.source, "url")
+            self.assertEqual(ep_url.formatted, "192.0.2.5:27782")
+            self.assertTrue(ep_url.is_custom)
+
         # Mock UDP server verifying challenge-response + missing-room retry
         srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         srv.bind(("127.0.0.1", 0))
@@ -909,12 +917,12 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                     srv.sendto(b"PSYRELAY1|LIST_CHALLENGE|12345-67890", addr)
                 elif msg == "PSYRELAY1|LIST3|demo|12345-67890":
                     attempt += 1
-                    srv.sendto(b"PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1.0.0|10", addr)
+                    srv.sendto(b"PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1|10", addr)
                     if attempt == 1:
                         # Simulate 1 dropped room so client retries once
                         srv.sendto(b"PSYRELAY1|LIST_END|2", addr)
                     else:
-                        srv.sendto(b"PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1.0.0|20", addr)
+                        srv.sendto(b"PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1|20", addr)
                         srv.sendto(b"PSYRELAY1|LIST_END|2", addr)
 
         t = threading.Thread(target=serve_mock, daemon=True)

@@ -1193,7 +1193,7 @@ namespace PsylaunchTests
                 Assert(lobby.HostName == (string)exp["host_name"], "lobby host_name");
                 Assert(lobby.HasPassword == Convert.ToBoolean(exp["has_password"]), "lobby has_password");
                 Assert(lobby.ServerName == (string)exp["server_name"], "lobby server_name");
-                Assert(lobby.Version == (string)exp["version"], "lobby version");
+                Assert(lobby.Version == Convert.ToInt64(exp["version"]), "lobby version");
                 Assert(lobby.PingMs == Convert.ToInt32(exp["ping_ms"]), "lobby ping_ms");
             }
 
@@ -1260,6 +1260,11 @@ namespace PsylaunchTests
 
                 var epEnv = PsyNetClient.DiscoverServer(caps, td, new Dictionary<string, string> { { "DEMO_RELAY", "[::1]:27781" } });
                 Assert(epEnv != null && epEnv.Source == "env" && epEnv.Formatted == "[::1]:27781" && epEnv.IsCustom, "env server");
+
+                File.Delete(Path.Combine(td, "psynet.txt"));
+                ((Dictionary<string, object>)caps["multiplayer"])["serverListUrl"] = "https://example.com/psynet.txt";
+                var epUrl = PsyNetClient.DiscoverServer(caps, td, new Dictionary<string, string>(), _u => "192.0.2.5:27782\n");
+                Assert(epUrl != null && epUrl.Source == "url" && epUrl.Formatted == "192.0.2.5:27782" && epUrl.IsCustom, "url server");
             }
             finally
             {
@@ -1287,14 +1292,14 @@ namespace PsylaunchTests
                         else if (msg == "PSYRELAY1|LIST3|demo|12345-67890")
                         {
                             attempt++;
-                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1.0.0|10"), remote);
+                            srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM1|198.51.100.1|27777|1|4|coop|lv1|Host1|0|Srv|1|10"), remote);
                             if (attempt == 1)
                             {
                                 srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_END|2"), remote);
                             }
                             else
                             {
-                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1.0.0|20"), remote);
+                                srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LOBBY|ROOM2|198.51.100.2|27777|2|4|vs|lv2|Host2|1|Srv|1|20"), remote);
                                 srv.SendTo(Encoding.UTF8.GetBytes("PSYRELAY1|LIST_END|2"), remote);
                             }
                         }

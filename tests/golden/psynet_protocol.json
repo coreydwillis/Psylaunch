@@ -1,7 +1,7 @@
 {
   "valid_lobbies": [
     {
-      "packet": "PSYRELAY1|LOBBY|ALPHA1|198.51.100.10|27777|2|4|coop|ca_island|Raz|1|US-East|1.2.0|42",
+      "packet": "PSYRELAY1|LOBBY|ALPHA1|198.51.100.10|27777|2|4|coop|ca_island|Raz|1|US-East|1|42",
       "expected": {
         "code": "ALPHA1",
         "host_ip": "198.51.100.10",
@@ -13,12 +13,12 @@
         "host_name": "Raz",
         "has_password": true,
         "server_name": "US-East",
-        "version": "1.2.0",
+        "version": 1,
         "ping_ms": 42
       }
     },
     {
-      "packet": "PSYRELAY1|LOBBY|BETA2|2001:db8::1|27778|1|8|vs\u202e|mm\u0007|Ford\u200f|0|EU-West|1.2.1|19|future_field",
+      "packet": "PSYRELAY1|LOBBY|BETA2|2001:db8::1|27778|1|8|vs\u202e|mm\u0007|Ford\u200f|0|EU-West|2|19|future_field",
       "expected": {
         "code": "BETA2",
         "host_ip": "2001:db8::1",
@@ -30,15 +30,19 @@
         "host_name": "Ford",
         "has_password": false,
         "server_name": "EU-West",
-        "version": "1.2.1",
+        "version": 2,
         "ping_ms": 19
       }
     }
   ],
   "invalid_packets": [
-    "OTHER|LOBBY|A|1.2.3.4|27777|1|2|m|l|h|0|s|1.0",
-    "PSYRELAY1|LOBBY|A|1.2.3.4|99999|1|2|m|l|h|0|s|1.0",
-    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|abc|2|m|l|h|0|s|1.0",
+    "OTHER|LOBBY|A|1.2.3.4|27777|1|2|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|99999|1|2|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|abc|2|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|0|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|5|4|m|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|mode_longer_than_24_bytes_x|l|h|0|s|1",
+    "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|4|m|l|h|0|s|0",
     "PSYRELAY1|LOBBY|A|1.2.3.4|27777|1|2",
     "PSYRELAY1|LIST_CHALLENGE|not-a-valid-token!",
     "PSYRELAY1|LIST_END|-1"

@@ -461,13 +461,21 @@ public enum StagedAddonInstaller {
         }
         if isSymlinkOrUnreadable(jpath) { throw ManifestError("Refusing symlinked add-on journal.") }
         let data = try Data(contentsOf: jpath)
-        guard let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        guard var doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rec = parseRecord(doc, strict: true) else {
             throw ManifestError("Invalid add-on journal record.")
         }
         let addonDir = try installedRoot(dataDir: dataDir).appendingPathComponent(rec.id, isDirectory: true)
         try ensureNoSymlinkChain(root: try addonsRoot(dataDir: dataDir), candidate: addonDir)
-        let restored = try restoreEntries(rec.entries, backupDir: addonDir.appendingPathComponent("backups"), gameDir: gameDir)
+        let phase = doc["phase"] as? String
+        let restored: Int
+        if phase == "restored" {
+            restored = 0
+        } else {
+            restored = try restoreEntries(rec.entries, backupDir: addonDir.appendingPathComponent("backups"), gameDir: gameDir)
+            doc["phase"] = "restored"
+            try atomicWriteJson(to: jpath, obj: doc)
+        }
         if fm.fileExists(atPath: addonDir.path) && !isSymlinkOrUnreadable(addonDir) {
             try fm.removeItem(at: addonDir)
         }
@@ -639,6 +647,8 @@ public enum StagedAddonInstaller {
             }
         } catch {
             if (try? restoreEntries(entries, backupDir: backupDir, gameDir: gd)) != nil {
+                doc["phase"] = "restored"
+                try? atomicWriteJson(to: jpath, obj: doc)
                 try? fm.removeItem(at: addonDir)
                 try? fm.removeItem(at: jpath)
             }
@@ -674,6 +684,8 @@ public enum StagedAddonInstaller {
         doc["phase"] = "removing"
         try atomicWriteJson(to: jpath, obj: doc)
         let restored = try restoreEntries(rec.entries, backupDir: addonDir.appendingPathComponent("backups"), gameDir: gameDir)
+        doc["phase"] = "restored"
+        try atomicWriteJson(to: jpath, obj: doc)
         try fm.removeItem(at: addonDir)
         if fm.fileExists(atPath: jpath.path) {
             try fm.removeItem(at: jpath)
@@ -995,6 +1007,18 @@ public enum ModManager {
             }
             let end = pos + 46 + nameLen + extraLen + commentLen
             guard end <= cd.count else { throw ManifestError("Truncated zip central directory metadata.") }
+            let extraStart = pos + 46 + nameLen
+            let extraEnd = extraStart + extraLen
+            var epos = extraStart
+            while epos + 4 <= extraEnd {
+                let hdrId = readU16LE(cd, epos)
+                let dataSz = Int(readU16LE(cd, epos + 2))
+                if epos + 4 + dataSz > extraEnd { break }
+                if hdrId == 0x0001 {
+                    throw ManifestError("ZIP64 archives are not supported.")
+                }
+                epos += 4 + dataSz
+            }
             let nameData = cd.subdata(in: (pos + 46)..<(pos + 46 + nameLen))
             let encoding: String.Encoding = (flags & 0x0800) != 0 ? .utf8 : .ascii
             guard let rawName = String(data: nameData, encoding: encoding) else {
@@ -1188,7 +1212,7 @@ public enum ModManager {
             for sec in tab.sections {
                 for ctrl in sec.controls where ctrl.type == "ordered_list" && !seen.contains(ctrl.id) {
                     let bindKey = (ctrl.bind?["key"] as? String) ?? (ctrl.bind?["settingKey"] as? String) ?? ""
-                    if tab.id == "mods" || ctrl.id.hasPrefix("mods") || bindKey.hasPrefix("mods.") || ctrl.detailsPane {
+                    if tab.id == "mods" || ctrl.id.hasPrefix("mods") || bindKey.hasPrefix("mods.") || ctrl.detailsPane || ctrl.showConflicts || ctrl.allowZipDrop {
                         seen.insert(ctrl.id)
                         ids.append(ctrl.id)
                     }
@@ -1241,7 +1265,7 @@ public enum ModManager {
             "controls": savedControls,
         ]
         try StagedAddonInstaller.atomicWriteJson(to: stateURL, obj: payload)
-        var mutated: [String] = []
+        var attempted: [String] = []
         do {
             for (cid, items) in originals {
                 var updated: [Any] = []
@@ -1253,16 +1277,23 @@ public enum ModManager {
                         updated.append(entry)
                     }
                 }
+                attempted.append(cid)
                 try session.setValue(cid, value: updated, save: true)
-                mutated.append(cid)
             }
         } catch {
-            for cid in mutated {
+            var rollbackOk = true
+            for cid in attempted {
                 if let orig = originals[cid] {
-                    try? session.setValue(cid, value: orig, save: true)
+                    do {
+                        try session.setValue(cid, value: orig, save: true)
+                    } catch {
+                        rollbackOk = false
+                    }
                 }
             }
-            try? fm.removeItem(at: stateURL)
+            if rollbackOk {
+                try? fm.removeItem(at: stateURL)
+            }
             throw error
         }
         return ModSuspensionResult(suspendedCount: suspendedIds.count, restoredCount: 0, controlIds: savedControls.keys.sorted(), modIds: suspendedIds)

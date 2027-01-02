@@ -844,6 +844,80 @@ class LinuxShellTests(unittest.TestCase):
             self.assertTrue(any("wins 1" in lbl for lbl in labels), labels)
             self.assertTrue(any("Overridden by a" in lbl for lbl in labels), labels)
 
+    def test_corrupt_journal_blocks_gui_launch_until_repaired(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.window import PsylaunchWindow
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            (data_dir / "addons").mkdir(parents=True)
+            game_dir.mkdir()
+            (game_dir / "skyline_data.pak").write_bytes(b"ok")
+            jpath = data_dir / "addons" / "journal.json"
+            jpath.write_text("{broken json", encoding="utf-8")
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="io.psylaunch.test.recovery_gate")
+            ran: list[bool] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark", is_demo=False, enable_pad_poll=False)
+                try:
+                    win._is_headless = False
+                    # Startup recovery fails on corrupt journal and blocks launch
+                    self.assertFalse(win._ensure_pending_recovery_resolved())
+                    self.assertTrue(bool(win._pending_recovery_error))
+                    self.assertTrue(jpath.exists())
+                    called: list[bool] = []
+                    orig_assemble = session.assemble_launch_plan
+                    session.assemble_launch_plan = lambda *a, **kw: called.append(True)  # type: ignore[method-assign]
+                    try:
+                        win._start_game()
+                        self.assertEqual(called, [])
+                        # Repair journal with phase="restored" and verify launch proceeds past recovery gate
+                        jpath.write_text(
+                            json.dumps(
+                                {
+                                    "id": "repaired",
+                                    "version": "1.0",
+                                    "phase": "restored",
+                                    "fileCount": 0,
+                                    "totalBytes": 0,
+                                    "entries": [],
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        from types import SimpleNamespace
+                        win._spawn_launch_plan = lambda *a, **kw: called.append(True)  # type: ignore[method-assign]
+                        session.assemble_launch_plan = lambda *a, **kw: SimpleNamespace(executable="/bin/true", preflight_warnings=[])  # type: ignore[method-assign]
+                        win._start_game()
+                        self.assertIsNone(win._pending_recovery_error)
+                        self.assertFalse(jpath.exists())
+                        self.assertEqual(called, [True])
+                    finally:
+                        session.assemble_launch_plan = orig_assemble  # type: ignore[method-assign]
+                    ran.append(True)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(ran, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

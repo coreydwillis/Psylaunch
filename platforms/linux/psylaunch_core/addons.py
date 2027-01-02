@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -433,6 +434,19 @@ def _sanitize_mod_id_from_name(raw_name: str) -> str:
     return cleaned
 
 
+def _has_zip64_extra(extra: bytes) -> bool:
+    pos = 0
+    end = len(extra)
+    while pos + 4 <= end:
+        hdr_id, data_sz = struct.unpack_from("<HH", extra, pos)
+        if pos + 4 + data_sz > end:
+            break
+        if hdr_id == 0x0001:
+            return True
+        pos += 4 + data_sz
+    return False
+
+
 def import_mod_zip(
     zip_path: Path,
     game_dir: Path,
@@ -461,6 +475,13 @@ def import_mod_zip(
         raw_total = 0
         seen_raw: set[str] = set()
         for info in infos:
+            if (
+                info.file_size >= 0xFFFFFFFF
+                or info.compress_size >= 0xFFFFFFFF
+                or info.header_offset >= 0xFFFFFFFF
+                or _has_zip64_extra(info.extra)
+            ):
+                raise ManifestError(f"ZIP64 zip entries are not supported: {info.filename}")
             if info.flag_bits & 0x0001:
                 raise ManifestError(f"Encrypted zip entries are not supported: {info.filename}")
             unix_type = (info.external_attr >> 16) & 0xF000
@@ -652,6 +673,8 @@ def _mod_list_control_ids(manifest: ResolvedManifest) -> list[str]:
                     or ctrl.id.startswith("mods")
                     or bind_key.startswith("mods.")
                     or ctrl.details_pane
+                    or ctrl.show_conflicts
+                    or ctrl.allow_zip_drop
                 )
                 if is_mod_ctrl:
                     seen.add(ctrl.id)
@@ -704,7 +727,7 @@ def suspend_mods_for_mp(session: Any) -> ModSuspensionResult:
         "controls": saved_controls,
     }
     _atomic_write_json(state_file, payload)
-    mutated: list[str] = []
+    attempted: list[str] = []
     try:
         for cid, items in originals.items():
             updated: list[Any] = []
@@ -715,18 +738,20 @@ def suspend_mods_for_mp(session: Any) -> ModSuspensionResult:
                     updated.append(nxt)
                 else:
                     updated.append(entry)
+            attempted.append(cid)
             session.set_value(cid, updated, save=True)
-            mutated.append(cid)
     except Exception:
-        for cid in mutated:
+        rollback_ok = True
+        for cid in attempted:
             try:
                 session.set_value(cid, originals[cid], save=True)
             except Exception:
+                rollback_ok = False
+        if rollback_ok:
+            try:
+                state_file.unlink(missing_ok=True)
+            except OSError:
                 pass
-        try:
-            state_file.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
     return ModSuspensionResult(
         suspended_count=len(suspended_ids),
@@ -975,7 +1000,13 @@ def recover_interrupted_addon(data_dir: Path, game_dir: Path) -> AddonInstallRes
     addon_dir = _addons_installed_root(data_dir) / rec.id
     backup_dir = addon_dir / "backups"
     _ensure_no_symlink_chain(addons_root(data_dir), addon_dir, allow_root_equal=False)
-    restored = _restore_addon_entries(rec.entries, backup_dir, game_dir)
+    if doc.get("phase") == "restored":
+        restored = 0
+    else:
+        restored = _restore_addon_entries(rec.entries, backup_dir, game_dir)
+        jdoc = dict(doc)
+        jdoc["phase"] = "restored"
+        _atomic_write_json(jpath, jdoc)
     if addon_dir.exists() and not _is_symlink_or_unreadable(addon_dir):
         shutil.rmtree(addon_dir)
     jpath.unlink(missing_ok=True)
@@ -1136,6 +1167,9 @@ def install_staged_addon(
     except Exception:
         try:
             _restore_addon_entries(entries, backup_dir, gd_lex)
+            rdoc = dict(doc)
+            rdoc["phase"] = "restored"
+            _atomic_write_json(jpath, rdoc)
             shutil.rmtree(addon_dir, ignore_errors=True)
             jpath.unlink(missing_ok=True)
         except Exception:
@@ -1182,6 +1216,8 @@ def remove_staged_addon(addon_id: str, game_dir: Path, data_dir: Path) -> AddonI
     _atomic_write_json(jpath, jdoc)
     try:
         restored = _restore_addon_entries(rec.entries, backup_dir, game_dir)
+        jdoc["phase"] = "restored"
+        _atomic_write_json(jpath, jdoc)
         shutil.rmtree(addon_dir)
         jpath.unlink(missing_ok=True)
     except Exception:

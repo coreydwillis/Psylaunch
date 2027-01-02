@@ -105,6 +105,7 @@ namespace Psylaunch.Shell
         List<GogInstallerInfo> _discoveredInstallers = new List<GogInstallerInfo>();
         bool _extractInProgress;
         volatile bool _extractCancelRequested;
+        string _pendingRecoveryError;
 
         bool CanSelfInstallUpdate(out ReleaseAsset asset)
         {
@@ -273,22 +274,11 @@ namespace Psylaunch.Shell
             RefreshAll();
             if (!_isDemo && !IsDemoOrSnapshot())
             {
-                bool hasPendingJournal = File.Exists(Path.Combine(_session.DataDir, "addons", "journal.json"));
-                bool hasPendingMp = File.Exists(Path.Combine(_session.DataDir, "mp-mod-suspension.json"));
-                if ((hasPendingJournal || hasPendingMp) && !RunningGameTracker.IsGameRunningExternally(_session.DataDir, EffectiveGameDir(), _manifest, _runner, false))
+                string jpath = Path.Combine(_session.DataDir, "addons", "journal.json");
+                string mpath = Path.Combine(_session.DataDir, "mp-mod-suspension.json");
+                if ((PathExistsOrReparse(jpath) || PathExistsOrReparse(mpath)) && !RunningGameTracker.IsGameRunningExternally(_session.DataDir, EffectiveGameDir(), _manifest, _runner, false))
                 {
-                    if (hasPendingJournal)
-                    {
-                        try
-                        {
-                            var rec = StagedAddonInstaller.RecoverInterruptedAddon(_session.DataDir, EffectiveGameDir());
-                            if (rec != null)
-                                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.addons.staged_recovered", new KeyValuePair<string, string>("id", rec.Id), new KeyValuePair<string, string>("count", rec.RecoveredCount.ToString(CultureInfo.InvariantCulture))));
-                        }
-                        catch (Exception ex) { SetStatus(ex.Message); }
-                    }
-                    if (hasPendingMp)
-                        RestoreModsQuietly(true);
+                    EnsurePendingRecoveryResolved();
                 }
                 if (_session.JsonStore.RecoveredFromCorruption)
                 {
@@ -2919,6 +2909,8 @@ namespace Psylaunch.Shell
                 EnterExternalWatchMode();
                 return;
             }
+            if (!_isDemo && !IsDemoOrSnapshot() && !EnsurePendingRecoveryResolved())
+                return;
             if (!skipPreLaunch && !_isDemo && !IsDemoOrSnapshot() && _runner != null &&
                 PreparationCoordinator.NeedsPreLaunchPrepare(_manifest, _session.DataDir, EffectiveGameDir()))
             {
@@ -2993,11 +2985,71 @@ namespace Psylaunch.Shell
             SpawnLaunchPlan(plan, launchMode, invite, wroteSession, suspendedMods);
         }
 
+        static bool PathExistsOrReparse(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (File.Exists(path) || Directory.Exists(path)) return true;
+            try
+            {
+                return (new FileInfo(path).Attributes != (FileAttributes)(-1));
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        bool EnsurePendingRecoveryResolved()
+        {
+            string jpath = Path.Combine(_session.DataDir, "addons", "journal.json");
+            string mpath = Path.Combine(_session.DataDir, "mp-mod-suspension.json");
+            bool hasJournal = PathExistsOrReparse(jpath);
+            bool hasMp = PathExistsOrReparse(mpath);
+            if (string.IsNullOrEmpty(_pendingRecoveryError) && !hasJournal && !hasMp)
+                return true;
+            if (hasJournal)
+            {
+                try
+                {
+                    var rec = StagedAddonInstaller.RecoverInterruptedAddon(_session.DataDir, EffectiveGameDir());
+                    if (rec != null)
+                        SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.addons.staged_recovered", new KeyValuePair<string, string>("id", rec.Id), new KeyValuePair<string, string>("count", rec.RecoveredCount.ToString(CultureInfo.InvariantCulture))));
+                }
+                catch (Exception ex)
+                {
+                    _pendingRecoveryError = ex.Message;
+                    SetStatus(_pendingRecoveryError);
+                    return false;
+                }
+            }
+            if (hasMp)
+            {
+                try
+                {
+                    var res = ModManager.RestoreSuspendedMods(_session, false);
+                    if (res.RestoredCount > 0)
+                    {
+                        SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.mods.mp_restored", new KeyValuePair<string, string>("count", res.RestoredCount.ToString(CultureInfo.InvariantCulture))));
+                        RefreshAll();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _pendingRecoveryError = ex.Message;
+                    SetStatus(_pendingRecoveryError);
+                    return false;
+                }
+            }
+            _pendingRecoveryError = null;
+            return true;
+        }
+
         int RestoreModsQuietly(bool showStatus)
         {
             try
             {
                 var res = ModManager.RestoreSuspendedMods(_session, false);
+                _pendingRecoveryError = null;
                 if (res.RestoredCount > 0)
                 {
                     if (showStatus)
@@ -3008,6 +3060,7 @@ namespace Psylaunch.Shell
             }
             catch (Exception ex)
             {
+                _pendingRecoveryError = ex.Message;
                 if (showStatus) SetStatus(ex.Message);
                 return 0;
             }

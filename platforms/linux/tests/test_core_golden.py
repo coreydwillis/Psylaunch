@@ -2724,6 +2724,90 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(rem.recovered_count, 2)
             self.assertEqual((game_dir / "cfg" / "base.ini").read_text(encoding="utf-8"), "orig=1\n")
 
+            # ZIP64 extra-field marker (0x0001) rejected even when 32-bit sizes are small
+            bad_z64 = base / "zip64_extra.zip"
+            with zipfile.ZipFile(bad_z64, "w") as zf:
+                zi = zipfile.ZipInfo("tiny.bin")
+                zi.extra = b"\x01\x00\x08\x00" + (b"\x00" * 8)
+                zf.writestr(zi, b"ok")
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_z64, game_dir, m, available_bytes_override=10_000_000)
+
+            # showConflicts-only ordered_list on a non-mods tab/id/bind is suspended for MP
+            raw_sc = json.loads(json.dumps(raw_m))
+            for tab in raw_sc["tabs"]:
+                if tab["id"] == "display":
+                    tab["sections"][0]["controls"].append({
+                        "id": "extra_order",
+                        "type": "ordered_list",
+                        "titleKey": "control.mod_order.title",
+                        "bind": {"driver": "launcher_json", "key": "custom.extraOrder"},
+                        "showConflicts": True,
+                        "detailsPane": False,
+                    })
+                    break
+            sc_dir = base / "sc_manifest"
+            shutil.copytree(manifest_dir, sc_dir)
+            (sc_dir / "launcher.json").write_text(json.dumps(raw_sc), encoding="utf-8")
+            m_sc = load_manifest(sc_dir, platform="linux", environment="native")
+            sc_data = base / "sc_data"
+            sc_data.mkdir()
+            sc_session = RuntimeSession(m_sc, sc_data, game_dir)
+            sc_session.set_value("extra_order", [{"id": "x1", "name": "X1", "enabled": True}], save=True)
+            sc_susp = suspend_mods_for_mp(sc_session)
+            self.assertEqual(sc_susp.suspended_count, 1)
+            self.assertIn("extra_order", sc_susp.control_ids)
+            self.assertFalse(sc_session.get_value("extra_order")[0]["enabled"])
+            sc_rest = restore_suspended_mods(sc_session, is_game_running=False)
+            self.assertEqual(sc_rest.restored_count, 1)
+            self.assertTrue(sc_session.get_value("extra_order")[0]["enabled"])
+
+            # Rollback failure retains mp-mod-suspension.json for startup recovery
+            class _FailSetSession:
+                def __init__(self, inner: RuntimeSession) -> None:
+                    self._inner = inner
+                    self.manifest = inner.manifest
+                    self.data_dir = inner.data_dir
+                    self.game_dir = inner.game_dir
+
+                def get_value(self, cid: str) -> Any:
+                    return self._inner.get_value(cid)
+
+                def set_value(self, cid: str, val: Any, save: bool = True) -> None:
+                    raise OSError("simulated disk failure")
+
+            rb_data = base / "rb_data"
+            rb_data.mkdir()
+            rb_session = RuntimeSession(m, rb_data, game_dir)
+            rb_session.set_value("mod_order", [{"id": "alpha", "name": "Alpha", "enabled": True}], save=True)
+            with self.assertRaises(OSError):
+                suspend_mods_for_mp(_FailSetSession(rb_session))
+            self.assertTrue((rb_data / "mp-mod-suspension.json").is_file())
+
+            # phase="restored" journal clears cleanly even if addon_dir was already removed
+            (data_dir / "addons").mkdir(parents=True, exist_ok=True)
+            jpath.write_text(
+                json.dumps({
+                    "id": "gone-addon",
+                    "version": "1.0",
+                    "phase": "restored",
+                    "fileCount": 1,
+                    "totalBytes": 4,
+                    "entries": [{
+                        "relPath": "cfg/base.ini",
+                        "existedBefore": True,
+                        "originalSha256": "0" * 64,
+                        "installedSha256": "1" * 64,
+                        "size": 4,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            rec_done = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_done)
+            self.assertEqual(rec_done.recovered_count, 0)
+            self.assertFalse(jpath.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

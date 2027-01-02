@@ -80,14 +80,14 @@ namespace Psylaunch.Shell
                         if (rec != null)
                             Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.addons.staged_recovered", new KeyValuePair<string, string>("id", rec.Id), new KeyValuePair<string, string>("count", rec.RecoveredCount.ToString(CultureInfo.InvariantCulture))));
                     }
-                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
                     try
                     {
                         var rest = ModManager.RestoreSuspendedMods(session, false);
                         if (rest.RestoredCount > 0)
                             Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.mods.mp_restored", new KeyValuePair<string, string>("count", rest.RestoredCount.ToString(CultureInfo.InvariantCulture))));
                     }
-                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
                     if (runner != null && PreparationCoordinator.NeedsPreLaunchPrepare(session.Manifest, session.DataDir, session.GameDir))
                     {
                         Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.rebuilding"));

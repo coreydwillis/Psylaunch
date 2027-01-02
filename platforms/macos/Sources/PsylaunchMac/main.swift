@@ -181,6 +181,7 @@ func runHeadlessPlay(
             }
         } catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            return 1
         }
         do {
             let rest = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
@@ -190,6 +191,7 @@ func runHeadlessPlay(
             }
         } catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            return 1
         }
         if let runner, PreparationCoordinator.needsPreLaunchPrepare(manifest: session.manifest, dataDir: session.dataDir, gameDir: session.gameDir) {
             FileHandle.standardError.write(Data((ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.rebuilding") + "\n").utf8))

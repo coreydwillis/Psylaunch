@@ -194,12 +194,14 @@ def run_headless_play(
                     sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.addons.staged_recovered", id=rec.id, count=rec.recovered_count) + "\n")
             except Exception as exc:
                 sys.stderr.write(f"{exc}\n")
+                return 1
             try:
                 rest = restore_suspended_mods(session, is_game_running=False)
                 if rest.restored_count > 0:
                     sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.mods.mp_restored", count=rest.restored_count) + "\n")
             except Exception as exc:
                 sys.stderr.write(f"{exc}\n")
+                return 1
             if runner is not None and needs_pre_launch_prepare(session.manifest, session.data_dir, session.game_dir):
                 sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.rebuilding") + "\n")
                 coord = PreparationCoordinator(session.data_dir, session.game_dir)

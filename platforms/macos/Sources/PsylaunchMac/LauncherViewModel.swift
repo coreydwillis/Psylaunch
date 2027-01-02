@@ -82,6 +82,7 @@ final class LauncherViewModel: ObservableObject {
     private var editionCacheVal: EditionVerification? = nil
     private var psynetPollInFlight = false
     private var browserRelayEndpoint: PsyNetEndpoint? = nil
+    private var pendingRecoveryError: String? = nil
 
     init(manifest: ResolvedManifest, session: RuntimeSession, adapterRunner: GameAdapterRunner?, theme: String, isDemo: Bool = false) {
         self.manifest = manifest
@@ -185,9 +186,56 @@ final class LauncherViewModel: ObservableObject {
         bump()
     }
 
+    @discardableResult
+    func ensurePendingRecoveryResolved() -> Bool {
+        let fm = FileManager.default
+        let dd = session.dataDir
+        let gd = effectiveGameDir
+        let jpath = dd.appendingPathComponent("addons/journal.json")
+        let mpath = dd.appendingPathComponent("mp-mod-suspension.json")
+        let hasJournal = (try? fm.attributesOfItem(atPath: jpath.path)) != nil
+        let hasMp = (try? fm.attributesOfItem(atPath: mpath.path)) != nil
+        if pendingRecoveryError == nil && !hasJournal && !hasMp {
+            return true
+        }
+        if hasJournal {
+            do {
+                if let rec = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dd, gameDir: gd) {
+                    statusMessage = ManifestLoader.uiText(
+                        manifest.uiStrings,
+                        "ui.addons.staged_recovered",
+                        ["id": rec.id, "count": String(rec.recoveredCount)]
+                    )
+                }
+            } catch {
+                pendingRecoveryError = error.localizedDescription
+                statusMessage = error.localizedDescription
+                bump()
+                return false
+            }
+        }
+        if hasMp {
+            do {
+                let res = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
+                if res.restoredCount > 0 {
+                    statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.mods.mp_restored", ["count": String(res.restoredCount)])
+                    bump()
+                }
+            } catch {
+                pendingRecoveryError = error.localizedDescription
+                statusMessage = error.localizedDescription
+                bump()
+                return false
+            }
+        }
+        pendingRecoveryError = nil
+        return true
+    }
+
     func restoreModsQuietly(showStatus: Bool = true) {
         do {
             let res = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
+            pendingRecoveryError = nil
             if res.restoredCount > 0 {
                 if showStatus {
                     statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.mods.mp_restored", ["count": String(res.restoredCount)])
@@ -195,6 +243,7 @@ final class LauncherViewModel: ObservableObject {
                 bump()
             }
         } catch {
+            pendingRecoveryError = error.localizedDescription
             if showStatus {
                 statusMessage = error.localizedDescription
             }
@@ -207,8 +256,9 @@ final class LauncherViewModel: ObservableObject {
         let gd = effectiveGameDir
         let m = manifest
         let r = adapterRunner
-        let hasPendingJournal = FileManager.default.fileExists(atPath: dd.appendingPathComponent("addons/journal.json").path)
-        let hasPendingMp = FileManager.default.fileExists(atPath: dd.appendingPathComponent("mp-mod-suspension.json").path)
+        let fm = FileManager.default
+        let hasPendingJournal = (try? fm.attributesOfItem(atPath: dd.appendingPathComponent("addons/journal.json").path)) != nil
+        let hasPendingMp = (try? fm.attributesOfItem(atPath: dd.appendingPathComponent("mp-mod-suspension.json").path)) != nil
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let running = RunningGameTracker.isGameRunningExternally(
                 dataDir: dd,
@@ -226,21 +276,8 @@ final class LauncherViewModel: ObservableObject {
                     }
                     return
                 }
-                if hasPendingJournal {
-                    do {
-                        if let rec = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dd, gameDir: gd) {
-                            self.statusMessage = ManifestLoader.uiText(
-                                self.manifest.uiStrings,
-                                "ui.addons.staged_recovered",
-                                ["id": rec.id, "count": String(rec.recoveredCount)]
-                            )
-                        }
-                    } catch {
-                        self.statusMessage = error.localizedDescription
-                    }
-                }
-                if hasPendingMp {
-                    self.restoreModsQuietly(showStatus: true)
+                if hasPendingJournal || hasPendingMp {
+                    self.ensurePendingRecoveryResolved()
                 }
             }
         }
@@ -1202,6 +1239,9 @@ final class LauncherViewModel: ObservableObject {
             bundleRunningCheck: Self.isBundleRunning
         ) {
             enterExternalWatchMode()
+            return
+        }
+        if !isHeadlessOrDemo && !ensurePendingRecoveryResolved() {
             return
         }
         if !skipPreLaunch && !isHeadlessOrDemo, adapterRunner != nil,

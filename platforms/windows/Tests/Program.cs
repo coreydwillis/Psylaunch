@@ -3609,6 +3609,7 @@ namespace PsylaunchTests
             public bool Compress;
             public ushort Flags;
             public uint ExtAttr;
+            public byte[] Extra;
         }
 
         static byte[] MakeMiniZip(MiniZipSpec[] entries)
@@ -3622,6 +3623,7 @@ namespace PsylaunchTests
                 {
                     var e = entries[i];
                     byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(e.Name);
+                    byte[] extraBytes = e.Extra ?? new byte[0];
                     byte[] payload;
                     ushort method = e.Compress ? (ushort)8 : (ushort)0;
                     if (e.Compress)
@@ -3655,11 +3657,12 @@ namespace PsylaunchTests
                     cbw.Write((ushort)0); cbw.Write((ushort)0); cbw.Write(0u);
                     cbw.Write((uint)payload.Length);
                     cbw.Write((uint)e.Data.Length);
-                    cbw.Write((ushort)nameBytes.Length); cbw.Write((ushort)0); cbw.Write((ushort)0);
+                    cbw.Write((ushort)nameBytes.Length); cbw.Write((ushort)extraBytes.Length); cbw.Write((ushort)0);
                     cbw.Write((ushort)0); cbw.Write((ushort)0);
                     cbw.Write(e.ExtAttr);
                     cbw.Write(localOff);
                     cbw.Write(nameBytes);
+                    if (extraBytes.Length > 0) cbw.Write(extraBytes);
                 }
                 uint cdOff = (uint)ms.Position;
                 byte[] cdBytes = cd.ToArray();
@@ -3751,6 +3754,7 @@ namespace PsylaunchTests
                     new[] { new MiniZipSpec { Name = "link.txt", Data = System.Text.Encoding.UTF8.GetBytes("/etc/passwd"), ExtAttr = 0xA000u << 16 } },
                     new[] { new MiniZipSpec { Name = "secret.bin", Data = new byte[] { 1 }, Flags = 0x0001 } },
                     new[] { new MiniZipSpec { Name = "a.bin", Data = new byte[] { 1 } }, new MiniZipSpec { Name = "A.bin", Data = new byte[] { 2 } } },
+                    new[] { new MiniZipSpec { Name = "tiny.bin", Data = new byte[] { 1, 2 }, Extra = new byte[] { 0x01, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0, 0 } } },
                 };
                 for (int i = 0; i < badSpecs.Length; i++)
                 {
@@ -3796,6 +3800,56 @@ namespace PsylaunchTests
                 Assert(ModManager.RestoreSuspendedMods(session, false).RestoredCount == 1, "restore when idle");
                 Assert(!File.Exists(ModManager.MpSuspensionPath(dataDir)), "suspension file deleted after save");
 
+                var rawSc = MiniJson.Parse(MiniJson.Write(rawM, false)) as Dictionary<string, object>;
+                var scTabs = rawSc["tabs"] as List<object>;
+                for (int ti = 0; ti < scTabs.Count; ti++)
+                {
+                    var tabDict = scTabs[ti] as Dictionary<string, object>;
+                    if ((string)tabDict["id"] == "display")
+                    {
+                        var secs = tabDict["sections"] as List<object>;
+                        var ctrls = ((Dictionary<string, object>)secs[0])["controls"] as List<object>;
+                        ctrls.Add(new Dictionary<string, object>
+                        {
+                            { "id", "extra_order" },
+                            { "type", "ordered_list" },
+                            { "titleKey", "control.mod_order.title" },
+                            { "bind", new Dictionary<string, object> { { "driver", "launcher_json" }, { "key", "custom.extraOrder" } } },
+                            { "showConflicts", true },
+                            { "detailsPane", false },
+                        });
+                        break;
+                    }
+                }
+                string scDir = Path.Combine(td, "sc_manifest");
+                Directory.CreateDirectory(scDir);
+                foreach (string fn in Directory.GetFiles(manifestDir))
+                    File.Copy(fn, Path.Combine(scDir, Path.GetFileName(fn)), true);
+                File.WriteAllText(Path.Combine(scDir, "launcher.json"), MiniJson.Write(rawSc, true), System.Text.Encoding.UTF8);
+                var mSc = ManifestLoader.Load(scDir, "windows", "native", stdPath);
+                string scData = Path.Combine(td, "sc_data");
+                Directory.CreateDirectory(scData);
+                var scSession = new RuntimeSession(mSc, scData, gameDir);
+                scSession.SetValue("extra_order", new List<object> { new Dictionary<string, object> { { "id", "x1" }, { "name", "X1" }, { "enabled", true } } }, true);
+                var scSusp = ModManager.SuspendModsForMp(scSession);
+                Assert(scSusp.SuspendedCount == 1 && scSusp.ControlIds.Contains("extra_order"), "showConflicts-only mod list suspended");
+                Assert(ModManager.RestoreSuspendedMods(scSession, false).RestoredCount == 1, "showConflicts-only mod list restored");
+
+                string rbData = Path.Combine(td, "rb_data");
+                Directory.CreateDirectory(rbData);
+                var rbSession = new RuntimeSession(m, rbData, gameDir);
+                rbSession.SetValue("mod_order", new List<object> { new Dictionary<string, object> { { "id", "alpha" }, { "name", "Alpha" }, { "enabled", true } } }, true);
+                string rbSettings = Path.Combine(rbData, "settings.json");
+                byte[] rbSaved = File.ReadAllBytes(rbSettings);
+                File.Delete(rbSettings);
+                Directory.CreateDirectory(rbSettings);
+                File.WriteAllText(Path.Combine(rbSettings, "lock"), "lock");
+                bool rbThrew = false;
+                try { ModManager.SuspendModsForMp(rbSession); } catch (Exception) { rbThrew = true; }
+                Assert(rbThrew && File.Exists(ModManager.MpSuspensionPath(rbData)), "rollback failure preserves mp-mod-suspension.json");
+                Directory.Delete(rbSettings, true);
+                File.WriteAllBytes(rbSettings, rbSaved);
+
                 string src1 = Path.Combine(td, "addon1");
                 Directory.CreateDirectory(Path.Combine(src1, "cfg"));
                 Directory.CreateDirectory(Path.Combine(src1, "newdir"));
@@ -3822,6 +3876,27 @@ namespace PsylaunchTests
                 StagedAddonInstaller.InstallStagedAddon("addon-1", "1.0", src1, gameDir, dataDir, false, 10000000);
                 var rem = StagedAddonInstaller.RemoveStagedAddon("addon-1", gameDir, dataDir);
                 Assert(rem.RecoveredCount == 2 && File.ReadAllText(Path.Combine(gameDir, "cfg", "base.ini"), System.Text.Encoding.UTF8) == "orig=1\n", "clean addon remove");
+
+                string jpath = Path.Combine(dataDir, "addons", "journal.json");
+                Directory.CreateDirectory(Path.GetDirectoryName(jpath));
+                var doneDoc = new Dictionary<string, object>
+                {
+                    { "id", "gone-addon" },
+                    { "version", "1.0" },
+                    { "phase", "restored" },
+                    { "fileCount", 1 },
+                    { "totalBytes", 4 },
+                    { "entries", new List<object> { new Dictionary<string, object> {
+                        { "relPath", "cfg/base.ini" },
+                        { "existedBefore", true },
+                        { "originalSha256", new string('0', 64) },
+                        { "installedSha256", new string('1', 64) },
+                        { "size", 4 },
+                    } } },
+                };
+                File.WriteAllText(jpath, MiniJson.Write(doneDoc, true), System.Text.Encoding.UTF8);
+                var recDone = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
+                Assert(recDone != null && recDone.RecoveredCount == 0 && !File.Exists(jpath), "phase=restored journal cleared without addonDir");
                 Console.WriteLine("PASS mod_manager_and_staged_addon_installer");
             }
             finally { try { Directory.Delete(td, true); } catch { } }

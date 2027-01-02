@@ -297,38 +297,23 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._extract_dialog: Gtk.Window | None = None
         self._choose_game_dialog: Gtk.Window | None = None
         self._snapshots_dialog: Gtk.Window | None = None
+        self._pending_recovery_error: str | None = None
 
         self._build_ui()
         self.connect("notify::is-active", self._on_active_changed)
         self.connect("close-request", self._on_close_request)
         self._refresh_all()
         if not self._is_demo and not self._is_headless:
-            has_pending_journal = (self.session.data_dir / "addons" / "journal.json").exists()
-            has_pending_mp = (self.session.data_dir / "mp-mod-suspension.json").exists()
-            if (has_pending_journal or has_pending_mp) and not is_game_running_externally(
+            jpath = self.session.data_dir / "addons" / "journal.json"
+            mpath = self.session.data_dir / "mp-mod-suspension.json"
+            if (jpath.exists() or jpath.is_symlink() or mpath.exists() or mpath.is_symlink()) and not is_game_running_externally(
                 self.session.data_dir,
                 self.session.game_dir,
                 self.manifest,
                 self.runner,
                 is_demo=False,
             ):
-                if has_pending_journal:
-                    try:
-                        rec = recover_interrupted_addon(self.session.data_dir, self.session.game_dir)
-                        if rec is not None:
-                            self._set_status(
-                                ui_text(self.ui, "ui.addons.staged_recovered", id=rec.id, count=rec.recovered_count)
-                            )
-                    except Exception as exc:
-                        self._set_status(str(exc))
-                if has_pending_mp:
-                    try:
-                        restored = restore_suspended_mods(self.session, is_game_running=False)
-                        if restored.restored_count > 0:
-                            self._set_status(ui_text(self.ui, "ui.mods.mp_restored", count=restored.restored_count))
-                            self._refresh_all()
-                    except Exception as exc:
-                        self._set_status(str(exc))
+                self._ensure_pending_recovery_resolved()
             if self.session.json_store.recovered_from_corruption:
                 bak = self.session.json_store.corrupt_backup_path
                 bak_name = bak.name if bak is not None else ""
@@ -2683,6 +2668,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         ):
             self._enter_external_watch_mode()
             return
+        if not self._is_demo and not self._is_headless and not self._ensure_pending_recovery_resolved():
+            return
         if (
             not skip_pre_launch
             and not self._is_demo
@@ -2753,15 +2740,48 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             suspended_mods=suspended_mods,
         )
 
+    def _ensure_pending_recovery_resolved(self) -> bool:
+        jpath = self.session.data_dir / "addons" / "journal.json"
+        mpath = self.session.data_dir / "mp-mod-suspension.json"
+        has_journal = jpath.exists() or jpath.is_symlink()
+        has_mp = mpath.exists() or mpath.is_symlink()
+        if not self._pending_recovery_error and not has_journal and not has_mp:
+            return True
+        if has_journal:
+            try:
+                rec = recover_interrupted_addon(self.session.data_dir, self.session.game_dir)
+                if rec is not None:
+                    self._set_status(
+                        ui_text(self.ui, "ui.addons.staged_recovered", id=rec.id, count=rec.recovered_count)
+                    )
+            except Exception as exc:
+                self._pending_recovery_error = str(exc)
+                self._set_status(self._pending_recovery_error)
+                return False
+        if has_mp:
+            try:
+                restored = restore_suspended_mods(self.session, is_game_running=False)
+                if restored.restored_count > 0:
+                    self._set_status(ui_text(self.ui, "ui.mods.mp_restored", count=restored.restored_count))
+                    self._refresh_all()
+            except Exception as exc:
+                self._pending_recovery_error = str(exc)
+                self._set_status(self._pending_recovery_error)
+                return False
+        self._pending_recovery_error = None
+        return True
+
     def _restore_mods_quietly(self, *, show_status: bool = True) -> int:
         try:
             res = restore_suspended_mods(self.session, is_game_running=False)
+            self._pending_recovery_error = None
             if res.restored_count > 0:
                 if show_status:
                     self._set_status(ui_text(self.ui, "ui.mods.mp_restored", count=res.restored_count))
                 self._refresh_all()
             return res.restored_count
         except Exception as exc:
+            self._pending_recovery_error = str(exc)
             if show_status:
                 self._set_status(str(exc))
             return 0

@@ -522,7 +522,15 @@ namespace Psylaunch
             if (rec == null) throw new ManifestException("Invalid add-on journal record.");
             string addonDir = Path.Combine(InstalledRoot(dataDir), rec.Id);
             EnsureNoReparseChain(AddonsRoot(dataDir), addonDir, false);
-            int restored = RestoreEntries(rec.Entries, Path.Combine(addonDir, "backups"), gameDir);
+            object phaseObj;
+            bool alreadyRestored = doc.TryGetValue("phase", out phaseObj) && string.Equals(phaseObj as string, "restored", StringComparison.Ordinal);
+            int restored = 0;
+            if (!alreadyRestored)
+            {
+                restored = RestoreEntries(rec.Entries, Path.Combine(addonDir, "backups"), gameDir);
+                doc["phase"] = "restored";
+                AtomicWriteJson(jpath, doc);
+            }
             if (Directory.Exists(addonDir) && !IsReparseOrUnreadable(addonDir)) Directory.Delete(addonDir, true);
             if (File.Exists(jpath)) File.Delete(jpath);
             return new AddonInstallResult
@@ -714,6 +722,8 @@ namespace Psylaunch
                 try
                 {
                     RestoreEntries(entries, backupDir, gd);
+                    doc["phase"] = "restored";
+                    AtomicWriteJson(jpath, doc);
                     if (Directory.Exists(addonDir)) Directory.Delete(addonDir, true);
                     if (File.Exists(jpath)) File.Delete(jpath);
                 }
@@ -756,6 +766,8 @@ namespace Psylaunch
             doc["phase"] = "removing";
             AtomicWriteJson(jpath, doc);
             int restored = RestoreEntries(rec.Entries, Path.Combine(addonDir, "backups"), gameDir);
+            doc["phase"] = "restored";
+            AtomicWriteJson(jpath, doc);
             Directory.Delete(addonDir, true);
             if (File.Exists(jpath)) File.Delete(jpath);
             return new AddonInstallResult
@@ -1083,6 +1095,18 @@ namespace Psylaunch
                         throw new ManifestException("ZIP64 archives are not supported.");
                     int end = pos + 46 + nameLen + extraLen + commentLen;
                     if (end > cd.Length) throw new ManifestException("Truncated zip central directory metadata.");
+                    int extraStart = pos + 46 + nameLen;
+                    int extraEnd = extraStart + extraLen;
+                    int epos = extraStart;
+                    while (epos + 4 <= extraEnd)
+                    {
+                        ushort hdrId = ReadU16LE(cd, epos);
+                        ushort dataSz = ReadU16LE(cd, epos + 2);
+                        if (epos + 4 + dataSz > extraEnd) break;
+                        if (hdrId == 0x0001)
+                            throw new ManifestException("ZIP64 archives are not supported.");
+                        epos += 4 + dataSz;
+                    }
                     bool utf8 = (flags & 0x0800) != 0;
                     string name = (utf8 ? Encoding.UTF8 : Encoding.ASCII).GetString(cd, pos + 46, nameLen).Replace('\\', '/');
                     pos = end;
@@ -1341,7 +1365,7 @@ namespace Psylaunch
                             if (ctrl.Bind.TryGetValue("key", out kO) && kO is string) bindKey = (string)kO;
                             else if (ctrl.Bind.TryGetValue("settingKey", out kO) && kO is string) bindKey = (string)kO;
                         }
-                        if (tab.Id == "mods" || ctrl.Id.StartsWith("mods", StringComparison.Ordinal) || bindKey.StartsWith("mods.", StringComparison.Ordinal) || ctrl.DetailsPane)
+                        if (tab.Id == "mods" || ctrl.Id.StartsWith("mods", StringComparison.Ordinal) || bindKey.StartsWith("mods.", StringComparison.Ordinal) || ctrl.DetailsPane || ctrl.ShowConflicts || ctrl.AllowZipDrop)
                         {
                             seen.Add(ctrl.Id);
                             ids.Add(ctrl.Id);
@@ -1411,7 +1435,7 @@ namespace Psylaunch
                 { "controls", savedControls },
             };
             StagedAddonInstaller.AtomicWriteJson(stateFile, payload);
-            var mutated = new List<string>();
+            var attempted = new List<string>();
             try
             {
                 foreach (var kv in originals)
@@ -1432,17 +1456,22 @@ namespace Psylaunch
                             updated.Add(kv.Value[i]);
                         }
                     }
+                    attempted.Add(kv.Key);
                     session.SetValue(kv.Key, updated, true);
-                    mutated.Add(kv.Key);
                 }
             }
             catch
             {
-                for (int i = 0; i < mutated.Count; i++)
+                bool rollbackOk = true;
+                for (int i = 0; i < attempted.Count; i++)
                 {
-                    try { session.SetValue(mutated[i], originals[mutated[i]], true); } catch { }
+                    try { session.SetValue(attempted[i], originals[attempted[i]], true); }
+                    catch { rollbackOk = false; }
                 }
-                try { if (File.Exists(stateFile)) File.Delete(stateFile); } catch { }
+                if (rollbackOk)
+                {
+                    try { if (File.Exists(stateFile)) File.Delete(stateFile); } catch { }
+                }
                 throw;
             }
             var res = new ModSuspensionResult

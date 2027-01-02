@@ -1187,6 +1187,19 @@ namespace Psylaunch
                     if (entryEnd > cd.Length)
                         throw new InvalidOperationException("Truncated zip central directory metadata.");
 
+                    int extraStart = pos + 46 + nameLen;
+                    int extraEnd = extraStart + extraLen;
+                    int epos = extraStart;
+                    while (epos + 4 <= extraEnd)
+                    {
+                        ushort hdrId = ReadU16LE(cd, epos);
+                        ushort dataSz = ReadU16LE(cd, epos + 2);
+                        if (epos + 4 + dataSz > extraEnd) break;
+                        if (hdrId == 0x0001)
+                            throw new InvalidOperationException("ZIP64 archives are not supported by built-in extractor.");
+                        epos += 4 + dataSz;
+                    }
+
                     bool utf8 = (flags & 0x0800) != 0;
                     string entryName = (utf8 ? Encoding.UTF8 : Encoding.ASCII).GetString(cd, pos + 46, nameLen).Replace('\\', '/');
                     pos = entryEnd;

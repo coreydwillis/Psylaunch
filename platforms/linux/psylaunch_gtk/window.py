@@ -19,12 +19,14 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango  # noqa: E402
 
 from psylaunch_core import (  # noqa: E402
+    DEFAULT_MAX_ASSET_BYTES,
     HOSTING_SETUP_MAX_BYTES,
     PSYNET_DEFAULT_PORT,
     STEAM_KEYBOARD_URI,
     ControllerNavProcessor,
     ControllerState,
     DiscordJoinListener,
+    FlatpakNoUpdateError,
     GameAdapterRunner,
     PreparationCoordinator,
     PsyNetClient,
@@ -33,11 +35,12 @@ from psylaunch_core import (  # noqa: E402
     PsyNetLobby,
     ReleaseUpdate,
     RuntimeSession,
+    UpdateCanceledError,
     UpdateTransactionManager,
     build_join_launch_invite,
     build_join_session_payload,
     build_ui_tree,
-    check_for_updates,
+    check_for_updates_detailed,
     compute_players_online,
     detect_install_mode,
     discover_psynet_server,
@@ -46,11 +49,13 @@ from psylaunch_core import (  # noqa: E402
     extract_gog_installer,
     extract_invite_arg,
     filter_browser_lobbies,
+    flatpak_app_id,
     format_players_online,
     format_psynet_status,
     generate_problem_report,
     import_hosting_setup,
     inspect_gog_installer,
+    install_flatpak_update,
     invite_uses_custom_server,
     is_steam_gamepad_ui,
     merge_lobbies,
@@ -59,13 +64,15 @@ from psylaunch_core import (  # noqa: E402
     resolve_chosen_game_dir,
     resolve_launch_executable,
     resolve_preparation_completion,
+    restart_flatpak,
     sample_browser_lobbies,
     search_settings,
     synthesize_hosting_sections,
     verify_game_edition,
     write_problem_report,
 )
-from psylaunch_core.updater import ReleaseAsset, is_trusted_github_url, select_platform_asset, verify_and_download_asset  # noqa: E402
+from psylaunch_core.manifest import ui_text  # noqa: E402
+from psylaunch_core.updater import ReleaseAsset, is_trusted_github_url, safe_asset_download_path, select_platform_asset, verify_and_download_asset  # noqa: E402
 from .controls import ControlBinding, LinuxPadPoller, RenderedControl, build_control_widget  # noqa: E402
 
 SHELL_CSS = b"""
@@ -221,6 +228,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._watch_source: int | None = None
         self._available_update: ReleaseUpdate | None = None
         self._update_in_progress = False
+        self._update_cancel_event: threading.Event | None = None
         self._active_prep: PreparationCoordinator | None = None
         self._prep_dialog: Gtk.Window | None = None
 
@@ -470,6 +478,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.btn_update_action = Gtk.Button(label=self.ui["ui.update.open_release"])
         self.btn_update_action.connect("clicked", lambda _b: self._on_update_action())
         self.update_bar.add_action_widget(self.btn_update_action, 2)
+        self.btn_update_dismiss = Gtk.Button(label=self.ui["ui.update.dismiss"])
+        self.btn_update_dismiss.connect("clicked", lambda _b: self._on_update_dismiss_or_cancel())
+        self.update_bar.add_action_widget(self.btn_update_dismiss, 3)
         col.append(self.update_bar)
 
         self._players_online_lbl = Gtk.Label(xalign=0.0, visible=False)
@@ -1607,17 +1618,21 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         write_problem_report(out_path, report)
         self._set_status(f"{self.ui["ui.report.saved"]}: {out_path.name}")
 
-    def _can_self_install_update(self) -> tuple[bool, ReleaseAsset | None]:
+    def _can_self_install_update(self) -> tuple[bool, str, ReleaseAsset | None]:
         upd = self._available_update
-        if upd is None or self._is_demo or self._install_path is None:
-            return False, None
-        mode = detect_install_mode(self._install_path, platform_name="linux")
-        if not mode.can_self_install:
-            return False, None
+        if upd is None or self._is_demo:
+            return False, "open_release_page", None
+        if self._install_path is None and not flatpak_app_id():
+            return False, "open_release_page", None
+        mode = detect_install_mode(self._install_path or Path("/app"), platform_name="linux")
+        if mode.mode == "flatpak_portal" and mode.can_self_install:
+            return True, "flatpak_portal", None
+        if not mode.can_self_install or self._install_path is None:
+            return False, mode.mode, None
         up_cap = self.manifest.capabilities.get("updater") or {}
         prefix = str(up_cap.get("assetPrefix") or "")
         asset = select_platform_asset(upd, "linux", asset_prefix=prefix)
-        return (asset is not None), asset
+        return (asset is not None), mode.mode, asset
 
     def set_available_update(self, update: ReleaseUpdate | None) -> None:
         self._available_update = update
@@ -1627,11 +1642,24 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         prefix = self.ui["ui.update.available"]
         self.update_label.set_label(f"{prefix}: {update.tag}")
-        can_install, _ = self._can_self_install_update()
+        can_install, _mode, _asset = self._can_self_install_update()
         action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
-        fallback = "Install & Restart" if can_install else "Open Release Page"
         self.btn_update_action.set_label(self.ui[action_key])
+        self.btn_update_dismiss.set_label(self.ui["ui.update.cancel" if self._update_in_progress else "ui.update.dismiss"])
         self.update_bar.set_visible(True)
+
+    def _on_update_dismiss_or_cancel(self) -> None:
+        if self._update_in_progress:
+            if self._update_cancel_event is not None:
+                self._update_cancel_event.set()
+            return
+        upd = self._available_update
+        if upd is not None:
+            try:
+                self.session.launcher_state.set_dismissed_update_tag(upd.tag)
+            except Exception:
+                pass
+            self.set_available_update(None)
 
     def _on_check_for_updates(self, *, quiet: bool = False) -> None:
         repo = str(self.manifest.product.get("repository") or "")
@@ -1643,10 +1671,22 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         prefix = str(up_cap.get("assetPrefix") or "")
         include_pre = self.session.get_value("update_channel") == "prerelease"
         cur_tag = f"v{self.manifest.product_version}"
+        state = self.session.launcher_state
+        etag = state.update_etag
+        reset_utc = state.update_rate_limit_reset_utc
+        cache_path = self.session.data_dir / "updates" / "releases-cache.json"
 
         def _worker() -> None:
             try:
-                found = check_for_updates(repo, cur_tag, asset_prefix=prefix, include_prereleases=include_pre)
+                res = check_for_updates_detailed(
+                    repo,
+                    cur_tag,
+                    asset_prefix=prefix,
+                    include_prereleases=include_pre,
+                    etag=etag,
+                    rate_limit_reset_utc=reset_utc,
+                    cache_path=cache_path,
+                )
             except Exception as exc:
                 def _on_err(msg: str = str(exc)) -> bool:
                     if quiet:
@@ -1664,14 +1704,22 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             def _apply() -> bool:
                 try:
                     self.session.launcher_state.set_last_update_check_utc()
+                    self.session.launcher_state.set_update_etag(res.etag)
+                    self.session.launcher_state.set_update_rate_limit_reset_utc(res.rate_limit_reset_utc)
                 except Exception:
                     pass
-                if found is None:
+                if res.status == "rate_limited":
+                    if not quiet:
+                        self._set_status(self.ui["ui.update.rate_limited"])
+                    return False
+                if res.update is None:
                     self.set_available_update(None)
                     if not quiet:
                         self._set_status(self.ui["ui.update.up_to_date"])
+                elif quiet and res.update.tag == self.session.launcher_state.dismissed_update_tag:
+                    self.set_available_update(None)
                 else:
-                    self.set_available_update(found)
+                    self.set_available_update(res.update)
                 return False
 
             GLib.idle_add(_apply)
@@ -1681,6 +1729,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def _set_update_busy(self, busy: bool) -> None:
         self._update_in_progress = busy
         self.btn_update_action.set_sensitive(not busy)
+        self.btn_update_dismiss.set_label(self.ui["ui.update.cancel" if busy else "ui.update.dismiss"])
 
     def _on_update_action(self) -> None:
         if self._update_in_progress:
@@ -1688,50 +1737,154 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         upd = self._available_update
         if upd is None:
             return
-        can_install, asset = self._can_self_install_update()
-        if can_install and asset is not None and self._install_path is not None:
-            install_dir = self._install_path
-            dl_path = self.session.data_dir / "updates" / asset.name
+        can_install, mode_name, asset = self._can_self_install_update()
+        if can_install:
+            if self._launch_state != "idle":
+                self._set_status(self.ui["ui.update.game_running"])
+                return
+            cancel_ev = threading.Event()
+            self._update_cancel_event = cancel_ev
             self._set_update_busy(True)
-            self._set_status(f"{self.ui["ui.update.available"]}: {upd.tag}")
+            argv = (
+                [sys.executable, *sys.argv[1:]]
+                if getattr(sys, "frozen", False)
+                else [sys.executable, "-m", "psylaunch_gtk", *sys.argv[1:]]
+            )
 
-            def _fail(msg: str) -> bool:
+            def _finish_err(msg: str) -> bool:
+                self._update_cancel_event = None
                 self._set_update_busy(False)
                 self._set_status(msg)
                 return False
 
-            def _install() -> None:
-                try:
-                    verify_and_download_asset(upd, asset, dl_path)
-                    UpdateTransactionManager(self.session.data_dir).apply_tar_swap(dl_path, install_dir, upd.tag)
-                except Exception as exc:
-                    GLib.idle_add(_fail, str(exc))
-                    return
-                finally:
-                    dl_path.unlink(missing_ok=True)
-                def _relaunch() -> bool:
+            if mode_name == "flatpak_portal":
+                self._set_status(ui_text(self.ui, "ui.update.flatpak_installing", tag=upd.tag, percent=0))
+                last_pct = [-1]
+
+                def _fp_progress(pct: int) -> None:
+                    if pct == last_pct[0]:
+                        return
+                    last_pct[0] = pct
+                    msg = ui_text(self.ui, "ui.update.flatpak_installing", tag=upd.tag, percent=pct)
+                    GLib.idle_add(self._set_status, msg)
+
+                def _fp_worker() -> None:
                     try:
-                        argv = (
-                            [sys.executable, *sys.argv[1:]]
-                            if getattr(sys, "frozen", False)
-                            else [sys.executable, "-m", "psylaunch_gtk", *sys.argv[1:]]
-                        )
-                        subprocess.Popen(argv, close_fds=True, start_new_session=True)
-                    except OSError as exc:
-                        self._set_update_busy(False)
-                        self._set_status(str(exc))
+                        install_flatpak_update(on_progress=_fp_progress, cancel_event=cancel_ev)
+                    except UpdateCanceledError:
+                        GLib.idle_add(_finish_err, self.ui["ui.update.canceled"])
+                        return
+                    except FlatpakNoUpdateError:
+                        GLib.idle_add(_finish_err, self.ui["ui.update.flatpak_no_update"])
+                        return
+                    except Exception as exc:
+                        raw = str(exc)
+                        msg = self.ui[raw] if raw in self.ui else raw
+                        GLib.idle_add(_finish_err, msg)
+                        return
+
+                    def _fp_relaunch() -> bool:
+                        if self._launch_state != "idle":
+                            return _finish_err(self.ui["ui.update.game_running"])
+                        try:
+                            restart_flatpak(argv)
+                        except Exception as exc:
+                            return _finish_err(str(exc))
+                        app = self.get_application()
+                        if app is not None:
+                            app.quit()
+                        else:
+                            self.close()
                         return False
-                    app = self.get_application()
-                    if app is not None:
-                        app.quit()
-                    else:
-                        self.close()
-                    return False
 
-                GLib.idle_add(_relaunch)
+                    GLib.idle_add(_fp_relaunch)
 
-            threading.Thread(target=_install, daemon=True).start()
-            return
+                threading.Thread(target=_fp_worker, daemon=True).start()
+                return
+
+            if mode_name == "tar_swap" and asset is not None and self._install_path is not None:
+                install_dir = self._install_path
+                try:
+                    dl_path = safe_asset_download_path(self.session.data_dir / "updates", asset.name)
+                except ValueError as exc:
+                    _finish_err(str(exc))
+                    return
+                up_cap = self.manifest.capabilities.get("updater") or {}
+                max_bytes = int(up_cap.get("maxAssetBytes") or DEFAULT_MAX_ASSET_BYTES)
+                old_version = f"v{self.manifest.product_version}"
+                self._set_status(ui_text(self.ui, "ui.update.downloading", tag=upd.tag))
+                last_pct = [-1]
+
+                def _dl_progress(written: int, total: int) -> None:
+                    if total <= 0:
+                        return
+                    pct = min(100, (written * 100) // total)
+                    if pct == last_pct[0]:
+                        return
+                    last_pct[0] = pct
+                    msg = ui_text(self.ui, "ui.update.downloading_progress", tag=upd.tag, percent=pct)
+                    GLib.idle_add(self._set_status, msg)
+
+                def _install() -> None:
+                    try:
+                        verify_and_download_asset(
+                            upd,
+                            asset,
+                            dl_path,
+                            max_bytes=max_bytes,
+                            cancel_event=cancel_ev,
+                            on_progress=_dl_progress,
+                        )
+                        if cancel_ev.is_set():
+                            raise UpdateCanceledError("Update canceled")
+                        idle_ev = threading.Event()
+                        is_idle = [False]
+
+                        def _check_idle() -> bool:
+                            is_idle[0] = self._launch_state == "idle"
+                            if is_idle[0]:
+                                self._set_status(ui_text(self.ui, "ui.update.installing", tag=upd.tag))
+                            idle_ev.set()
+                            return False
+
+                        GLib.idle_add(_check_idle)
+                        idle_ev.wait(timeout=5.0)
+                        if not is_idle[0]:
+                            GLib.idle_add(_finish_err, self.ui["ui.update.game_running"])
+                            return
+                        tx_mgr = UpdateTransactionManager(self.session.data_dir)
+                        tx_mgr.apply_tar_swap(dl_path, install_dir, upd.tag)
+                        bak_dir = install_dir.parent / f".{install_dir.name}.bak"
+                        tx_mgr.launch_watchdog_relaunch(
+                            pid=os.getpid(),
+                            launch_argv=argv,
+                            install_dir=install_dir,
+                            backup_dir=bak_dir,
+                            old_version=old_version,
+                        )
+                    except UpdateCanceledError:
+                        GLib.idle_add(_finish_err, self.ui["ui.update.canceled"])
+                        return
+                    except Exception as exc:
+                        GLib.idle_add(_finish_err, str(exc))
+                        return
+                    finally:
+                        dl_path.unlink(missing_ok=True)
+
+                    def _quit_after_watchdog() -> bool:
+                        app = self.get_application()
+                        if app is not None:
+                            app.quit()
+                        else:
+                            self.close()
+                        return False
+
+                    GLib.idle_add(_quit_after_watchdog)
+
+                threading.Thread(target=_install, daemon=True).start()
+                return
+            self._update_cancel_event = None
+            self._set_update_busy(False)
         if is_trusted_github_url(upd.html_url):
             Gio.AppInfo.launch_default_for_uri(upd.html_url, None)
 
@@ -1756,9 +1909,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             notes = Gtk.Label(label=self._available_update.notes or "", xalign=0.0, yalign=0.0, wrap=True, selectable=True)
             scroll.set_child(notes)
             btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
-            can_install, _ = self._can_self_install_update()
+            can_install, _mode, _asset = self._can_self_install_update()
             action_key = "ui.update.install_restart" if can_install else "ui.update.open_release"
-            action_fb = "Install & Restart" if can_install else "Open Release Page"
             btn_open = Gtk.Button(label=self.ui[action_key])
             btn_open.set_sensitive(not self._update_in_progress)
             btn_open.connect("clicked", lambda _b: self._on_update_action())

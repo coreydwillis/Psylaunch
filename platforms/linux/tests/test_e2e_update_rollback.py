@@ -197,7 +197,9 @@ class TestE2EUpdateRollback(unittest.TestCase):
 
     def test_readonly_and_system_install_modes(self) -> None:
         self.assertFalse(detect_install_mode(Path("/usr/bin/psylaunch")).can_self_install)
-        self.assertFalse(detect_install_mode(Path("/app/bin/psylaunch"), flatpak_marker_exists=True).can_self_install)
+        fp_mode = detect_install_mode(Path("/app/bin/psylaunch"), flatpak_marker_exists=True)
+        self.assertTrue(fp_mode.can_self_install)
+        self.assertEqual(fp_mode.mode, "flatpak_portal")
 
 
 if __name__ == "__main__":

@@ -271,8 +271,10 @@ def main(argv: list[str] | None = None) -> int:
             from psylaunch_core.manifest import ui_text
 
             tx_mgr = UpdateTransactionManager(data_dir)
+            tx_mgr.confirm_watchdog_started()
+            failed_note = tx_mgr.take_failed_update_note()
             tx_status = tx_mgr.on_startup_check()
-            if tx_status == "rolled_back":
+            if tx_status == "rolled_back" or failed_note is not None:
                 sys.stderr.write(ui_text(manifest.ui_strings, "ui.update.rolled_back") + "\n")
             elif tx_status == "rollback_failed":
                 repo = str(manifest.product.get("repository") or "coreydwillis/Psylaunch")

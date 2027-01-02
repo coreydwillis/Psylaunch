@@ -369,6 +369,9 @@ public final class LauncherState {
     public private(set) var updateChannel: String = "stable"
     public private(set) var checkUpdatesOnStart: Bool = true
     public private(set) var lastUpdateCheckUtc: String = ""
+    public private(set) var dismissedUpdateTag: String = ""
+    public private(set) var updateEtag: String = ""
+    public private(set) var updateRateLimitResetUtc: String = ""
 
     public static func defaultUpdateChannel(productVersion: String?) -> String {
         let low = (productVersion ?? "").lowercased()
@@ -397,6 +400,9 @@ public final class LauncherState {
         if let ch = raw["updateChannel"] as? String, ["stable", "prerelease"].contains(ch) { updateChannel = ch }
         if let cu = JsonValues.asBool(raw["checkUpdatesOnStart"]) { checkUpdatesOnStart = cu }
         if let lu = raw["lastUpdateCheckUtc"] as? String { lastUpdateCheckUtc = lu }
+        if let du = raw["dismissedUpdateTag"] as? String { dismissedUpdateTag = du.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let ue = raw["updateEtag"] as? String { updateEtag = ue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let ur = raw["updateRateLimitResetUtc"] as? String { updateRateLimitResetUtc = ur.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     public func save() throws {
@@ -408,6 +414,9 @@ public final class LauncherState {
             "updateChannel": updateChannel,
             "checkUpdatesOnStart": checkUpdatesOnStart,
             "lastUpdateCheckUtc": lastUpdateCheckUtc,
+            "dismissedUpdateTag": dismissedUpdateTag,
+            "updateEtag": updateEtag,
+            "updateRateLimitResetUtc": updateRateLimitResetUtc,
         ]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         let text = String(decoding: data, as: UTF8.self) + "\n"
@@ -449,6 +458,29 @@ public final class LauncherState {
             lastUpdateCheckUtc = fmt.string(from: Date())
         }
         if save { try? self.save() }
+    }
+
+    public func setDismissedUpdateTag(_ tag: String, save: Bool = true) {
+        dismissedUpdateTag = String(tag.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        if save { try? self.save() }
+    }
+
+    public func setUpdateEtag(_ etag: String, save: Bool = true) {
+        updateEtag = String(etag.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+        if save { try? self.save() }
+    }
+
+    public func setUpdateRateLimitResetUtc(_ isoUtc: String, save: Bool = true) {
+        updateRateLimitResetUtc = String(isoUtc.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        if save { try? self.save() }
+    }
+
+    public func isUpdateRateLimited(now: Date = Date()) -> Bool {
+        if updateRateLimitResetUtc.isEmpty { return false }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        guard let resetDate = fmt.date(from: updateRateLimitResetUtc) else { return false }
+        return resetDate > now
     }
 
     public func shouldAutoCheckUpdates(now: Date = Date()) -> Bool {

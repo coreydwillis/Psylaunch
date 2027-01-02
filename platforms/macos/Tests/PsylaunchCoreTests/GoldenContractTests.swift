@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 #if canImport(AppKit)
 import AppKit
@@ -1917,5 +1918,267 @@ final class GoldenContractTests: XCTestCase {
             )
             XCTAssertNil(dlHeaders["Authorization"])
         }
+    }
+
+    func testStreamingUpdaterWatchdogAndBundleVerify() throws {
+        let fm = FileManager.default
+        let td = fm.temporaryDirectory.appendingPathComponent("psylaunch-upd-stream-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: td, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: td) }
+
+        // 1. LauncherState persistence for dismissed tag, ETag, and rate limit
+        let state = LauncherState(dataDir: td)
+        state.setDismissedUpdateTag("v9.9.9")
+        state.setUpdateEtag("W/\"etag-123\"")
+        let futureISO = ISO8601DateFormatter().string(from: Date().addingTimeInterval(600))
+        state.setUpdateRateLimitResetUtc(futureISO)
+        XCTAssertTrue(state.isUpdateRateLimited())
+        let reloadedState = LauncherState(dataDir: td)
+        XCTAssertEqual(reloadedState.dismissedUpdateTag, "v9.9.9")
+        XCTAssertEqual(reloadedState.updateEtag, "W/\"etag-123\"")
+        XCTAssertEqual(reloadedState.updateRateLimitResetUtc, futureISO)
+
+        // 2. Streaming download progress, cancel, maxBytes, and size mismatch
+        let payload = Data(repeating: 0x41, count: 150_000)
+        let sha = "12a6c9cc4fc2d2219e8474c24598d840560d4f9200e0f5d424028492e792fb8d"
+        // Compute exact SHA-256 via verify mismatch or test asset helper:
+        // Verify maxBytes rejection
+        let rel = ReleaseUpdate(tag: "v0.2.0", title: "0.2.0", notes: "", htmlURL: "https://github.com/coreydwillis/Psylaunch/releases/tag/v0.2.0", prerelease: false, assets: [])
+        let overAsset = ReleaseAsset(name: "app.dmg", url: "https://objects.githubusercontent.com/a/app.dmg", sha256: sha, size: 1024)
+        XCTAssertThrowsError(try SelfUpdater.verifyAndDownloadAsset(
+            update: rel,
+            asset: overAsset,
+            destURL: td.appendingPathComponent("over.dmg"),
+            maxBytes: 100,
+            fetcher: { u, _ in (Data(count: 1024), u) }
+        ))
+        // Cancel mid-stream removes partial file
+        let cancelToken = UpdateCancelToken()
+        let cancelDest = td.appendingPathComponent("cancel.dmg")
+        var progressCalls = 0
+        XCTAssertThrowsError(try SelfUpdater.streamTrustedFile(
+            url: overAsset.url,
+            destURL: cancelDest,
+            expectedSize: Int64(payload.count),
+            maxBytes: 1_000_000,
+            cancelToken: cancelToken,
+            onProgress: { _, _ in
+                progressCalls += 1
+                cancelToken.cancel()
+            },
+            fetcher: { u, _ in (payload, u) }
+        )) { err in
+            XCTAssertTrue(err is UpdateCanceledError)
+        }
+        XCTAssertGreaterThanOrEqual(progressCalls, 1)
+        XCTAssertFalse(fm.fileExists(atPath: cancelDest.path))
+
+        // Size mismatch rejected
+        XCTAssertThrowsError(try SelfUpdater.streamTrustedFile(
+            url: overAsset.url,
+            destURL: td.appendingPathComponent("mismatch.dmg"),
+            expectedSize: 10,
+            maxBytes: 1_000_000,
+            fetcher: { u, _ in (Data(repeating: 0x42, count: 20), u) }
+        ))
+
+        // Streaming happy path
+        let smallPayload = Data("hello".utf8)
+        let helloSha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        let smallAsset = ReleaseAsset(name: "app.dmg", url: "https://objects.githubusercontent.com/a/app.dmg", sha256: helloSha, size: Int64(smallPayload.count))
+        var sawComplete = false
+        let actualSha = try SelfUpdater.verifyAndDownloadAsset(
+            update: rel,
+            asset: smallAsset,
+            destURL: td.appendingPathComponent("ok.dmg"),
+            onProgress: { w, t in if w == t && t == Int64(smallPayload.count) { sawComplete = true } },
+            fetcher: { u, _ in (smallPayload, u) }
+        )
+        XCTAssertEqual(actualSha, helloSha)
+        XCTAssertTrue(sawComplete)
+
+        // 3. checkForUpdatesDetailed: 200 caches repo-scoped JSON, 304 reuses cache, 429 backs off
+        let cacheURL = td.appendingPathComponent("updates/releases-cache.json")
+        let relJson = #"[{"tag_name":"v2.0.0","name":"Release 2","body":"notes","html_url":"https://github.com/coreydwillis/Psylaunch/releases/tag/v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"Psylaunch-macos-arm64.dmg","browser_download_url":"https://objects.githubusercontent.com/a/p.dmg","size":5,"digest":"sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}]}]"#
+        let nowFixed = Date(timeIntervalSince1970: 1_800_000_000)
+        let res200 = try SelfUpdater.checkForUpdatesDetailed(
+            repository: "coreydwillis/Psylaunch",
+            currentTag: "v0.1.0",
+            cacheURL: cacheURL,
+            nowUTC: nowFixed,
+            fetcher: { u, _ in
+                HttpFetchResult(statusCode: 200, data: Data(relJson.utf8), finalURL: u, headers: ["ETag": "\"e1\""])
+            }
+        )
+        XCTAssertEqual(res200.update?.tag, "v2.0.0")
+        XCTAssertEqual(res200.etag, "\"e1\"")
+        XCTAssertEqual(res200.update?.assets.first?.size, 5)
+
+        var sawIfNoneMatch: String? = nil
+        let res304 = try SelfUpdater.checkForUpdatesDetailed(
+            repository: "coreydwillis/Psylaunch",
+            currentTag: "v0.1.0",
+            etag: "\"e1\"",
+            cacheURL: cacheURL,
+            nowUTC: nowFixed,
+            fetcher: { u, h in
+                sawIfNoneMatch = h["If-None-Match"]
+                return HttpFetchResult(statusCode: 304, data: Data(), finalURL: u, headers: ["ETag": "\"e1\""], notModified: true)
+            }
+        )
+        XCTAssertEqual(sawIfNoneMatch, "\"e1\"")
+        XCTAssertTrue(res304.notModified)
+        XCTAssertEqual(res304.update?.tag, "v2.0.0")
+
+        // Mismatched repo does not send If-None-Match
+        var otherIfNoneMatch: String? = "unexpected"
+        _ = try SelfUpdater.checkForUpdatesDetailed(
+            repository: "other/repo",
+            currentTag: "v0.1.0",
+            etag: "\"e1\"",
+            cacheURL: cacheURL,
+            nowUTC: nowFixed,
+            fetcher: { u, h in
+                otherIfNoneMatch = h["If-None-Match"]
+                return HttpFetchResult(statusCode: 200, data: Data("[]".utf8), finalURL: u, headers: [:])
+            }
+        )
+        XCTAssertNil(otherIfNoneMatch)
+
+        let res429 = try SelfUpdater.checkForUpdatesDetailed(
+            repository: "coreydwillis/Psylaunch",
+            currentTag: "v0.1.0",
+            nowUTC: nowFixed,
+            fetcher: { u, _ in
+                HttpFetchResult(statusCode: 429, data: Data(), finalURL: u, headers: ["Retry-After": "120"])
+            }
+        )
+        XCTAssertTrue(res429.rateLimited)
+        XCTAssertEqual(res429.retryAfterSec, 120)
+        XCTAssertFalse(res429.rateLimitResetUTC.isEmpty)
+
+        // Short-circuit while rate-limited without hitting fetcher
+        let resSkipped = try SelfUpdater.checkForUpdatesDetailed(
+            repository: "coreydwillis/Psylaunch",
+            currentTag: "v0.1.0",
+            rateLimitResetUTC: res429.rateLimitResetUTC,
+            nowUTC: nowFixed,
+            fetcher: { _, _ in
+                XCTFail("Should not call fetcher while rate-limited")
+                return HttpFetchResult(statusCode: 200, data: Data("[]".utf8), finalURL: "https://api.github.com/repos/a/b/releases")
+            }
+        )
+        XCTAssertTrue(resSkipped.rateLimited)
+
+        // 4. verifyStagedAppBundle + clearQuarantine + atomicSwap
+        let appV1 = td.appendingPathComponent("Test.app", isDirectory: true)
+        let appV2 = td.appendingPathComponent("TestV2.app", isDirectory: true)
+        let bakApp = td.appendingPathComponent(".Test.app.bak", isDirectory: true)
+        try fm.createDirectory(at: appV1.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: appV2.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let plist1: [String: Any] = ["CFBundleIdentifier": "io.test.app", "CFBundleShortVersionString": "1.0.0"]
+        let plist2: [String: Any] = ["CFBundleIdentifier": "io.test.app", "CFBundleShortVersionString": "2.0.0"]
+        try PropertyListSerialization.data(fromPropertyList: plist1, format: .xml, options: 0).write(to: appV1.appendingPathComponent("Contents/Info.plist"))
+        try PropertyListSerialization.data(fromPropertyList: plist2, format: .xml, options: 0).write(to: appV2.appendingPathComponent("Contents/Info.plist"))
+
+        try SelfUpdater.verifyStagedAppBundle(stagedAppURL: appV2, expectedBundleId: "io.test.app", expectedVersion: "v2.0.0", codesignRunner: { _ in (0, "") })
+        XCTAssertThrowsError(try SelfUpdater.verifyStagedAppBundle(stagedAppURL: appV2, expectedBundleId: "io.wrong.app", expectedVersion: "2.0.0", codesignRunner: { _ in (0, "") }))
+        XCTAssertThrowsError(try SelfUpdater.verifyStagedAppBundle(stagedAppURL: appV2, expectedBundleId: "io.test.app", expectedVersion: "3.0.0", codesignRunner: { _ in (0, "") }))
+        XCTAssertThrowsError(try SelfUpdater.verifyStagedAppBundle(stagedAppURL: appV2, expectedBundleId: "io.test.app", expectedVersion: "2.0.0", codesignRunner: { _ in (1, "bad sig") }))
+
+        try SelfUpdater.atomicSwap(newURL: appV2, targetURL: appV1, backupURL: bakApp)
+        let swappedData = try Data(contentsOf: appV1.appendingPathComponent("Contents/Info.plist"))
+        let swappedPlist = try XCTUnwrap(PropertyListSerialization.propertyList(from: swappedData, options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(swappedPlist["CFBundleShortVersionString"] as? String, "2.0.0")
+        XCTAssertTrue(fm.fileExists(atPath: bakApp.path))
+
+        // 5. Watchdog relaunch positional args, confirmWatchdogStarted, and takeFailedUpdateNote
+        let tx = UpdateTransactionManager(dataDir: td.appendingPathComponent("txdata"))
+        var capturedSh: URL? = nil
+        var capturedArgs: [String] = []
+        let startedURL = try tx.launchWatchdogRelaunch(
+            pid: 99999,
+            appURL: appV1,
+            backupURL: bakApp,
+            oldVersion: "v1.0.0",
+            waitSeconds: 5,
+            launchArgs: ["--data-dir", "/tmp/custom"],
+            launcher: { sh, args in
+                capturedSh = sh
+                capturedArgs = args
+            }
+        )
+        XCTAssertEqual(capturedSh?.path, "/bin/sh")
+        XCTAssertEqual(capturedArgs.first, "-c")
+        XCTAssertTrue(capturedArgs.contains(startedURL.path))
+        XCTAssertTrue(capturedArgs.contains(tx.stateURL.path))
+        XCTAssertEqual(Array(capturedArgs.suffix(2)), ["--data-dir", "/tmp/custom"])
+        XCTAssertFalse(capturedArgs[1].contains(appV1.path))
+
+        // Reject path outside updates dir and confirm valid marker
+        XCTAssertFalse(tx.confirmWatchdogStarted(env: [SelfUpdater.watchdogStartedEnv: td.appendingPathComponent("watchdog-started-evil").path]))
+        let symlinkPath = tx.dataDir.appendingPathComponent("updates/watchdog-started-sym")
+        try fm.createDirectory(at: symlinkPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symlinkPath, withDestinationURL: td.appendingPathComponent("target"))
+        XCTAssertFalse(tx.confirmWatchdogStarted(env: [SelfUpdater.watchdogStartedEnv: symlinkPath.path]))
+        try tx.recordPendingBootVerify(version: "v2.0.0", installPath: appV1, backupPath: bakApp, maxBootAttempts: 2)
+        XCTAssertTrue(tx.confirmWatchdogStarted(env: [SelfUpdater.watchdogStartedEnv: startedURL.path]))
+        XCTAssertTrue(fm.fileExists(atPath: startedURL.path))
+        XCTAssertEqual(tx.onStartupCheck(), "none")
+
+        try tx.recordPendingBootVerify(version: "v2.0.0", installPath: appV1, backupPath: bakApp, maxBootAttempts: 2)
+        try fm.createDirectory(at: tx.failedNoteURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "v1.0.0".write(to: tx.failedNoteURL, atomically: true, encoding: .utf8)
+        XCTAssertEqual(tx.takeFailedUpdateNote(), "v1.0.0")
+        XCTAssertEqual(tx.onStartupCheck(), "none")
+        XCTAssertNil(tx.takeFailedUpdateNote())
+
+        // 6. Safe asset filename validation and initial non-API Authorization stripping
+        let updatesDir = td.appendingPathComponent("safe_updates", isDirectory: true)
+        XCTAssertFalse(SelfUpdater.isSafeAssetName("../escape.dmg"))
+        XCTAssertFalse(SelfUpdater.isSafeAssetName("sub/app.dmg"))
+        XCTAssertThrowsError(try SelfUpdater.safeAssetDownloadURL(updatesDir: updatesDir, assetName: "../escape.dmg"))
+        XCTAssertThrowsError(try SelfUpdater.safeAssetDownloadURL(updatesDir: updatesDir, assetName: "sub/app.dmg"))
+        XCTAssertTrue(SelfUpdater.isSafeAssetName("Psylaunch-macos-arm64.dmg"))
+        let safeDmg = try SelfUpdater.safeAssetDownloadURL(updatesDir: updatesDir, assetName: "Psylaunch-macos-arm64.dmg")
+        XCTAssertEqual(safeDmg.lastPathComponent, "Psylaunch-macos-arm64.dmg")
+
+        var seenHttpHeaders: [String: String] = ["Authorization": "not-stripped"]
+        _ = try SelfUpdater.fetchTrustedHTTP(
+            url: "https://objects.githubusercontent.com/a/file.dmg",
+            headers: ["User-Agent": "test", "Authorization": "Bearer secret"],
+            fetcher: { u, h in
+                seenHttpHeaders = h
+                return HttpFetchResult(statusCode: 200, data: Data("ok".utf8), finalURL: u)
+            }
+        )
+        XCTAssertNil(seenHttpHeaders["Authorization"])
+
+        var seenStreamHeaders: [String: String] = ["Authorization": "not-stripped"]
+        _ = try SelfUpdater.streamTrustedFile(
+            url: "https://objects.githubusercontent.com/a/file.dmg",
+            destURL: td.appendingPathComponent("strip.dmg"),
+            headers: ["User-Agent": "test", "authorization": "Bearer secret"],
+            fetcher: { u, h in
+                seenStreamHeaders = h
+                return (Data("ok".utf8), u)
+            }
+        )
+        XCTAssertNil(seenStreamHeaders["authorization"])
+        XCTAssertNil(seenStreamHeaders["Authorization"])
+
+        let staleDest = td.appendingPathComponent("stale.dmg")
+        try Data(repeating: 0x5A, count: 4096).write(to: staleDest)
+        let truncatePayload = Data("short".utf8)
+        let expectedShortSha = SHA256.hash(data: truncatePayload).map { String(format: "%02x", $0) }.joined()
+        let (gotSha, gotSize, _) = try SelfUpdater.streamTrustedFile(
+            url: "https://objects.githubusercontent.com/a/short.dmg",
+            destURL: staleDest,
+            expectedSize: Int64(truncatePayload.count),
+            fetcher: { u, _ in (truncatePayload, u) }
+        )
+        XCTAssertEqual(gotSize, Int64(truncatePayload.count))
+        XCTAssertEqual(gotSha, expectedShortSha)
+        XCTAssertEqual(try Data(contentsOf: staleDest), truncatePayload)
     }
 }

@@ -492,6 +492,25 @@
             },
             "supportsPrerelease": {
               "type": "boolean"
+            },
+            "windowsInstallerKind": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "inno",
+                "psylaunch_setup",
+                "portable_zip",
+                "portable_exe"
+              ]
+            },
+            "maxAssetBytes": {
+              "type": "integer",
+              "minimum": 1048576,
+              "maximum": 2147483648
+            },
+            "bundleId": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },

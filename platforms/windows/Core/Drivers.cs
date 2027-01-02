@@ -477,6 +477,9 @@ namespace Psylaunch
         public string UpdateChannel { get; private set; }
         public bool CheckUpdatesOnStart { get; private set; }
         public string LastUpdateCheckUtc { get; private set; }
+        public string DismissedUpdateTag { get; private set; }
+        public string UpdateEtag { get; private set; }
+        public string UpdateRateLimitResetUtc { get; private set; }
 
         public static string DefaultUpdateChannel(string productVersion)
         {
@@ -495,6 +498,9 @@ namespace Psylaunch
             UpdateChannel = (defaultUpdateChannel == "prerelease") ? "prerelease" : "stable";
             CheckUpdatesOnStart = true;
             LastUpdateCheckUtc = "";
+            DismissedUpdateTag = "";
+            UpdateEtag = "";
+            UpdateRateLimitResetUtc = "";
             Load();
         }
 
@@ -521,6 +527,9 @@ namespace Psylaunch
                 }
                 if (raw.TryGetValue("checkUpdatesOnStart", out v) && v is bool) CheckUpdatesOnStart = (bool)v;
                 if (raw.TryGetValue("lastUpdateCheckUtc", out v) && v is string) LastUpdateCheckUtc = (string)v;
+                if (raw.TryGetValue("dismissedUpdateTag", out v) && v is string) DismissedUpdateTag = ((string)v).Trim();
+                if (raw.TryGetValue("updateEtag", out v) && v is string) UpdateEtag = ((string)v).Trim();
+                if (raw.TryGetValue("updateRateLimitResetUtc", out v) && v is string) UpdateRateLimitResetUtc = ((string)v).Trim();
             }
             catch { }
         }
@@ -536,6 +545,9 @@ namespace Psylaunch
                 { "updateChannel", UpdateChannel ?? "stable" },
                 { "checkUpdatesOnStart", CheckUpdatesOnStart },
                 { "lastUpdateCheckUtc", LastUpdateCheckUtc ?? "" },
+                { "dismissedUpdateTag", DismissedUpdateTag ?? "" },
+                { "updateEtag", UpdateEtag ?? "" },
+                { "updateRateLimitResetUtc", UpdateRateLimitResetUtc ?? "" },
             };
             AtomicFiles.WriteText(FilePath, MiniJson.Write(payload, true) + "\n");
         }
@@ -575,6 +587,40 @@ namespace Psylaunch
         {
             LastUpdateCheckUtc = !string.IsNullOrEmpty(isoUtc) ? isoUtc : DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
             if (save) Save();
+        }
+
+        public void SetDismissedUpdateTag(string tag, bool save = true)
+        {
+            string cleaned = (tag ?? "").Trim();
+            if (cleaned.Length > 64) cleaned = cleaned.Substring(0, 64);
+            DismissedUpdateTag = cleaned;
+            if (save) Save();
+        }
+
+        public void SetUpdateEtag(string etag, bool save = true)
+        {
+            string cleaned = (etag ?? "").Trim();
+            if (cleaned.Length > 256) cleaned = cleaned.Substring(0, 256);
+            UpdateEtag = cleaned;
+            if (save) Save();
+        }
+
+        public void SetUpdateRateLimitResetUtc(string isoUtc, bool save = true)
+        {
+            string cleaned = (isoUtc ?? "").Trim();
+            if (cleaned.Length > 64) cleaned = cleaned.Substring(0, 64);
+            UpdateRateLimitResetUtc = cleaned;
+            if (save) Save();
+        }
+
+        public bool IsUpdateRateLimited(DateTime? nowUtc = null)
+        {
+            if (string.IsNullOrEmpty(UpdateRateLimitResetUtc)) return false;
+            DateTime resetDt;
+            if (!DateTime.TryParse(UpdateRateLimitResetUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out resetDt))
+                return false;
+            DateTime now = nowUtc ?? DateTime.UtcNow;
+            return resetDt > now;
         }
 
         public bool ShouldAutoCheckUpdates(DateTime? nowUtc = null)

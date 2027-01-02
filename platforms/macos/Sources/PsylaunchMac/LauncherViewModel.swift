@@ -51,6 +51,7 @@ final class LauncherViewModel: ObservableObject {
     var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
+    private var activeUpdateCancelToken: UpdateCancelToken? = nil
     private var browserLastStatus: String = ""
     private var gameProcess: Process? = nil
     private var activeObserver: NSObjectProtocol? = nil
@@ -355,6 +356,17 @@ final class LauncherViewModel: ObservableObject {
         checkForUpdates(quiet: true)
     }
 
+    func dismissOrCancelUpdate() {
+        if updateInProgress {
+            activeUpdateCancelToken?.cancel()
+            return
+        }
+        if let upd = availableUpdate {
+            session.launcherState.setDismissedUpdateTag(upd.tag)
+            setAvailableUpdate(nil)
+        }
+    }
+
     func checkForUpdates(quiet: Bool = false) {
         guard let repo = manifest.product["repository"] as? String, !repo.isEmpty,
               let upCap = manifest.capabilities["updater"] as? [String: Any],
@@ -367,14 +379,37 @@ final class LauncherViewModel: ObservableObject {
         let prefix = (upCap["assetPrefix"] as? String) ?? ""
         let includePre = (session.getValue("update_channel") as? String) == "prerelease"
         let currentTag = "v\(manifest.productVersion)"
+        let etag = session.launcherState.updateEtag
+        let resetUtc = session.launcherState.updateRateLimitResetUtc
+        let cacheURL = session.dataDir.appendingPathComponent("updates/releases-cache.json")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let found = try SelfUpdater.checkForUpdates(repository: repo, currentTag: currentTag, assetPrefix: prefix, includePrereleases: includePre)
+                let res = try SelfUpdater.checkForUpdatesDetailed(
+                    repository: repo,
+                    currentTag: currentTag,
+                    assetPrefix: prefix,
+                    includePrereleases: includePre,
+                    etag: etag,
+                    rateLimitResetUTC: resetUtc,
+                    cacheURL: cacheURL
+                )
                 Task { @MainActor in
                     guard let self else { return }
-                    try? self.session.launcherState.setLastUpdateCheckUtc()
-                    if let found {
-                        self.setAvailableUpdate(found)
+                    self.session.launcherState.setLastUpdateCheckUtc()
+                    self.session.launcherState.setUpdateEtag(res.etag)
+                    self.session.launcherState.setUpdateRateLimitResetUtc(res.rateLimitResetUTC)
+                    if res.rateLimited {
+                        if !quiet {
+                            self.statusMessage = self.ui("ui.update.rate_limited")
+                        }
+                        return
+                    }
+                    if let found = res.update {
+                        if quiet && found.tag == self.session.launcherState.dismissedUpdateTag {
+                            self.setAvailableUpdate(nil)
+                        } else {
+                            self.setAvailableUpdate(found)
+                        }
                     } else {
                         self.setAvailableUpdate(nil)
                         if !quiet {
@@ -386,7 +421,7 @@ final class LauncherViewModel: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     if quiet {
-                        try? self.session.launcherState.setLastUpdateCheckUtc()
+                        self.session.launcherState.setLastUpdateCheckUtc()
                     } else {
                         self.statusMessage = error.localizedDescription
                     }
@@ -411,39 +446,106 @@ final class LauncherViewModel: ObservableObject {
 
     func openUpdateAction() {
         guard !updateInProgress, let upd = availableUpdate else { return }
+        if launchState != .idle {
+            statusMessage = ui("ui.update.game_running")
+            return
+        }
         let targetApp = Bundle.main.bundleURL
         let mode = SelfUpdater.detectInstallMode(installURL: targetApp)
         if mode.canSelfInstall,
            let asset = SelfUpdater.selectPlatformAsset(update: upd, platform: "macos", assetPrefix: updaterAssetPrefix) {
+            let upCap = manifest.capabilities["updater"] as? [String: Any]
+            let maxBytes = Int64(JsonValues.asInt(upCap?["maxAssetBytes"]) ?? Int(SelfUpdater.defaultMaxAssetBytes))
+            let bundleId = (upCap?["bundleId"] as? String) ?? (Bundle.main.bundleIdentifier ?? "")
+            let oldVersion = "v\(manifest.productVersion)"
+            let launchArgs = Array(CommandLine.arguments.dropFirst())
+            let dlURL: URL
+            do {
+                dlURL = try SelfUpdater.safeAssetDownloadURL(
+                    updatesDir: session.dataDir.appendingPathComponent("updates", isDirectory: true),
+                    assetName: asset.name
+                )
+            } catch {
+                statusMessage = error.localizedDescription
+                return
+            }
+            let token = UpdateCancelToken()
+            activeUpdateCancelToken = token
             updateInProgress = true
-            let dlURL = session.dataDir.appendingPathComponent("updates/\(asset.name)")
+            let uiStrings = manifest.uiStrings
             let txMgr = UpdateTransactionManager(dataDir: session.dataDir)
-            statusMessage = ui("ui.update.available") + ": \(upd.tag)"
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            statusMessage = ManifestLoader.uiText(uiStrings, "ui.update.downloading", ["tag": upd.tag])
+            var lastReportedPct = -1
+            Task.detached(priority: .userInitiated) { [weak self] in
                 defer { try? FileManager.default.removeItem(at: dlURL) }
                 do {
-                    _ = try SelfUpdater.verifyAndDownloadAsset(update: upd, asset: asset, destURL: dlURL)
-                    _ = try txMgr.applyDmgUpdate(dmgURL: dlURL, targetAppURL: targetApp, newVersion: upd.tag)
-                    Task { @MainActor in
-                        guard let self else { return }
-                        let config = NSWorkspace.OpenConfiguration()
-                        config.createsNewApplicationInstance = true
-                        NSWorkspace.shared.openApplication(at: targetApp, configuration: config) { _, launchError in
+                    _ = try SelfUpdater.verifyAndDownloadAsset(
+                        update: upd,
+                        asset: asset,
+                        destURL: dlURL,
+                        maxBytes: maxBytes,
+                        cancelToken: token,
+                        onProgress: { written, total in
+                            guard total > 0 else { return }
+                            let pct = min(100, Int((written * 100) / total))
+                            if pct == lastReportedPct { return }
+                            lastReportedPct = pct
+                            let msg = ManifestLoader.uiText(
+                                uiStrings,
+                                "ui.update.downloading_progress",
+                                ["tag": upd.tag, "percent": String(pct)]
+                            )
                             Task { @MainActor in
-                                if let launchError {
-                                    self.updateInProgress = false
-                                    self.statusMessage = launchError.localizedDescription
-                                    self.bump()
-                                } else {
-                                    NSApp.terminate(nil)
-                                }
+                                self?.statusMessage = msg
                             }
                         }
+                    )
+                    if token.isCancelled {
+                        throw UpdateCanceledError()
+                    }
+                    let readyToSwap = await MainActor.run { [weak self] () -> Bool in
+                        guard let self else { return false }
+                        if self.launchState != .idle {
+                            self.activeUpdateCancelToken = nil
+                            self.updateInProgress = false
+                            self.statusMessage = self.ui("ui.update.game_running")
+                            return false
+                        }
+                        self.statusMessage = ManifestLoader.uiText(uiStrings, "ui.update.installing", ["tag": upd.tag])
+                        return true
+                    }
+                    if !readyToSwap { return }
+                    _ = try txMgr.applyDmgUpdate(
+                        dmgURL: dlURL,
+                        targetAppURL: targetApp,
+                        newVersion: upd.tag,
+                        expectedBundleId: bundleId,
+                        expectedVersion: upd.tag
+                    )
+                    let bakURL = targetApp.deletingLastPathComponent().appendingPathComponent(".\(targetApp.lastPathComponent).bak", isDirectory: true)
+                    try txMgr.launchWatchdogRelaunch(
+                        pid: ProcessInfo.processInfo.processIdentifier,
+                        appURL: targetApp,
+                        backupURL: bakURL,
+                        oldVersion: oldVersion,
+                        launchArgs: launchArgs
+                    )
+                    await MainActor.run {
+                        NSApp.terminate(nil)
+                    }
+                } catch is UpdateCanceledError {
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.activeUpdateCancelToken = nil
+                        self.updateInProgress = false
+                        self.statusMessage = self.ui("ui.update.canceled")
                     }
                 } catch {
-                    Task { @MainActor in
-                        self?.updateInProgress = false
-                        self?.statusMessage = error.localizedDescription
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.activeUpdateCancelToken = nil
+                        self.updateInProgress = false
+                        self.statusMessage = error.localizedDescription
                     }
                 }
             }

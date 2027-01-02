@@ -4,12 +4,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 #if NET5_0_OR_GREATER || NETCOREAPP
 using System.Net.Http;
+using System.Threading;
 #endif
 
 namespace Psylaunch
@@ -19,6 +21,7 @@ namespace Psylaunch
         public string Name { get; set; }
         public string Url { get; set; }
         public string Sha256 { get; set; }
+        public long Size { get; set; }
     }
 
     public sealed class ReleaseUpdate
@@ -46,8 +49,45 @@ namespace Psylaunch
         public string FinalUrl { get; set; }
     }
 
+    public sealed class FetchHttpResult
+    {
+        public int StatusCode { get; set; }
+        public byte[] Body { get; set; }
+        public string FinalUrl { get; set; }
+        public string ETag { get; set; }
+        public long? RateLimitRemaining { get; set; }
+        public long? RateLimitReset { get; set; }
+        public long? RetryAfter { get; set; }
+
+        public FetchHttpResult()
+        {
+            Body = new byte[0];
+            FinalUrl = "";
+            ETag = "";
+        }
+    }
+
+    public sealed class UpdateCheckResult
+    {
+        public string Status { get; set; }
+        public ReleaseUpdate Update { get; set; }
+        public string ETag { get; set; }
+        public string RateLimitResetUtc { get; set; }
+
+        public UpdateCheckResult()
+        {
+            Status = "ok";
+            ETag = "";
+            RateLimitResetUtc = "";
+        }
+    }
+
     public static class SelfUpdater
     {
+        public const long DefaultApiMaxBytes = 4L * 1024 * 1024;
+        public const long DefaultMaxAssetBytes = 256L * 1024 * 1024;
+        public const int DefaultStreamTimeoutMs = 60000;
+        const int StreamChunkBytes = 65536;
         static readonly HashSet<string> AllowedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "github.com",
@@ -70,6 +110,50 @@ namespace Psylaunch
             if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
             if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
             return AllowedHosts.Contains(uri.Host);
+        }
+
+        static readonly HashSet<string> WindowsReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+
+        public static bool IsSafeAssetName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length > 255) return false;
+            if (name == "." || name == "..") return false;
+            if (!string.Equals(name, name.Trim(), StringComparison.Ordinal)) return false;
+            if (name.EndsWith(".", StringComparison.Ordinal) || name.EndsWith(" ", StringComparison.Ordinal)) return false;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char ch = name[i];
+                if (ch < 32 || ch == 127 || ch == '/' || ch == '\\' || ch == ':') return false;
+            }
+            int dot = name.IndexOf('.');
+            string stem = dot >= 0 ? name.Substring(0, dot) : name;
+            if (WindowsReservedNames.Contains(stem)) return false;
+            return true;
+        }
+
+        public static string ValidateSafeAssetName(string name)
+        {
+            if (!IsSafeAssetName(name))
+                throw new InvalidOperationException("Unsafe release asset filename rejected: " + (name ?? ""));
+            return name;
+        }
+
+        public static string SafeAssetDownloadPath(string updatesDir, string assetName)
+        {
+            string safeName = ValidateSafeAssetName(assetName);
+            if (string.IsNullOrEmpty(updatesDir))
+                throw new InvalidOperationException("Updates directory is required.");
+            Directory.CreateDirectory(updatesDir);
+            string fullRoot = Path.GetFullPath(updatesDir);
+            string contained = GameInstaller.ResolveContainedNoReparse(fullRoot, safeName);
+            if (string.IsNullOrEmpty(contained))
+                throw new InvalidOperationException("Release asset path escapes updates directory or uses a reparse point: " + safeName);
+            return contained;
         }
 
         static long[] ParseSemverTuple(string tag)
@@ -175,14 +259,21 @@ namespace Psylaunch
                         object nObj, dlObj, dObj;
                         string n = ad.TryGetValue("name", out nObj) && nObj is string ? (string)nObj : "";
                         string dl = ad.TryGetValue("browser_download_url", out dlObj) && dlObj is string ? (string)dlObj : "";
-                        if (n.Length == 0 || !IsTrustedGitHubUrl(dl)) continue;
+                        if (!IsSafeAssetName(n) || !IsTrustedGitHubUrl(dl)) continue;
                         string sha = null;
                         if (ad.TryGetValue("digest", out dObj) && dObj is string && ((string)dObj).StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
                         {
                             string cand = ((string)dObj).Substring(7).Trim().ToLowerInvariant();
                             if (Hex64Regex.IsMatch(cand)) sha = cand;
                         }
-                        assets.Add(new ReleaseAsset { Name = n, Url = dl, Sha256 = sha });
+                        long size = 0;
+                        object szObj;
+                        if (ad.TryGetValue("size", out szObj) && MiniJson.IsNumber(szObj))
+                        {
+                            long parsedSz = Convert.ToInt64(szObj, CultureInfo.InvariantCulture);
+                            if (parsedSz > 0) size = parsedSz;
+                        }
+                        assets.Add(new ReleaseAsset { Name = n, Url = dl, Sha256 = sha, Size = size });
                     }
                 }
 
@@ -327,51 +418,182 @@ namespace Psylaunch
             return null;
         }
 
-        static FetchResponse DefaultFetch(string url, IDictionary<string, string> headers)
+        static long? ParseLongHeader(string raw)
         {
+            if (string.IsNullOrEmpty(raw)) return null;
+            long val;
+            return long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out val) ? (long?)val : null;
+        }
+
+        static string GetHeaderValue(WebHeaderCollection headers, string key)
+        {
+            if (headers == null) return "";
+            string val = headers[key];
+            return val != null ? val.Trim() : "";
+        }
+
+#if NET5_0_OR_GREATER || NETCOREAPP
+        static string GetHttpHeaderValue(System.Net.Http.Headers.HttpResponseHeaders headers, string key)
+        {
+            IEnumerable<string> vals;
+            if (headers != null && headers.TryGetValues(key, out vals))
+            {
+                foreach (string v in vals)
+                    if (!string.IsNullOrEmpty(v)) return v.Trim();
+            }
+            return "";
+        }
+#endif
+
+        static byte[] ReadBoundedStream(Stream stream, long maxBytes)
+        {
+            using (var ms = new MemoryStream())
+            {
+                byte[] buf = new byte[StreamChunkBytes];
+                int n;
+                long total = 0;
+                while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += n;
+                    if (total > maxBytes)
+                        throw new InvalidOperationException("Update response exceeded maximum allowed size (" + maxBytes + " bytes).");
+                    ms.Write(buf, 0, n);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        static void StripAuthIfNotApi(string url, IDictionary<string, string> headers)
+        {
+            if (!IsGitHubApiUrl(url))
+                headers.Remove("Authorization");
+        }
+
+        public static FetchHttpResult FetchTrustedHttp(
+            string url,
+            IDictionary<string, string> headers = null,
+            int timeoutMs = 20000,
+            long maxBytes = DefaultApiMaxBytes,
+            Func<string, IDictionary<string, string>, FetchHttpResult> httpFetcher = null)
+        {
+            if (!IsTrustedGitHubUrl(url))
+                throw new InvalidOperationException("Blocked untrusted update URL: " + url);
+            var currentHeaders = headers != null
+                ? new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "User-Agent", "Psylaunch-Updater/1.0" } };
+            StripAuthIfNotApi(url, currentHeaders);
+            if (httpFetcher != null)
+            {
+                var mocked = httpFetcher(url, currentHeaders);
+                if (mocked == null || !IsTrustedGitHubUrl(mocked.FinalUrl))
+                    throw new InvalidOperationException("Blocked untrusted redirect destination: " + (mocked == null ? "" : mocked.FinalUrl));
+                if (mocked.Body != null && mocked.Body.LongLength > maxBytes)
+                    throw new InvalidOperationException("Update response exceeded maximum allowed size (" + maxBytes + " bytes).");
+                return mocked;
+            }
+
             string current = url;
-            var currentHeaders = new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
             for (int hop = 0; hop < 6; hop++)
             {
                 if (!IsTrustedGitHubUrl(current))
                     throw new InvalidOperationException("Blocked untrusted redirect URL: " + current);
-                if (!IsGitHubApiUrl(current))
-                    currentHeaders.Remove("Authorization");
+                StripAuthIfNotApi(current, currentHeaders);
 #if NET5_0_OR_GREATER || NETCOREAPP
                 using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
-                using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) })
+                using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, timeoutMs)) })
                 using (var req = new HttpRequestMessage(HttpMethod.Get, current))
                 {
                     foreach (var kv in currentHeaders) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-                    var resp = client.SendAsync(req).GetAwaiter().GetResult();
-                    int code = (int)resp.StatusCode;
-                    if (code >= 300 && code < 400 && resp.Headers.Location != null)
+                    using (var resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
                     {
-                        var next = new Uri(new Uri(current), resp.Headers.Location).AbsoluteUri;
-                        if (!IsTrustedGitHubUrl(next))
-                            throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
-                        if (!IsGitHubApiUrl(next))
-                            currentHeaders.Remove("Authorization");
-                        current = next;
-                        continue;
+                        int code = (int)resp.StatusCode;
+                        if (code >= 300 && code < 400 && resp.Headers.Location != null)
+                        {
+                            var next = new Uri(new Uri(current), resp.Headers.Location).AbsoluteUri;
+                            if (!IsTrustedGitHubUrl(next))
+                                throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
+                            StripAuthIfNotApi(next, currentHeaders);
+                            current = next;
+                            continue;
+                        }
+                        string etag = GetHttpHeaderValue(resp.Headers, "ETag");
+                        long? remaining = ParseLongHeader(GetHttpHeaderValue(resp.Headers, "X-RateLimit-Remaining"));
+                        long? reset = ParseLongHeader(GetHttpHeaderValue(resp.Headers, "X-RateLimit-Reset"));
+                        long? retryAfter = ParseLongHeader(GetHttpHeaderValue(resp.Headers, "Retry-After"));
+                        if (code == 304 || code == 403 || code == 429)
+                        {
+                            return new FetchHttpResult
+                            {
+                                StatusCode = code,
+                                Body = new byte[0],
+                                FinalUrl = current,
+                                ETag = etag,
+                                RateLimitRemaining = remaining,
+                                RateLimitReset = reset,
+                                RetryAfter = retryAfter,
+                            };
+                        }
+                        resp.EnsureSuccessStatusCode();
+                        if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value > maxBytes)
+                            throw new InvalidOperationException("Update response exceeded maximum allowed size (" + maxBytes + " bytes).");
+                        using (var stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                        {
+                            return new FetchHttpResult
+                            {
+                                StatusCode = code,
+                                Body = ReadBoundedStream(stream, maxBytes),
+                                FinalUrl = current,
+                                ETag = etag,
+                                RateLimitRemaining = remaining,
+                                RateLimitReset = reset,
+                                RetryAfter = retryAfter,
+                            };
+                        }
                     }
-                    resp.EnsureSuccessStatusCode();
-                    byte[] body = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-                    return new FetchResponse { Body = body, FinalUrl = current };
                 }
 #else
                 ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
                 var req = (HttpWebRequest)WebRequest.Create(current);
                 req.AllowAutoRedirect = false;
-                req.Timeout = 20000;
-                req.ReadWriteTimeout = 20000;
+                req.Timeout = Math.Max(1000, timeoutMs);
+                req.ReadWriteTimeout = Math.Max(1000, timeoutMs);
                 foreach (var kv in currentHeaders)
                 {
                     if (string.Equals(kv.Key, "User-Agent", StringComparison.OrdinalIgnoreCase)) req.UserAgent = kv.Value;
                     else if (string.Equals(kv.Key, "Accept", StringComparison.OrdinalIgnoreCase)) req.Accept = kv.Value;
                     else req.Headers[kv.Key] = kv.Value;
                 }
-                using (var resp = (HttpWebResponse)req.GetResponse())
+                HttpWebResponse resp = null;
+                try
+                {
+                    resp = (HttpWebResponse)req.GetResponse();
+                }
+                catch (WebException wex)
+                {
+                    var errResp = wex.Response as HttpWebResponse;
+                    if (errResp != null)
+                    {
+                        using (errResp)
+                        {
+                            int errCode = (int)errResp.StatusCode;
+                            if (errCode == 304 || errCode == 403 || errCode == 429)
+                            {
+                                return new FetchHttpResult
+                                {
+                                    StatusCode = errCode,
+                                    Body = new byte[0],
+                                    FinalUrl = current,
+                                    ETag = GetHeaderValue(errResp.Headers, "ETag"),
+                                    RateLimitRemaining = ParseLongHeader(GetHeaderValue(errResp.Headers, "X-RateLimit-Remaining")),
+                                    RateLimitReset = ParseLongHeader(GetHeaderValue(errResp.Headers, "X-RateLimit-Reset")),
+                                    RetryAfter = ParseLongHeader(GetHeaderValue(errResp.Headers, "Retry-After")),
+                                };
+                            }
+                        }
+                    }
+                    throw;
+                }
+                using (resp)
                 {
                     int code = (int)resp.StatusCode;
                     if (code >= 300 && code < 400)
@@ -381,18 +603,24 @@ namespace Psylaunch
                         string next = new Uri(new Uri(current), loc).AbsoluteUri;
                         if (!IsTrustedGitHubUrl(next))
                             throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
-                        if (!IsGitHubApiUrl(next))
-                            currentHeaders.Remove("Authorization");
+                        StripAuthIfNotApi(next, currentHeaders);
                         current = next;
                         continue;
                     }
+                    if (resp.ContentLength > maxBytes)
+                        throw new InvalidOperationException("Update response exceeded maximum allowed size (" + maxBytes + " bytes).");
                     using (var stream = resp.GetResponseStream())
-                    using (var ms = new MemoryStream())
                     {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
-                        return new FetchResponse { Body = ms.ToArray(), FinalUrl = current };
+                        return new FetchHttpResult
+                        {
+                            StatusCode = code,
+                            Body = ReadBoundedStream(stream, maxBytes),
+                            FinalUrl = current,
+                            ETag = GetHeaderValue(resp.Headers, "ETag"),
+                            RateLimitRemaining = ParseLongHeader(GetHeaderValue(resp.Headers, "X-RateLimit-Remaining")),
+                            RateLimitReset = ParseLongHeader(GetHeaderValue(resp.Headers, "X-RateLimit-Reset")),
+                            RetryAfter = ParseLongHeader(GetHeaderValue(resp.Headers, "Retry-After")),
+                        };
                     }
                 }
 #endif
@@ -400,15 +628,168 @@ namespace Psylaunch
             throw new InvalidOperationException("Too many redirects while checking for updates");
         }
 
-        public static byte[] FetchTrustedBytes(string url, IDictionary<string, string> headers = null, Func<string, IDictionary<string, string>, FetchResponse> fetcher = null)
+        static FetchResponse DefaultFetch(string url, IDictionary<string, string> headers, long maxBytes = DefaultApiMaxBytes)
+        {
+            var res = FetchTrustedHttp(url, headers, 20000, maxBytes, null);
+            if (res.StatusCode >= 400)
+                throw new InvalidOperationException("Update HTTP request failed with status " + res.StatusCode);
+            return new FetchResponse { Body = res.Body, FinalUrl = res.FinalUrl };
+        }
+
+        public static byte[] FetchTrustedBytes(
+            string url,
+            IDictionary<string, string> headers = null,
+            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null,
+            long maxBytes = DefaultApiMaxBytes)
         {
             if (!IsTrustedGitHubUrl(url))
                 throw new InvalidOperationException("Blocked untrusted update URL: " + url);
             var h = headers ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "User-Agent", "Psylaunch-Updater/1.0" } };
-            var resp = fetcher != null ? fetcher(url, h) : DefaultFetch(url, h);
+            var resp = fetcher != null ? fetcher(url, h) : DefaultFetch(url, h, maxBytes);
             if (resp == null || !IsTrustedGitHubUrl(resp.FinalUrl))
                 throw new InvalidOperationException("Blocked untrusted redirect destination: " + (resp == null ? "" : resp.FinalUrl));
-            return resp.Body ?? new byte[0];
+            byte[] body = resp.Body ?? new byte[0];
+            if (body.LongLength > maxBytes)
+                throw new InvalidOperationException("Update response exceeded maximum allowed size (" + maxBytes + " bytes).");
+            return body;
+        }
+
+        static string ComputeRateLimitResetUtc(FetchHttpResult res, DateTime nowUtc)
+        {
+            long waitSec = 300;
+            if (res.RetryAfter.HasValue && res.RetryAfter.Value > 0)
+            {
+                waitSec = Math.Max(60L, Math.Min(3600L, res.RetryAfter.Value));
+            }
+            else if (res.RateLimitReset.HasValue && res.RateLimitReset.Value > 0)
+            {
+                DateTime epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                DateTime resetDt = epoch.AddSeconds(res.RateLimitReset.Value);
+                double delta = (resetDt - nowUtc).TotalSeconds;
+                waitSec = Math.Max(60L, Math.Min(3600L, (long)delta));
+            }
+            return nowUtc.AddSeconds(waitSec).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        }
+
+        static IList<object> LoadReleasesCache(string cachePath, string repository)
+        {
+            if (string.IsNullOrEmpty(cachePath) || !File.Exists(cachePath)) return null;
+            try
+            {
+                var obj = MiniJson.Parse(File.ReadAllText(cachePath, Encoding.UTF8)) as IDictionary<string, object>;
+                if (obj == null) return null;
+                object repoObj, relObj;
+                if (!obj.TryGetValue("repository", out repoObj) || !string.Equals(repoObj as string, repository, StringComparison.Ordinal))
+                    return null;
+                return obj.TryGetValue("releases", out relObj) ? relObj as IList<object> : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static void SaveReleasesCache(string cachePath, string repository, IList<object> releases)
+        {
+            if (string.IsNullOrEmpty(cachePath) || releases == null) return;
+            try
+            {
+                var doc = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "repository", repository },
+                    { "releases", releases },
+                };
+                AtomicFiles.WriteText(cachePath, MiniJson.Write(doc, true) + "\n");
+            }
+            catch { }
+        }
+
+        public static UpdateCheckResult CheckForUpdatesDetailed(
+            string repository,
+            string currentTag,
+            string assetPrefix = "",
+            bool includePrereleases = false,
+            string etag = "",
+            string rateLimitResetUtc = "",
+            string cachePath = null,
+            DateTime? nowUtc = null,
+            Func<string, IDictionary<string, string>, FetchHttpResult> httpFetcher = null,
+            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null,
+            IDictionary<string, string> env = null,
+            Func<string> ghTokenRunner = null)
+        {
+            DateTime now = nowUtc ?? DateTime.UtcNow;
+            if (!string.IsNullOrEmpty(rateLimitResetUtc))
+            {
+                DateTime resetDt;
+                if (DateTime.TryParse(rateLimitResetUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out resetDt) && resetDt > now)
+                {
+                    return new UpdateCheckResult { Status = "rate_limited", Update = null, ETag = etag ?? "", RateLimitResetUtc = rateLimitResetUtc };
+                }
+            }
+
+            string url = "https://api.github.com/repos/" + repository + "/releases?per_page=15";
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "User-Agent", "Psylaunch-Updater/1.0" },
+                { "Accept", "application/vnd.github+json" },
+            };
+            string token = ResolveGitHubToken(env, ghTokenRunner);
+            if (!string.IsNullOrEmpty(token) && IsGitHubApiUrl(url))
+                headers["Authorization"] = "Bearer " + token;
+
+            var cached = LoadReleasesCache(cachePath, repository);
+            if (!string.IsNullOrEmpty(etag) && cached != null)
+                headers["If-None-Match"] = etag;
+
+            if (httpFetcher == null && fetcher != null)
+            {
+                byte[] raw = FetchTrustedBytes(url, headers, fetcher);
+                var list = MiniJson.Parse(Encoding.UTF8.GetString(raw)) as IList<object>;
+                if (list == null)
+                    return new UpdateCheckResult { Status = "ok", Update = null, ETag = etag ?? "" };
+                SaveReleasesCache(cachePath, repository, list);
+                return new UpdateCheckResult
+                {
+                    Status = "ok",
+                    Update = SelectLatestRelease(list, currentTag, assetPrefix, includePrereleases, repository),
+                    ETag = etag ?? "",
+                };
+            }
+
+            var res = FetchTrustedHttp(url, headers, 20000, DefaultApiMaxBytes, httpFetcher);
+            if (res.StatusCode == 304 && cached != null)
+            {
+                return new UpdateCheckResult
+                {
+                    Status = "not_modified",
+                    Update = SelectLatestRelease(cached, currentTag, assetPrefix, includePrereleases, repository),
+                    ETag = !string.IsNullOrEmpty(res.ETag) ? res.ETag : (etag ?? ""),
+                };
+            }
+            if (res.StatusCode == 429 || (res.StatusCode == 403 && ((res.RateLimitRemaining.HasValue && res.RateLimitRemaining.Value == 0) || res.RetryAfter.HasValue)))
+            {
+                return new UpdateCheckResult
+                {
+                    Status = "rate_limited",
+                    Update = null,
+                    ETag = etag ?? "",
+                    RateLimitResetUtc = ComputeRateLimitResetUtc(res, now),
+                };
+            }
+            if (res.StatusCode >= 400)
+                throw new InvalidOperationException("Update HTTP request failed with status " + res.StatusCode);
+
+            var parsedList = MiniJson.Parse(Encoding.UTF8.GetString(res.Body ?? new byte[0])) as IList<object>;
+            if (parsedList == null)
+                return new UpdateCheckResult { Status = "ok", Update = null, ETag = !string.IsNullOrEmpty(res.ETag) ? res.ETag : (etag ?? "") };
+            SaveReleasesCache(cachePath, repository, parsedList);
+            return new UpdateCheckResult
+            {
+                Status = "ok",
+                Update = SelectLatestRelease(parsedList, currentTag, assetPrefix, includePrereleases, repository),
+                ETag = !string.IsNullOrEmpty(res.ETag) ? res.ETag : (etag ?? ""),
+            };
         }
 
         public static ReleaseUpdate CheckForUpdates(
@@ -420,19 +801,213 @@ namespace Psylaunch
             IDictionary<string, string> env = null,
             Func<string> ghTokenRunner = null)
         {
-            string url = "https://api.github.com/repos/" + repository + "/releases?per_page=15";
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            return CheckForUpdatesDetailed(
+                repository,
+                currentTag,
+                assetPrefix,
+                includePrereleases,
+                "",
+                "",
+                null,
+                null,
+                null,
+                fetcher,
+                env,
+                ghTokenRunner).Update;
+        }
+
+        static string FormatSha256Hex(byte[] hash)
+        {
+            var sb = new StringBuilder(64);
+            for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        public static Tuple<string, long> StreamTrustedFile(
+            string url,
+            string destPath,
+            IDictionary<string, string> headers = null,
+            long expectedSize = 0,
+            long maxBytes = DefaultMaxAssetBytes,
+            int readTimeoutMs = DefaultStreamTimeoutMs,
+            Func<bool> isCanceled = null,
+            Action<long, long> onProgress = null,
+            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null)
+        {
+            if (!IsTrustedGitHubUrl(url))
+                throw new InvalidOperationException("Blocked untrusted update URL: " + url);
+            if (expectedSize > 0 && expectedSize > maxBytes)
+                throw new InvalidOperationException("Asset size " + expectedSize + " exceeds maximum allowed size (" + maxBytes + " bytes).");
+            if (isCanceled != null && isCanceled())
+                throw new OperationCanceledException("Update canceled");
+
+            var currentHeaders = headers != null
+                ? new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "User-Agent", "Psylaunch-Updater/1.0" } };
+            StripAuthIfNotApi(url, currentHeaders);
+
+            string dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            long written = 0;
+            try
             {
-                { "User-Agent", "Psylaunch-Updater/1.0" },
-                { "Accept", "application/vnd.github+json" },
-            };
-            string token = ResolveGitHubToken(env, ghTokenRunner);
-            if (!string.IsNullOrEmpty(token) && IsGitHubApiUrl(url))
-                headers["Authorization"] = "Bearer " + token;
-            byte[] raw = FetchTrustedBytes(url, headers, fetcher);
-            var list = MiniJson.Parse(Encoding.UTF8.GetString(raw)) as IList<object>;
-            if (list == null) return null;
-            return SelectLatestRelease(list, currentTag, assetPrefix, includePrereleases, repository);
+                if (fetcher != null)
+                {
+                    var mocked = fetcher(url, currentHeaders);
+                    if (mocked == null || !IsTrustedGitHubUrl(mocked.FinalUrl))
+                        throw new InvalidOperationException("Blocked untrusted redirect destination: " + (mocked == null ? "" : mocked.FinalUrl));
+                    byte[] data = mocked.Body ?? new byte[0];
+                    long total = expectedSize > 0 ? expectedSize : data.LongLength;
+                    using (var sha = SHA256.Create())
+                    using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        int offset = 0;
+                        while (offset < data.Length)
+                        {
+                            if (isCanceled != null && isCanceled())
+                                throw new OperationCanceledException("Update canceled");
+                            int count = Math.Min(StreamChunkBytes, data.Length - offset);
+                            written += count;
+                            if (written > maxBytes)
+                                throw new InvalidOperationException("Update download exceeded maximum allowed size (" + maxBytes + " bytes).");
+                            if (expectedSize > 0 && written > expectedSize)
+                                throw new InvalidOperationException("Update download exceeded expected asset size (" + expectedSize + " bytes).");
+                            fs.Write(data, offset, count);
+                            sha.TransformBlock(data, offset, count, null, 0);
+                            offset += count;
+                            if (onProgress != null) onProgress(written, total);
+                        }
+                        sha.TransformFinalBlock(new byte[0], 0, 0);
+                        if (expectedSize > 0 && written != expectedSize)
+                            throw new InvalidOperationException("Asset size mismatch: expected " + expectedSize + ", got " + written);
+                        return Tuple.Create(FormatSha256Hex(sha.Hash), written);
+                    }
+                }
+
+                string current = url;
+                for (int hop = 0; hop < 6; hop++)
+                {
+                    if (!IsTrustedGitHubUrl(current))
+                        throw new InvalidOperationException("Blocked untrusted redirect URL: " + current);
+                    StripAuthIfNotApi(current, currentHeaders);
+#if NET5_0_OR_GREATER || NETCOREAPP
+                    using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
+                    using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(30) })
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, current))
+                    {
+                        foreach (var kv in currentHeaders) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                        using (var hdrCts = new CancellationTokenSource(Math.Max(1000, readTimeoutMs)))
+                        using (var resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, hdrCts.Token).GetAwaiter().GetResult())
+                        {
+                            int code = (int)resp.StatusCode;
+                            if (code >= 300 && code < 400 && resp.Headers.Location != null)
+                            {
+                                var next = new Uri(new Uri(current), resp.Headers.Location).AbsoluteUri;
+                                if (!IsTrustedGitHubUrl(next))
+                                    throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
+                                StripAuthIfNotApi(next, currentHeaders);
+                                current = next;
+                                continue;
+                            }
+                            resp.EnsureSuccessStatusCode();
+                            long? cl = resp.Content.Headers.ContentLength;
+                            if (cl.HasValue && cl.Value > maxBytes)
+                                throw new InvalidOperationException("Update download exceeded maximum allowed size (" + maxBytes + " bytes).");
+                            long total = expectedSize > 0 ? expectedSize : (cl.HasValue && cl.Value > 0 ? cl.Value : 0);
+                            using (var sha = SHA256.Create())
+                            using (var src = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                            using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                            {
+                                byte[] buf = new byte[StreamChunkBytes];
+                                while (true)
+                                {
+                                    if (isCanceled != null && isCanceled())
+                                        throw new OperationCanceledException("Update canceled");
+                                    int n;
+                                    using (var readCts = new CancellationTokenSource(Math.Max(1000, readTimeoutMs)))
+                                    {
+                                        n = src.ReadAsync(buf, 0, buf.Length, readCts.Token).GetAwaiter().GetResult();
+                                    }
+                                    if (n <= 0) break;
+                                    written += n;
+                                    if (written > maxBytes)
+                                        throw new InvalidOperationException("Update download exceeded maximum allowed size (" + maxBytes + " bytes).");
+                                    if (expectedSize > 0 && written > expectedSize)
+                                        throw new InvalidOperationException("Update download exceeded expected asset size (" + expectedSize + " bytes).");
+                                    fs.Write(buf, 0, n);
+                                    sha.TransformBlock(buf, 0, n, null, 0);
+                                    if (onProgress != null) onProgress(written, total);
+                                }
+                                sha.TransformFinalBlock(new byte[0], 0, 0);
+                                if (expectedSize > 0 && written != expectedSize)
+                                    throw new InvalidOperationException("Asset size mismatch: expected " + expectedSize + ", got " + written);
+                                return Tuple.Create(FormatSha256Hex(sha.Hash), written);
+                            }
+                        }
+                    }
+#else
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                    var req = (HttpWebRequest)WebRequest.Create(current);
+                    req.AllowAutoRedirect = false;
+                    req.Timeout = Math.Max(1000, readTimeoutMs);
+                    req.ReadWriteTimeout = Math.Max(1000, readTimeoutMs);
+                    foreach (var kv in currentHeaders)
+                    {
+                        if (string.Equals(kv.Key, "User-Agent", StringComparison.OrdinalIgnoreCase)) req.UserAgent = kv.Value;
+                        else if (string.Equals(kv.Key, "Accept", StringComparison.OrdinalIgnoreCase)) req.Accept = kv.Value;
+                        else req.Headers[kv.Key] = kv.Value;
+                    }
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int code = (int)resp.StatusCode;
+                        if (code >= 300 && code < 400)
+                        {
+                            string loc = resp.Headers["Location"];
+                            if (string.IsNullOrEmpty(loc)) throw new InvalidOperationException("Redirect missing Location header");
+                            string next = new Uri(new Uri(current), loc).AbsoluteUri;
+                            if (!IsTrustedGitHubUrl(next))
+                                throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
+                            StripAuthIfNotApi(next, currentHeaders);
+                            current = next;
+                            continue;
+                        }
+                        if (resp.ContentLength > maxBytes)
+                            throw new InvalidOperationException("Update download exceeded maximum allowed size (" + maxBytes + " bytes).");
+                        long total = expectedSize > 0 ? expectedSize : (resp.ContentLength > 0 ? resp.ContentLength : 0);
+                        using (var sha = SHA256.Create())
+                        using (var src = resp.GetResponseStream())
+                        using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buf = new byte[StreamChunkBytes];
+                            int n;
+                            while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (isCanceled != null && isCanceled())
+                                    throw new OperationCanceledException("Update canceled");
+                                written += n;
+                                if (written > maxBytes)
+                                    throw new InvalidOperationException("Update download exceeded maximum allowed size (" + maxBytes + " bytes).");
+                                if (expectedSize > 0 && written > expectedSize)
+                                    throw new InvalidOperationException("Update download exceeded expected asset size (" + expectedSize + " bytes).");
+                                fs.Write(buf, 0, n);
+                                sha.TransformBlock(buf, 0, n, null, 0);
+                                if (onProgress != null) onProgress(written, total);
+                            }
+                            sha.TransformFinalBlock(new byte[0], 0, 0);
+                            if (expectedSize > 0 && written != expectedSize)
+                                throw new InvalidOperationException("Asset size mismatch: expected " + expectedSize + ", got " + written);
+                            return Tuple.Create(FormatSha256Hex(sha.Hash), written);
+                        }
+                    }
+#endif
+                }
+                throw new InvalidOperationException("Too many redirects while downloading update.");
+            }
+            catch
+            {
+                if (File.Exists(destPath)) { try { File.Delete(destPath); } catch { } }
+                throw;
+            }
         }
 
         public static string VerifyAndDownloadAsset(
@@ -440,8 +1015,13 @@ namespace Psylaunch
             ReleaseAsset asset,
             string destPath,
             string expectedSha256 = null,
-            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null)
+            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null,
+            long maxBytes = DefaultMaxAssetBytes,
+            int readTimeoutMs = DefaultStreamTimeoutMs,
+            Func<bool> isCanceled = null,
+            Action<long, long> onProgress = null)
         {
+            ValidateSafeAssetName(asset.Name);
             string expected = (expectedSha256 ?? asset.Sha256 ?? "").Trim().ToLowerInvariant();
             if (expected.Length == 0)
             {
@@ -449,7 +1029,7 @@ namespace Psylaunch
                 foreach (var a in update.Assets)
                     if (string.Equals(a.Name, "SHA256SUMS", StringComparison.OrdinalIgnoreCase)) { sums = a; break; }
                 if (sums == null) throw new InvalidOperationException("Missing SHA256SUMS checksum manifest for release asset");
-                byte[] sumsBytes = FetchTrustedBytes(sums.Url, null, fetcher);
+                byte[] sumsBytes = FetchTrustedBytes(sums.Url, null, fetcher, DefaultApiMaxBytes);
                 var map = ParseSha256Sums(Encoding.UTF8.GetString(sumsBytes));
                 string found;
                 if (map.TryGetValue(asset.Name, out found)) expected = found;
@@ -462,18 +1042,10 @@ namespace Psylaunch
             string partPath = destPath + ".part";
             try
             {
-                byte[] data = FetchTrustedBytes(asset.Url, null, fetcher);
-                string actual;
-                using (var sha = SHA256.Create())
-                {
-                    byte[] h = sha.ComputeHash(data);
-                    var sb = new StringBuilder(64);
-                    for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2", CultureInfo.InvariantCulture));
-                    actual = sb.ToString();
-                }
+                var result = StreamTrustedFile(asset.Url, partPath, null, asset.Size, maxBytes, readTimeoutMs, isCanceled, onProgress, fetcher);
+                string actual = result.Item1;
                 if (!string.Equals(actual, expected, StringComparison.Ordinal))
                     throw new InvalidOperationException("SHA-256 mismatch for " + asset.Name);
-                File.WriteAllBytes(partPath, data);
                 if (File.Exists(destPath)) File.Delete(destPath);
                 File.Move(partPath, destPath);
                 return actual;
@@ -482,6 +1054,222 @@ namespace Psylaunch
             {
                 if (File.Exists(partPath)) { try { File.Delete(partPath); } catch { } }
                 throw;
+            }
+        }
+
+        public static string DetectWindowsPackageKind(string assetName, string configuredKind = "auto")
+        {
+            string cfg = (configuredKind ?? "auto").Trim().ToLowerInvariant();
+            if (cfg == "inno" || cfg == "psylaunch_setup" || cfg == "portable_zip" || cfg == "portable_exe")
+                return cfg;
+            string low = (assetName ?? "").Trim().ToLowerInvariant();
+            if (low.EndsWith(".zip", StringComparison.Ordinal))
+                return "portable_zip";
+            if (low.Contains("portable"))
+                return "portable_exe";
+            if (low.Contains("inno"))
+                return "inno";
+            if (low.Contains("setup") || low.Contains("installer"))
+                return "psylaunch_setup";
+            return "portable_exe";
+        }
+
+        public static string[] BuildWindowsInstallerArgs(string packageKind, string installDir, int waitForPid = 0, bool relaunch = false)
+        {
+            string cleanDir = (installDir ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace("\"", "");
+            string kind = (packageKind ?? "inno").Trim().ToLowerInvariant();
+            if (kind == "psylaunch_setup")
+            {
+                var list = new List<string>
+                {
+                    "/install",
+                    "/silent",
+                    "/keepshortcuts",
+                    "/dir=\"" + cleanDir + "\"",
+                };
+                if (waitForPid > 0)
+                    list.Add("/waitpid=" + waitForPid.ToString(CultureInfo.InvariantCulture));
+                if (relaunch)
+                    list.Add("/open");
+                return list.ToArray();
+            }
+            return new[]
+            {
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/DIR=\"" + cleanDir + "\"",
+            };
+        }
+
+        static ushort ReadU16LE(byte[] buf, int offset)
+        {
+            return (ushort)(buf[offset] | (buf[offset + 1] << 8));
+        }
+
+        static uint ReadU32LE(byte[] buf, int offset)
+        {
+            return (uint)(buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24));
+        }
+
+        public static void SafeExtractZipArchive(string zipPath, string destDir, long maxExtractedBytes = 512L * 1024 * 1024)
+        {
+            if (string.IsNullOrEmpty(zipPath) || !File.Exists(zipPath))
+                throw new FileNotFoundException("Update zip archive not found.", zipPath);
+            if (string.IsNullOrEmpty(destDir))
+                throw new ArgumentException("Destination directory is required.", "destDir");
+            Directory.CreateDirectory(destDir);
+            string fullRoot = Path.GetFullPath(destDir);
+
+            using (var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                long len = fs.Length;
+                if (len < 22)
+                    throw new InvalidOperationException("Invalid zip archive (too small).");
+                int tailSize = (int)Math.Min(len, 65557L);
+                byte[] tail = new byte[tailSize];
+                fs.Seek(len - tailSize, SeekOrigin.Begin);
+                int tailRead = 0;
+                while (tailRead < tailSize)
+                {
+                    int n = fs.Read(tail, tailRead, tailSize - tailRead);
+                    if (n <= 0) break;
+                    tailRead += n;
+                }
+                int eocdPos = -1;
+                for (int i = tailRead - 22; i >= 0; i--)
+                {
+                    if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06)
+                    {
+                        eocdPos = i;
+                        break;
+                    }
+                }
+                if (eocdPos < 0)
+                    throw new InvalidOperationException("Invalid zip archive (missing end of central directory).");
+                ushort totalEntries = ReadU16LE(tail, eocdPos + 10);
+                uint cdSize = ReadU32LE(tail, eocdPos + 12);
+                uint cdOffset = ReadU32LE(tail, eocdPos + 16);
+                if (cdOffset == 0xffffffffu || cdSize == 0xffffffffu || totalEntries == 0xffff)
+                    throw new InvalidOperationException("ZIP64 archives are not supported by built-in extractor.");
+                if ((long)cdOffset + (long)cdSize > len)
+                    throw new InvalidOperationException("Invalid zip central directory bounds.");
+
+                byte[] cd = new byte[cdSize];
+                fs.Seek(cdOffset, SeekOrigin.Begin);
+                int cdRead = 0;
+                while (cdRead < cd.Length)
+                {
+                    int n = fs.Read(cd, cdRead, cd.Length - cdRead);
+                    if (n <= 0) throw new InvalidOperationException("Truncated zip central directory.");
+                    cdRead += n;
+                }
+
+                long extractedTotal = 0;
+                int pos = 0;
+                for (int idx = 0; idx < totalEntries; idx++)
+                {
+                    if (pos + 46 > cd.Length || ReadU32LE(cd, pos) != 0x02014b50u)
+                        throw new InvalidOperationException("Corrupt zip central directory entry.");
+                    ushort flags = ReadU16LE(cd, pos + 8);
+                    ushort method = ReadU16LE(cd, pos + 10);
+                    uint compSize = ReadU32LE(cd, pos + 20);
+                    uint uncompSize = ReadU32LE(cd, pos + 24);
+                    ushort nameLen = ReadU16LE(cd, pos + 28);
+                    ushort extraLen = ReadU16LE(cd, pos + 30);
+                    ushort commentLen = ReadU16LE(cd, pos + 32);
+                    uint localOffset = ReadU32LE(cd, pos + 42);
+                    int entryEnd = pos + 46 + nameLen + extraLen + commentLen;
+                    if (entryEnd > cd.Length)
+                        throw new InvalidOperationException("Truncated zip central directory metadata.");
+
+                    bool utf8 = (flags & 0x0800) != 0;
+                    string entryName = (utf8 ? Encoding.UTF8 : Encoding.ASCII).GetString(cd, pos + 46, nameLen).Replace('\\', '/');
+                    pos = entryEnd;
+
+                    if (string.IsNullOrEmpty(entryName)) continue;
+                    bool isDir = entryName.EndsWith("/", StringComparison.Ordinal);
+                    string trimmedName = isDir ? entryName.TrimEnd('/') : entryName;
+                    if (string.IsNullOrEmpty(trimmedName)) continue;
+
+                    string validated = GameInstaller.ValidateArchiveEntryPath(fullRoot, trimmedName);
+                    string contained = GameInstaller.ResolveContainedNoReparse(fullRoot, trimmedName);
+                    if (string.IsNullOrEmpty(contained))
+                        throw new InvalidOperationException("Unsafe archive path or reparse point rejected: " + entryName);
+
+                    if (isDir)
+                    {
+                        Directory.CreateDirectory(validated);
+                        continue;
+                    }
+
+                    if (method != 0 && method != 8)
+                        throw new InvalidOperationException("Unsupported zip compression method (" + method + ") for " + entryName);
+                    if (extractedTotal + uncompSize > maxExtractedBytes)
+                        throw new InvalidOperationException("Zip archive exceeds maximum extracted size (" + maxExtractedBytes + " bytes).");
+
+                    string parentDir = Path.GetDirectoryName(validated);
+                    if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
+
+                    fs.Seek(localOffset, SeekOrigin.Begin);
+                    byte[] lh = new byte[30];
+                    int lhRead = 0;
+                    while (lhRead < 30)
+                    {
+                        int n = fs.Read(lh, lhRead, 30 - lhRead);
+                        if (n <= 0) throw new InvalidOperationException("Truncated zip local header.");
+                        lhRead += n;
+                    }
+                    if (ReadU32LE(lh, 0) != 0x04034b50u)
+                        throw new InvalidOperationException("Corrupt zip local header for " + entryName);
+                    ushort lhNameLen = ReadU16LE(lh, 26);
+                    ushort lhExtraLen = ReadU16LE(lh, 28);
+                    long dataPos = (long)localOffset + 30L + lhNameLen + lhExtraLen;
+                    if (dataPos + compSize > len)
+                        throw new InvalidOperationException("Zip entry exceeds archive bounds: " + entryName);
+                    fs.Seek(dataPos, SeekOrigin.Begin);
+
+                    byte[] compData = new byte[compSize];
+                    int compRead = 0;
+                    while (compRead < compData.Length)
+                    {
+                        int n = fs.Read(compData, compRead, compData.Length - compRead);
+                        if (n <= 0) throw new InvalidOperationException("Truncated zip entry payload: " + entryName);
+                        compRead += n;
+                    }
+
+                    long entryWritten = 0;
+                    using (var outFs = new FileStream(validated, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        if (method == 0)
+                        {
+                            outFs.Write(compData, 0, compData.Length);
+                            entryWritten = compData.Length;
+                            extractedTotal += entryWritten;
+                            if (extractedTotal > maxExtractedBytes)
+                                throw new InvalidOperationException("Zip archive exceeds maximum extracted size (" + maxExtractedBytes + " bytes).");
+                        }
+                        else
+                        {
+                            using (var compMs = new MemoryStream(compData))
+                            using (var ds = new DeflateStream(compMs, CompressionMode.Decompress))
+                            {
+                                byte[] buf = new byte[StreamChunkBytes];
+                                int n;
+                                while ((n = ds.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    entryWritten += n;
+                                    extractedTotal += n;
+                                    if (extractedTotal > maxExtractedBytes)
+                                        throw new InvalidOperationException("Zip archive exceeds maximum extracted size (" + maxExtractedBytes + " bytes).");
+                                    outFs.Write(buf, 0, n);
+                                }
+                            }
+                        }
+                    }
+                    if (uncompSize > 0 && entryWritten != uncompSize)
+                        throw new InvalidOperationException("Zip entry uncompressed size mismatch: " + entryName);
+                }
             }
         }
 
@@ -578,11 +1366,146 @@ namespace Psylaunch
             Save(state);
         }
 
+        static bool TryRollbackDirectory(string fullInstall, string backupDir)
+        {
+            if (string.IsNullOrEmpty(backupDir) || !Directory.Exists(backupDir))
+                return false;
+            string failedDir = fullInstall + ".failed";
+            try
+            {
+                if (Directory.Exists(failedDir)) Directory.Delete(failedDir, true);
+                if (Directory.Exists(fullInstall)) Directory.Move(fullInstall, failedDir);
+                Directory.Move(backupDir, fullInstall);
+                try { if (Directory.Exists(failedDir)) Directory.Delete(failedDir, true); } catch { }
+                return true;
+            }
+            catch
+            {
+                try
+                {
+                    if (!Directory.Exists(fullInstall) && Directory.Exists(failedDir))
+                        Directory.Move(failedDir, fullInstall);
+                }
+                catch { }
+                return false;
+            }
+        }
+
+        static void ApplyPackagePayload(
+            string packageKind,
+            string verifiedPackagePath,
+            string fullInstall,
+            string targetExe,
+            Func<string, string[], int> runInstaller)
+        {
+            string kind = SelfUpdater.DetectWindowsPackageKind(verifiedPackagePath, packageKind);
+            if (kind == "portable_zip")
+            {
+                string parentDir = Path.GetDirectoryName(fullInstall);
+                if (string.IsNullOrEmpty(parentDir))
+                    throw new InvalidOperationException("Cannot determine parent directory for install path: " + fullInstall);
+                Directory.CreateDirectory(parentDir);
+                string stagingDir = fullInstall + ".staging-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                string failedDir = fullInstall + ".swapold-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                try
+                {
+                    SelfUpdater.SafeExtractZipArchive(verifiedPackagePath, stagingDir);
+                    string[] topDirs = Directory.GetDirectories(stagingDir);
+                    string[] topFiles = Directory.GetFiles(stagingDir);
+                    string sourceDir = (topDirs.Length == 1 && topFiles.Length == 0) ? topDirs[0] : stagingDir;
+                    bool movedOld = false;
+                    if (Directory.Exists(fullInstall))
+                    {
+                        Directory.Move(fullInstall, failedDir);
+                        movedOld = true;
+                    }
+                    try
+                    {
+                        Directory.Move(sourceDir, fullInstall);
+                    }
+                    catch
+                    {
+                        if (movedOld && !Directory.Exists(fullInstall) && Directory.Exists(failedDir))
+                        {
+                            try { Directory.Move(failedDir, fullInstall); } catch { }
+                        }
+                        throw;
+                    }
+                    try { if (Directory.Exists(failedDir)) Directory.Delete(failedDir, true); } catch { }
+                }
+                finally
+                {
+                    try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true); } catch { }
+                }
+                return;
+            }
+
+            if (kind == "portable_exe")
+            {
+                Directory.CreateDirectory(fullInstall);
+                string destExe = "";
+                if (!string.IsNullOrEmpty(targetExe))
+                {
+                    string candidate = Path.GetFullPath(targetExe);
+                    string rootPrefix = fullInstall.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (candidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                        destExe = candidate;
+                }
+                if (string.IsNullOrEmpty(destExe))
+                {
+                    string[] existingExes = Directory.GetFiles(fullInstall, "*.exe");
+                    if (existingExes.Length == 1)
+                        destExe = existingExes[0];
+                    else
+                        destExe = Path.Combine(fullInstall, Path.GetFileName(verifiedPackagePath));
+                }
+                string destParent = Path.GetDirectoryName(destExe);
+                if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
+                string tempNew = destExe + ".new-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                try
+                {
+                    File.Copy(verifiedPackagePath, tempNew, true);
+                    if (File.Exists(destExe)) File.Delete(destExe);
+                    File.Move(tempNew, destExe);
+                }
+                finally
+                {
+                    try { if (File.Exists(tempNew)) File.Delete(tempNew); } catch { }
+                }
+                return;
+            }
+
+            string[] args = SelfUpdater.BuildWindowsInstallerArgs(kind, fullInstall, 0, false);
+            int rc;
+            if (runInstaller != null)
+            {
+                rc = runInstaller(verifiedPackagePath, args);
+            }
+            else
+            {
+                var psi = new ProcessStartInfo(verifiedPackagePath, string.Join(" ", args))
+                {
+                    WorkingDirectory = Path.GetDirectoryName(verifiedPackagePath),
+                    UseShellExecute = true,
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null) throw new InvalidOperationException("Failed to start update installer.");
+                    proc.WaitForExit();
+                    rc = proc.ExitCode;
+                }
+            }
+            if (rc != 0)
+                throw new InvalidOperationException("Update installer exited with code " + rc);
+        }
+
         public string ApplyVerifiedInstallerUpdate(
             string verifiedInstallerExe,
             string installDir,
             string newVersion,
-            Func<string, string[], int> runInstaller = null)
+            Func<string, string[], int> runInstaller = null,
+            string packageKind = "auto",
+            string targetExe = null)
         {
             if (string.IsNullOrEmpty(verifiedInstallerExe))
                 throw new ArgumentException("Installer path is required.", "verifiedInstallerExe");
@@ -598,52 +1521,14 @@ namespace Psylaunch
 
             RecordPendingBootVerify(newVersion, fullInstall, backupDir);
 
-            string[] args = {
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                "/DIR=\"" + fullInstall + "\"",
-            };
             try
             {
-                int rc;
-                if (runInstaller != null)
-                {
-                    rc = runInstaller(verifiedInstallerExe, args);
-                }
-                else
-                {
-                    var psi = new ProcessStartInfo(verifiedInstallerExe, string.Join(" ", args))
-                    {
-                        WorkingDirectory = Path.GetDirectoryName(verifiedInstallerExe),
-                        UseShellExecute = true,
-                    };
-                    using (var proc = Process.Start(psi))
-                    {
-                        if (proc == null) throw new InvalidOperationException("Failed to start update installer.");
-                        proc.WaitForExit();
-                        rc = proc.ExitCode;
-                    }
-                }
-                if (rc != 0)
-                    throw new InvalidOperationException("Update installer exited with code " + rc);
+                ApplyPackagePayload(packageKind, verifiedInstallerExe, fullInstall, targetExe, runInstaller);
                 return fullInstall;
             }
             catch (Exception ex)
             {
-                bool rollbackOk = true;
-                if (Directory.Exists(backupDir))
-                {
-                    try
-                    {
-                        if (Directory.Exists(fullInstall)) Directory.Delete(fullInstall, true);
-                        Directory.Move(backupDir, fullInstall);
-                    }
-                    catch
-                    {
-                        rollbackOk = false;
-                    }
-                }
+                bool rollbackOk = TryRollbackDirectory(fullInstall, backupDir);
                 var failedState = Load();
                 failedState["status"] = rollbackOk ? "rolled_back" : "rollback_failed";
                 failedState["lastError"] = ex.Message;
@@ -652,55 +1537,6 @@ namespace Psylaunch
             }
         }
 
-        const string OutOfProcessUpdateScript =
-            "$ErrorActionPreference = 'Stop'\r\n" +
-            "$planPath = $env:PSYLAUNCH_UPDATE_PLAN\r\n" +
-            "if (-not $planPath -or -not (Test-Path -LiteralPath $planPath)) { exit 1 }\r\n" +
-            "$plan = Get-Content -Raw -LiteralPath $planPath | ConvertFrom-Json\r\n" +
-            "$exitCode = 1\r\n" +
-            "$errText = ''\r\n" +
-            "try {\r\n" +
-            "  if ($plan.pid -gt 0) {\r\n" +
-            "    $targetProc = Get-Process -Id ([int]$plan.pid) -ErrorAction SilentlyContinue\r\n" +
-            "    if ($null -ne $targetProc -and -not $targetProc.WaitForExit(30000)) {\r\n" +
-            "      throw 'Timed out waiting for launcher process to exit.'\r\n" +
-            "    }\r\n" +
-            "  }\r\n" +
-            "  $safeDir = ([string]$plan.installDir).Replace('\"', '')\r\n" +
-            "  $instArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART \"/DIR=' + $safeDir + '\"'\r\n" +
-            "  $proc = Start-Process -FilePath $plan.installerExe -ArgumentList $instArgs -Wait -PassThru\r\n" +
-            "  if ($null -ne $proc) { $exitCode = $proc.ExitCode }\r\n" +
-            "} catch {\r\n" +
-            "  $errText = $_.Exception.Message\r\n" +
-            "}\r\n" +
-            "Remove-Item -LiteralPath $plan.installerExe -Force -ErrorAction SilentlyContinue\r\n" +
-            "Remove-Item -LiteralPath $planPath -Force -ErrorAction SilentlyContinue\r\n" +
-            "if ($exitCode -ne 0) {\r\n" +
-            "  $status = 'rolled_back'\r\n" +
-            "  if ($plan.backupDir -and (Test-Path -LiteralPath $plan.backupDir)) {\r\n" +
-            "    try {\r\n" +
-            "      if (Test-Path -LiteralPath $plan.installDir) { Remove-Item -LiteralPath $plan.installDir -Recurse -Force }\r\n" +
-            "      Move-Item -LiteralPath $plan.backupDir -Destination $plan.installDir -Force\r\n" +
-            "    } catch {\r\n" +
-            "      $status = 'rollback_failed'\r\n" +
-            "      $errText = $_.Exception.Message\r\n" +
-            "    }\r\n" +
-            "  } else {\r\n" +
-            "    $status = 'rollback_failed'\r\n" +
-            "  }\r\n" +
-            "  $stateObj = @{ status = $status; version = [string]$plan.version; installPath = [string]$plan.installDir; backupPath = [string]$plan.backupDir; lastError = if ($errText) { $errText } else { 'Update installer exited with code ' + $exitCode } }\r\n" +
-            "  $stateDir = Split-Path -Parent $plan.statePath\r\n" +
-            "  if ($stateDir) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }\r\n" +
-            "  $stateObj | ConvertTo-Json | Set-Content -LiteralPath $plan.statePath -Encoding UTF8\r\n" +
-            "}\r\n" +
-            "if ($plan.relaunchExe -and (Test-Path -LiteralPath $plan.relaunchExe)) {\r\n" +
-            "  if ($plan.relaunchArguments) {\r\n" +
-            "    Start-Process -FilePath $plan.relaunchExe -ArgumentList $plan.relaunchArguments -WorkingDirectory $plan.installDir | Out-Null\r\n" +
-            "  } else {\r\n" +
-            "    Start-Process -FilePath $plan.relaunchExe -WorkingDirectory $plan.installDir | Out-Null\r\n" +
-            "  }\r\n" +
-            "}\r\n";
-
         public void ScheduleOutOfProcessInstallerUpdate(
             string verifiedInstallerExe,
             string installDir,
@@ -708,7 +1544,8 @@ namespace Psylaunch
             IList<string> relaunchArgs,
             string newVersion,
             int waitForPid,
-            Func<ProcessStartInfo, bool> launchHelper = null)
+            Func<ProcessStartInfo, bool> launchHelper = null,
+            string packageKind = "auto")
         {
             if (string.IsNullOrEmpty(verifiedInstallerExe))
                 throw new ArgumentException("Installer path is required.", "verifiedInstallerExe");
@@ -717,6 +1554,7 @@ namespace Psylaunch
 
             string fullInstall = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string fullInstaller = Path.GetFullPath(verifiedInstallerExe);
+            string resolvedKind = SelfUpdater.DetectWindowsPackageKind(fullInstaller, packageKind);
             string backupDir = fullInstall + ".bak";
             if (Directory.Exists(backupDir))
                 Directory.Delete(backupDir, true);
@@ -727,14 +1565,42 @@ namespace Psylaunch
 
             string updatesDir = Path.Combine(DataDir, "updates");
             string planPath = Path.Combine(updatesDir, "pending-apply.json");
-            string scriptPath = Path.Combine(updatesDir, "apply-update.ps1");
+            string helperExe = "";
+            string copiedHelper = "";
             try
             {
+                Directory.CreateDirectory(updatesDir);
+                string sourceExe = relaunchExe ?? "";
+                if (string.IsNullOrEmpty(sourceExe) || !File.Exists(sourceExe))
+                {
+                    try
+                    {
+                        string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+                        if (!string.IsNullOrEmpty(currentExe) && File.Exists(currentExe))
+                            sourceExe = currentExe;
+                    }
+                    catch { }
+                }
+                if (!string.IsNullOrEmpty(sourceExe) && File.Exists(sourceExe))
+                {
+                    copiedHelper = Path.Combine(updatesDir, "psylaunch-updater-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
+                    File.Copy(sourceExe, copiedHelper, true);
+                    string srcConfig = sourceExe + ".config";
+                    if (File.Exists(srcConfig))
+                        File.Copy(srcConfig, copiedHelper + ".config", true);
+                    helperExe = copiedHelper;
+                }
+                else
+                {
+                    helperExe = relaunchExe ?? "";
+                }
+
                 string joinedArgs = relaunchArgs != null && relaunchArgs.Count > 0 ? GameAdapterRunner.JoinQuotedArgs(relaunchArgs) : "";
                 var plan = new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     { "pid", (long)waitForPid },
                     { "installerExe", fullInstaller },
+                    { "packageKind", resolvedKind },
                     { "installDir", fullInstall },
                     { "backupDir", backupDir },
                     { "statePath", StatePath },
@@ -743,13 +1609,13 @@ namespace Psylaunch
                     { "version", newVersion ?? "" },
                 };
                 AtomicFiles.WriteText(planPath, MiniJson.Write(plan, true));
-                AtomicFiles.WriteText(scriptPath, OutOfProcessUpdateScript);
             }
             catch (Exception ex)
             {
                 try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
                 try { if (File.Exists(planPath)) File.Delete(planPath); } catch { }
-                try { if (File.Exists(scriptPath)) File.Delete(scriptPath); } catch { }
+                try { if (!string.IsNullOrEmpty(copiedHelper) && File.Exists(copiedHelper)) File.Delete(copiedHelper); } catch { }
+                try { if (!string.IsNullOrEmpty(copiedHelper) && File.Exists(copiedHelper + ".config")) File.Delete(copiedHelper + ".config"); } catch { }
                 var failedState = Load();
                 failedState["status"] = "failed";
                 failedState["lastError"] = ex.Message;
@@ -757,9 +1623,7 @@ namespace Psylaunch
                 throw;
             }
 
-            string sysPs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-            string psExe = File.Exists(sysPs) ? sysPs : "powershell.exe";
-            var psi = new ProcessStartInfo(psExe, "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " + GameAdapterRunner.JoinQuotedArgs(new[] { scriptPath }))
+            var psi = new ProcessStartInfo(helperExe, "--apply-update-plan " + GameAdapterRunner.JoinQuotedArgs(new[] { planPath }))
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -791,13 +1655,165 @@ namespace Psylaunch
             {
                 try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
                 try { if (File.Exists(planPath)) File.Delete(planPath); } catch { }
-                try { if (File.Exists(scriptPath)) File.Delete(scriptPath); } catch { }
+                try { if (!string.IsNullOrEmpty(copiedHelper) && File.Exists(copiedHelper)) File.Delete(copiedHelper); } catch { }
+                try { if (!string.IsNullOrEmpty(copiedHelper) && File.Exists(copiedHelper + ".config")) File.Delete(copiedHelper + ".config"); } catch { }
                 var failedState = Load();
                 failedState["status"] = "failed";
                 failedState["lastError"] = launchError != null ? launchError.Message : "Failed to launch updater helper process.";
                 Save(failedState);
                 throw new InvalidOperationException(failedState["lastError"].ToString(), launchError);
             }
+        }
+
+        static string GetPlanString(IDictionary<string, object> plan, string key)
+        {
+            object obj;
+            return plan.TryGetValue(key, out obj) && obj is string ? (string)obj : "";
+        }
+
+        public static bool ExecuteUpdatePlan(
+            string planPath,
+            Func<string, string[], int> runInstaller = null,
+            Action<ProcessStartInfo> relaunchRunner = null,
+            Action<int> waitForPidRunner = null)
+        {
+            if (string.IsNullOrEmpty(planPath) || !File.Exists(planPath))
+                return false;
+            IDictionary<string, object> plan;
+            try
+            {
+                plan = MiniJson.Parse(File.ReadAllText(planPath, Encoding.UTF8)) as IDictionary<string, object>;
+            }
+            catch
+            {
+                return false;
+            }
+            if (plan == null)
+                return false;
+
+            object pidObj;
+            int waitPid = plan.TryGetValue("pid", out pidObj) && MiniJson.IsNumber(pidObj) ? Convert.ToInt32(pidObj, CultureInfo.InvariantCulture) : 0;
+            string installerExe = GetPlanString(plan, "installerExe");
+            string packageKind = GetPlanString(plan, "packageKind");
+            string installDir = GetPlanString(plan, "installDir");
+            string backupDir = GetPlanString(plan, "backupDir");
+            string statePath = GetPlanString(plan, "statePath");
+            string relaunchExe = GetPlanString(plan, "relaunchExe");
+            string relaunchArgs = GetPlanString(plan, "relaunchArguments");
+            string version = GetPlanString(plan, "version");
+
+            if (string.IsNullOrEmpty(installerExe) || string.IsNullOrEmpty(installDir))
+            {
+                try { File.Delete(planPath); } catch { }
+                return false;
+            }
+
+            string fullInstall = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            bool ok = false;
+            string errText = "";
+            try
+            {
+                if (waitPid > 0)
+                {
+                    if (waitForPidRunner != null)
+                    {
+                        waitForPidRunner(waitPid);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            using (var targetProc = Process.GetProcessById(waitPid))
+                            {
+                                if (!targetProc.WaitForExit(30000))
+                                    throw new TimeoutException("Timed out waiting for launcher process to exit.");
+                            }
+                        }
+                        catch (ArgumentException)
+                        {
+                            // Target process already exited.
+                        }
+                    }
+                }
+                ApplyPackagePayload(packageKind, installerExe, fullInstall, relaunchExe, runInstaller);
+                ok = true;
+            }
+            catch (Exception ex)
+            {
+                errText = ex.Message;
+            }
+            finally
+            {
+                try { if (File.Exists(installerExe)) File.Delete(installerExe); } catch { }
+                try { if (File.Exists(planPath)) File.Delete(planPath); } catch { }
+            }
+
+            if (!ok)
+            {
+                bool rollbackOk = TryRollbackDirectory(fullInstall, backupDir);
+                if (!string.IsNullOrEmpty(statePath))
+                {
+                    try
+                    {
+                        var failedState = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "status", rollbackOk ? "rolled_back" : "rollback_failed" },
+                            { "version", version },
+                            { "installPath", fullInstall },
+                            { "backupPath", backupDir },
+                            { "lastError", string.IsNullOrEmpty(errText) ? "Update apply failed." : errText },
+                        };
+                        AtomicFiles.WriteText(statePath, MiniJson.Write(failedState, true));
+                    }
+                    catch { }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(relaunchExe) && (relaunchRunner != null || File.Exists(relaunchExe)))
+            {
+                var psi = new ProcessStartInfo(relaunchExe, relaunchArgs ?? "")
+                {
+                    WorkingDirectory = Directory.Exists(fullInstall) ? fullInstall : Path.GetTempPath(),
+                    UseShellExecute = false,
+                };
+                try
+                {
+                    if (relaunchRunner != null)
+                        relaunchRunner(psi);
+                    else
+                        using (var p = Process.Start(psi)) { }
+                }
+                catch { }
+            }
+            return ok;
+        }
+
+        public void CleanupStaleHelpers()
+        {
+            string updatesDir = Path.Combine(DataDir, "updates");
+            if (!Directory.Exists(updatesDir))
+                return;
+            string currentExe = "";
+            try { currentExe = Path.GetFullPath(Process.GetCurrentProcess().MainModule.FileName); } catch { }
+            try
+            {
+                foreach (string path in Directory.GetFiles(updatesDir, "psylaunch-updater-*.exe*"))
+                {
+                    try
+                    {
+                        string fullPath = Path.GetFullPath(path);
+                        if (!string.IsNullOrEmpty(currentExe) &&
+                            (string.Equals(fullPath, currentExe, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(fullPath, currentExe + ".config", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            continue;
+                        }
+                        File.Delete(fullPath);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         public string OnStartupCheck()

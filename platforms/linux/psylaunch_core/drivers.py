@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -435,7 +436,7 @@ class LauncherState:
 
     def set_language(self, language: str, *, save: bool = True) -> None:
         cleaned = (language or "").strip()
-        self.language = cleaned if cleaned else "auto"
+        self.language = cleaned if re.fullmatch(r"[A-Za-z0-9_-]{1,16}", cleaned) else "auto"
         if save:
             self.save()
 
@@ -1039,6 +1040,9 @@ class RuntimeSession:
             raise KeyError(f"Unknown control id: {control_id}")
         bind = ctrl.bind
         if bind is None:
+            if ctrl.type == "secret":
+                self._memory[control_id] = copy.deepcopy(value)
+                return
             if control_id == "appearance":
                 self.launcher_state.set_appearance(str(value or "system"), save=save)
                 return

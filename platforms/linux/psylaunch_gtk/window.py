@@ -1885,7 +1885,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 self._active_prep = None
                 if res.ok:
                     bar.set_fraction(1.0)
-                    comp = resolve_preparation_completion(res, self.manifest)
+                    comp = resolve_preparation_completion(res.result, self.manifest)
                     if comp.validated_game_dir:
                         self.session.set_game_dir(Path(comp.validated_game_dir))
                     if comp.refresh_settings:

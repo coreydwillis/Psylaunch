@@ -5,7 +5,7 @@ import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from .adapter import AdapterError, GameAdapterRunner
 from .problem_report import _collect_env_secrets, redact_report_text
@@ -43,10 +43,13 @@ class PreparationCompletion:
     refresh_settings: bool = False
 
 
-def resolve_preparation_completion(res: PreparationResult, manifest: Any) -> PreparationCompletion:
+def resolve_preparation_completion(res: PreparationResult | Mapping[str, Any], manifest: Any) -> PreparationCompletion:
     from .installer import resolve_chosen_game_dir
 
-    payload = res.result if isinstance(res.result, dict) else {}
+    if isinstance(res, Mapping):
+        payload: Mapping[str, Any] = res
+    else:
+        payload = res.result if isinstance(res.result, dict) else {}
     raw_msg = payload.get("message")
     message = raw_msg.strip() if isinstance(raw_msg, str) else ""
     refresh_settings = bool(payload.get("refreshSettings")) if isinstance(payload.get("refreshSettings"), bool) else False
@@ -185,5 +188,5 @@ class PreparationCoordinator:
             ok=True,
             canceled=False,
             result=dict(res.result or {}),
-            log_text=self.current_log(extra_secrets=secrets),
+            log_text="",
         )

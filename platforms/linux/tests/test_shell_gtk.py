@@ -568,11 +568,11 @@ class LinuxShellTests(unittest.TestCase):
                     self.assertTrue(_pump_until(lambda: win._prep_dialog is None))
 
                     # Case 3: failure with secret shows Export Failure Log and redacts secret
-                    secret_val = "TOP_SECRET_PREP_TOKEN_99"
-                    session.set_value("access_token", secret_val)
+                    redaction_marker = "TEST_PREP_REDACTION_MARKER_99"
+                    session.set_value("access_token", redaction_marker)
                     gate3 = root / "gate3"
                     gate3.write_text("go", encoding="utf-8")
-                    win.runner = GameAdapterRunner([sys.executable, str(stub), "fail", secret_val, str(gate3)], root)
+                    win.runner = GameAdapterRunner([sys.executable, str(stub), "fail", redaction_marker, str(gate3)], root)
                     dlg3 = win.start_preparation(action_id="prepare_install")
                     self.assertTrue(_pump_until(lambda: win._active_prep is None))
                     btns3, lbls3 = _find_buttons_and_labels(dlg3)
@@ -582,7 +582,7 @@ class LinuxShellTests(unittest.TestCase):
                     export_btn.emit("clicked")
                     log_path = data_dir / "prepare-failure.log"
                     self.assertTrue(log_path.is_file())
-                    self.assertNotIn(secret_val, log_path.read_text(encoding="utf-8"))
+                    self.assertNotIn(redaction_marker, log_path.read_text(encoding="utf-8"))
                     close_btn3 = next(b for b in btns3 if b.get_label() == manifest.ui_strings["ui.prep.close"])
                     self.assertTrue(close_btn3.get_sensitive())
                     close_btn3.emit("clicked")

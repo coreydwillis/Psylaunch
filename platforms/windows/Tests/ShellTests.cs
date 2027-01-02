@@ -157,7 +157,7 @@ namespace Psylaunch.ShellTests
                 // Case 1: supportsCancel=false, supportsHide=false, valid gameDir + completion message
                 string gate1 = Path.Combine(td, "gate1");
                 var coord1 = new PreparationCoordinator(dataDir, initGameDir, null, null, false);
-                var runner1 = new GameAdapterRunner(new[] { selfExe, "--stub-adapter", "valid", validGameDir, gate1 }, td);
+                var runner1 = new GameAdapterRunner(new[] { selfExe, "--stub-adapter", "valid", validGameDir, gate1 }, td, "windows", "native", 10000);
                 var dlg1 = new PrepProgressDialog(
                     coord1,
                     runner1,
@@ -210,7 +210,7 @@ namespace Psylaunch.ShellTests
                 string gate2 = Path.Combine(td, "gate2");
                 File.WriteAllText(gate2, "go", Encoding.UTF8);
                 var coord2 = new PreparationCoordinator(dataDir, session.GameDir, null, null, false);
-                var runner2 = new GameAdapterRunner(new[] { selfExe, "--stub-adapter", "invalid_dir", invalidGameDir, gate2 }, td);
+                var runner2 = new GameAdapterRunner(new[] { selfExe, "--stub-adapter", "invalid_dir", invalidGameDir, gate2 }, td, "windows", "native", 10000);
                 var dlg2 = new PrepProgressDialog(
                     coord2,
                     runner2,
@@ -249,7 +249,7 @@ namespace Psylaunch.ShellTests
                 string gate3 = Path.Combine(td, "gate3");
                 File.WriteAllText(gate3, "go", Encoding.UTF8);
                 var coord3 = new PreparationCoordinator(dataDir, session.GameDir, null, null, false);
-                var runner3 = new GameAdapterRunner(new[] { selfExe, "--stub-adapter", "fail", secret, gate3 }, td);
+                var runner3 = new GameAdapterRunner(new[] { selfExe, "--stub-adapter", "fail", secret, gate3 }, td, "windows", "native", 10000);
                 var dlg3 = new PrepProgressDialog(
                     coord3,
                     runner3,

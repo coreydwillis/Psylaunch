@@ -274,6 +274,8 @@ class GameAdapterRunner:
             raise AdapterError(f"prepare_install exited with code {proc.returncode}: {safe_stderr.strip()}")
         if done_event is None:
             raise AdapterError("prepare_install ended without a terminal 'done' event")
+        if done_event.get("protocolVersion") == PROTOCOL_VERSION and done_event.get("ok") is True:
+            return AdapterResult(ok=True, result=dict(done_event.get("result") or {}), stderr=safe_stderr)
         return _parse_envelope(done_event, secrets, safe_stderr)
 
 

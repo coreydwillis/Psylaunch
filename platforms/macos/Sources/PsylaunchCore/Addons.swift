@@ -409,7 +409,10 @@ public enum StagedAddonInstaller {
             var isDir: ObjCBool = false
             if !fm.fileExists(atPath: child.path, isDirectory: &isDir) || !isDir.boolValue { continue }
             let meta = child.appendingPathComponent("manifest.json")
-            if isSymlinkOrUnreadable(meta) || !fm.fileExists(atPath: meta.path) { continue }
+            var metaIsDir: ObjCBool = false
+            if isSymlinkOrUnreadable(meta) || !fm.fileExists(atPath: meta.path, isDirectory: &metaIsDir) || metaIsDir.boolValue {
+                throw ManifestError("Missing or invalid add-on manifest for '\(name)'.")
+            }
             let data: Data
             do {
                 data = try Data(contentsOf: meta)

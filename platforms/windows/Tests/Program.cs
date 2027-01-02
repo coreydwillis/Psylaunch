@@ -3969,6 +3969,12 @@ namespace PsylaunchTests
                 try { StagedAddonInstaller.ListInstalledAddons(badInstData); } catch (ManifestException) { listFailedClosed = true; }
                 Assert(listFailedClosed, "ListInstalledAddons fails closed when installed path cannot be enumerated");
 
+                string missMetaData = Path.Combine(td, "miss_meta_data");
+                Directory.CreateDirectory(Path.Combine(missMetaData, "addons", "installed", "orphan-no-manifest"));
+                bool missMetaThrew = false;
+                try { StagedAddonInstaller.ListInstalledAddons(missMetaData); } catch (ManifestException) { missMetaThrew = true; }
+                Assert(missMetaThrew, "ListInstalledAddons fails closed when installed add-on dir lacks manifest.json");
+
                 byte[] bigPayload = new byte[160 * 1024];
                 uint rng = 0x12345678u;
                 for (int bi = 0; bi < bigPayload.Length; bi++)

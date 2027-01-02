@@ -3217,6 +3217,11 @@ final class GoldenContractTests: XCTestCase {
         try Data("not-a-dir".utf8).write(to: badInstData.appendingPathComponent("addons/installed"))
         XCTAssertThrowsError(try StagedAddonInstaller.listInstalledAddons(dataDir: badInstData))
 
+        // Non-hidden installed add-on dir missing manifest.json fails closed
+        let missMetaData = tmp.appendingPathComponent("miss_meta_data", isDirectory: true)
+        try fm.createDirectory(at: missMetaData.appendingPathComponent("addons/installed/orphan-no-manifest", isDirectory: true), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try StagedAddonInstaller.listInstalledAddons(dataDir: missMetaData))
+
         // Multi-chunk (>150 KiB) pseudo-random compressed entry exercises streaming decode
         var bigBytes = [UInt8](repeating: 0, count: 160 * 1024)
         var rng: UInt32 = 0x12345678

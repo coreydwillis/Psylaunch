@@ -450,7 +450,8 @@ namespace Psylaunch
                 if (name.StartsWith(".", StringComparison.Ordinal) || IsReparseOrUnreadable(child)) continue;
                 if (name.IndexOf("..", StringComparison.Ordinal) >= 0 || !IdRegex.IsMatch(name)) continue;
                 string meta = Path.Combine(child, "manifest.json");
-                if (IsReparseOrUnreadable(meta) || !File.Exists(meta)) continue;
+                if (IsReparseOrUnreadable(meta) || !File.Exists(meta))
+                    throw new ManifestException("Missing or invalid add-on manifest for '" + name + "'.");
                 IDictionary<string, object> doc;
                 try
                 {

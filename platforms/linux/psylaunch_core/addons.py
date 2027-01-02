@@ -944,7 +944,7 @@ def list_installed_addons(data_dir: Path) -> list[StagedAddonRecord]:
             continue
         meta = child / "manifest.json"
         if _is_symlink_or_unreadable(meta) or not meta.is_file():
-            continue
+            raise ManifestError(f"Missing or invalid add-on manifest for '{child.name}'.")
         try:
             doc = json.loads(meta.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:

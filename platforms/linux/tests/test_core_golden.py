@@ -2907,6 +2907,12 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 list_installed_addons(bad_data)
 
+            # Non-hidden installed add-on dir missing manifest.json fails closed
+            miss_meta_data = base / "miss_meta_data"
+            (miss_meta_data / "addons" / "installed" / "orphan-no-manifest").mkdir(parents=True)
+            with self.assertRaises(ManifestError):
+                list_installed_addons(miss_meta_data)
+
 
 if __name__ == "__main__":
     unittest.main()

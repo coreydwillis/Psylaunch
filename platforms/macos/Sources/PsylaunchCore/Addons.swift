@@ -401,9 +401,16 @@ public enum StagedAddonInstaller {
             if !fm.fileExists(atPath: child.path, isDirectory: &isDir) || !isDir.boolValue { continue }
             let meta = child.appendingPathComponent("manifest.json")
             if isSymlinkOrUnreadable(meta) || !fm.fileExists(atPath: meta.path) { continue }
-            guard let data = try? Data(contentsOf: meta),
-                  let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let rec = parseRecord(doc, expectedId: name, strict: true) else { continue }
+            let data: Data
+            do {
+                data = try Data(contentsOf: meta)
+            } catch {
+                throw ManifestError("Corrupt add-on manifest for '\(name)': \(error.localizedDescription)")
+            }
+            guard let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let rec = parseRecord(doc, expectedId: name, strict: true) else {
+                throw ManifestError("Corrupt or incomplete add-on manifest for '\(name)'.")
+            }
             found.append(rec)
         }
         return found
@@ -444,7 +451,7 @@ public enum StagedAddonInstaller {
                         throw ManifestError("Add-on destination file was modified externally: \(entry.relPath)")
                     }
                 } else if exists {
-                    if destIsDir.boolValue || (try sha256File(at: dest)) != entry.installedSha256 {
+                    if try destIsDir.boolValue || sha256File(at: dest) != entry.installedSha256 {
                         throw ManifestError("Add-on destination file was modified externally: \(entry.relPath)")
                     }
                 }
@@ -969,7 +976,7 @@ public enum ModManager {
                 compRem -= Int64(chunk.count)
                 let flags: Int32 = (compRem == 0) ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
                 try chunk.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) in
-                    let srcBase = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) ?? dummySrc
+                    let srcBase = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) ?? UnsafePointer(dummySrc)
                     stream.src_ptr = srcBase
                     stream.src_size = rawBuf.count
                     while true {

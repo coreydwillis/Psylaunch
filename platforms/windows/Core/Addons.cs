@@ -445,13 +445,19 @@ namespace Psylaunch
                 if (name.IndexOf("..", StringComparison.Ordinal) >= 0 || !IdRegex.IsMatch(name)) continue;
                 string meta = Path.Combine(child, "manifest.json");
                 if (IsReparseOrUnreadable(meta) || !File.Exists(meta)) continue;
+                IDictionary<string, object> doc;
                 try
                 {
-                    var doc = MiniJson.Parse(File.ReadAllText(meta, Encoding.UTF8)) as IDictionary<string, object>;
-                    var rec = ParseRecord(doc, name, true);
-                    if (rec != null) found.Add(rec);
+                    doc = MiniJson.Parse(File.ReadAllText(meta, Encoding.UTF8)) as IDictionary<string, object>;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    throw new ManifestException("Corrupt add-on manifest for '" + name + "': " + ex.Message);
+                }
+                var rec = ParseRecord(doc, name, true);
+                if (rec == null)
+                    throw new ManifestException("Corrupt or incomplete add-on manifest for '" + name + "'.");
+                found.Add(rec);
             }
             return found;
         }

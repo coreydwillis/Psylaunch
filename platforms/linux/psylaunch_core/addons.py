@@ -940,12 +940,14 @@ def list_installed_addons(data_dir: Path) -> list[StagedAddonRecord]:
             continue
         try:
             doc = json.loads(meta.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            continue
-        if isinstance(doc, dict):
-            rec = _parse_addon_record(doc, expected_id=child.name, strict=True)
-            if rec is not None:
-                found.append(rec)
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ManifestError(f"Corrupt add-on manifest for '{child.name}': {exc}") from exc
+        if not isinstance(doc, dict):
+            raise ManifestError(f"Invalid add-on manifest for '{child.name}'.")
+        rec = _parse_addon_record(doc, expected_id=child.name, strict=True)
+        if rec is None:
+            raise ManifestError(f"Corrupt or incomplete add-on manifest for '{child.name}'.")
+        found.append(rec)
     return found
 
 

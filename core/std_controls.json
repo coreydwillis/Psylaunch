@@ -25,7 +25,10 @@
     "callouts",
     "supportedTypes",
     "slotControls",
-    "extraHints"
+    "extraHints",
+    "detailsPane",
+    "showConflicts",
+    "allowZipDrop"
   ],
   "uiStrings": {
     "ui.nav.home": "Home",
@@ -274,7 +277,26 @@
     "ui.snapshots.restored": "Restored backup {id}.",
     "ui.snapshots.deleted": "Deleted backup {id}.",
     "ui.snapshots.failed": "Backup operation failed: {reason}",
-    "ui.snapshots.item_summary": "{date} ({count} files)"
+    "ui.snapshots.item_summary": "{date} ({count} files)",
+    "ui.mods.details_title": "Mod details",
+    "ui.mods.select_prompt": "Select a mod to inspect details and file overlaps.",
+    "ui.mods.author_version": "{author} (v{version})",
+    "ui.mods.no_description": "No description provided.",
+    "ui.mods.conflicts_none": "No file overlaps",
+    "ui.mods.conflicts_count": "{count} file overlap(s)",
+    "ui.mods.conflict_wins": "Higher priority (wins {count} file(s))",
+    "ui.mods.conflict_overridden": "Overridden by {winner} ({count} file(s))",
+    "ui.mods.import_zip": "Import .zip...",
+    "ui.mods.drop_hint": "Drop a .zip mod archive here or click Import .zip.",
+    "ui.mods.imported": "Imported mod {name}.",
+    "ui.mods.import_failed": "Mod import failed: {reason}",
+    "ui.mods.low_disk_space": "Not enough disk space to import mod ({required} needed, {available} available).",
+    "ui.mods.mp_suspended": "Mods temporarily suspended for multiplayer.",
+    "ui.mods.mp_restored": "Restored {count} mod(s) after multiplayer.",
+    "ui.addons.staged_installed": "Installed add-on {id} ({count} files). Originals backed up.",
+    "ui.addons.staged_removed": "Removed add-on {id} and restored {count} original files.",
+    "ui.addons.staged_recovered": "Recovered interrupted add-on {id} ({count} files restored).",
+    "ui.addons.conflict": "Add-on {id} conflicts with installed add-on {other} on {path}."
   },
   "dynamicChoices": {
     "display_modes": [

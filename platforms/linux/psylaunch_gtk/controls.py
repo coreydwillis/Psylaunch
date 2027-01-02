@@ -14,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
+from psylaunch_core.addons import compute_mod_conflicts, discover_mods, import_mod_zip, is_safe_mod_thumbnail, merge_discovered_mods  # noqa: E402
 from psylaunch_core.drivers import RuntimeSession, format_number  # noqa: E402
 from psylaunch_core.manifest import ChoiceOption, _json_equals, ui_text  # noqa: E402
 from psylaunch_core.ui_tree import format_control_value, normalize_control_value  # noqa: E402
@@ -50,6 +51,10 @@ class ControlBinding:
     diagram_callouts_fn: Callable[[], dict[str, str]] | None = None
     diagram_extra_hints_fn: Callable[[str], list[str]] | None = None
     nintendo_confirm_east: bool = True
+    details_pane: bool = False
+    show_conflicts: bool = False
+    allow_zip_drop: bool = False
+    on_status: Callable[[str], None] | None = None
 
 
 class RenderedControl:
@@ -826,21 +831,252 @@ def build_control_widget(
         return RenderedControl(binding, row, btn, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
     if ctype == "ordered_list":
+        from psylaunch_core.addons import ModPackageInfo
+
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=6, margin_bottom=6)
-        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=12, margin_end=12, margin_top=6, margin_bottom=4)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_start=12, margin_end=12, margin_top=6, margin_bottom=4)
         header.set_focusable(True)
+        hdr_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         hdr_title = Gtk.Label(label=binding.title, xalign=0.0, wrap=True)
-        header.append(hdr_title)
+        hdr_text.append(hdr_title)
         if binding.subtitle:
             hdr_sub = Gtk.Label(label=binding.subtitle, xalign=0.0, wrap=True)
             hdr_sub.add_css_class("dim-label")
             hdr_sub.add_css_class("caption")
-            header.append(hdr_sub)
-        list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            hdr_text.append(hdr_sub)
+        header.append(hdr_text)
+
+        mods_cap = session.manifest.capabilities.get("mods")
+        can_zip_import = bool(
+            binding.allow_zip_drop and isinstance(mods_cap, dict) and mods_cap.get("allowZipImport") is True
+        )
+        rich_mode = bool(binding.details_pane or binding.show_conflicts or can_zip_import)
+        selected_key: list[str | None] = [None]
+        current_items: list[list[Any]] = [[]]
+        current_conflicts: list[dict[str, Any]] = [{}]
+
+        def _item_id(entry: Any, idx: int) -> str:
+            if isinstance(entry, dict) and entry.get("id"):
+                return str(entry["id"])
+            return f"__idx_{idx}"
+
+        def _handle_import_path(zip_path: Path) -> None:
+            try:
+                res = import_mod_zip(zip_path, session.game_dir, session.manifest)
+                existing = binding.getter()
+                cur_list = list(existing) if isinstance(existing, (list, tuple)) else []
+                merged = merge_discovered_mods(cur_list, [res.mod])
+                _wrap_change(binding.setter, merged)
+                if binding.on_status is not None:
+                    binding.on_status(ui_text(ui, "ui.mods.imported", name=res.mod.name))
+            except Exception as exc:
+                if binding.on_status is not None:
+                    binding.on_status(ui_text(ui, "ui.mods.import_failed", reason=str(exc)))
+
+        if can_zip_import:
+            btn_import = Gtk.Button(label=ui["ui.mods.import_zip"], valign=Gtk.Align.CENTER)
+
+            def _on_import_clicked(_b: Gtk.Button) -> None:
+                dialog = Gtk.FileDialog(title=ui["ui.mods.import_zip"])
+                filt = Gtk.FileFilter()
+                filt.add_pattern("*.zip")
+                filters = Gio.ListStore.new(Gtk.FileFilter)
+                filters.append(filt)
+                dialog.set_filters(filters)
+
+                def _on_done(dlg: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+                    try:
+                        gfile = dlg.open_finish(result)
+                    except GLib.Error:
+                        return
+                    if gfile is not None and gfile.get_path():
+                        _handle_import_path(Path(gfile.get_path()))
+
+                dialog.open(parent_window, None, _on_done)
+
+            btn_import.connect("clicked", _on_import_clicked)
+            header.append(btn_import)
+
+            drop_target = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+
+            def _on_drop(_target: Gtk.DropTarget, value: Any, _x: float, _y: float) -> bool:
+                if isinstance(value, Gio.File) and value.get_path():
+                    p = Path(value.get_path())
+                    if p.suffix.lower() == ".zip":
+                        _handle_import_path(p)
+                        return True
+                return False
+
+            drop_target.connect("drop", _on_drop)
+            container.add_controller(drop_target)
+
+        body_box = Gtk.Box(
+            orientation=(Gtk.Orientation.HORIZONTAL if binding.details_pane else Gtk.Orientation.VERTICAL),
+            spacing=8,
+        )
+        list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+        body_box.append(list_box)
+
+        details_box: Gtk.Box | None = None
+        if binding.details_pane:
+            details_box = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=6,
+                margin_start=8,
+                margin_end=12,
+                margin_top=6,
+                margin_bottom=6,
+            )
+            details_box.set_size_request(240, -1)
+            details_box.add_css_class("card")
+            body_box.append(details_box)
+
         container.append(header)
-        container.append(list_box)
+        if can_zip_import:
+            drop_hint = Gtk.Label(
+                label=ui["ui.mods.drop_hint"],
+                xalign=0.0,
+                wrap=True,
+                margin_start=12,
+                margin_end=12,
+            )
+            drop_hint.add_css_class("dim-label")
+            drop_hint.add_css_class("caption")
+            container.append(drop_hint)
+        container.append(body_box)
+
+        def _render_details() -> None:
+            if details_box is None:
+                return
+            while (child := details_box.get_first_child()) is not None:
+                details_box.remove(child)
+            hdr = Gtk.Label(label=ui["ui.mods.details_title"], xalign=0.0, margin_start=10, margin_end=10, margin_top=10)
+            hdr.add_css_class("heading")
+            details_box.append(hdr)
+            items = current_items[0]
+            chosen = None
+            chosen_idx = -1
+            for idx, entry in enumerate(items):
+                if _item_id(entry, idx) == selected_key[0]:
+                    chosen = entry
+                    chosen_idx = idx
+                    break
+            if chosen is None or not isinstance(chosen, dict):
+                prompt = Gtk.Label(
+                    label=ui["ui.mods.select_prompt"],
+                    xalign=0.0,
+                    wrap=True,
+                    margin_start=10,
+                    margin_end=10,
+                    margin_bottom=10,
+                )
+                prompt.add_css_class("dim-label")
+                details_box.append(prompt)
+                return
+            thumb_raw = chosen.get("thumbnailPath")
+            if isinstance(thumb_raw, str) and is_safe_mod_thumbnail(thumb_raw, session.game_dir, session.manifest):
+                pic = Gtk.Picture.new_for_filename(str(Path(thumb_raw).resolve()))
+                pic.set_size_request(64, 64)
+                pic.set_content_fit(Gtk.ContentFit.COVER)
+                pic.set_halign(Gtk.Align.START)
+                pic.set_margin_start(10)
+                details_box.append(pic)
+            title_lbl = Gtk.Label(
+                label=str(chosen.get("name") or chosen.get("id") or chosen_idx),
+                xalign=0.0,
+                wrap=True,
+                margin_start=10,
+                margin_end=10,
+            )
+            title_lbl.add_css_class("title-4")
+            details_box.append(title_lbl)
+            author = str(chosen.get("author") or "").strip()
+            version = str(chosen.get("version") or "").strip()
+            if author or version:
+                av_text = ui_text(ui, "ui.mods.author_version", author=author or "-", version=version or "-")
+                av_lbl = Gtk.Label(label=av_text, xalign=0.0, wrap=True, margin_start=10, margin_end=10)
+                av_lbl.add_css_class("dim-label")
+                av_lbl.add_css_class("caption")
+                details_box.append(av_lbl)
+            desc = str(chosen.get("description") or "").strip() or ui["ui.mods.no_description"]
+            desc_lbl = Gtk.Label(label=desc, xalign=0.0, wrap=True, margin_start=10, margin_end=10)
+            details_box.append(desc_lbl)
+            if binding.show_conflicts:
+                summary = current_conflicts[0].get(_item_id(chosen, chosen_idx))
+                if summary is None or not summary.conflict_files:
+                    ctext = ui["ui.mods.conflicts_none"]
+                else:
+                    parts = [ui_text(ui, "ui.mods.conflicts_count", count=len(summary.conflict_files))]
+                    if summary.winning_count > 0:
+                        parts.append(ui_text(ui, "ui.mods.conflict_wins", count=summary.winning_count))
+                    if summary.overridden_count > 0:
+                        winner = next(iter(summary.overridden_by.values()))
+                        parts.append(ui_text(ui, "ui.mods.conflict_overridden", winner=winner, count=summary.overridden_count))
+                    ctext = "\n".join(parts)
+                clbl = Gtk.Label(label=ctext, xalign=0.0, wrap=True, margin_start=10, margin_end=10, margin_bottom=10)
+                clbl.add_css_class("caption")
+                if summary is not None and summary.overridden_count > 0:
+                    clbl.add_css_class("warning")
+                else:
+                    clbl.add_css_class("dim-label")
+                details_box.append(clbl)
+
+        def _compute_conflicts(items: list[Any]) -> dict[str, Any]:
+            if not binding.show_conflicts:
+                return {}
+            pkgs: list[ModPackageInfo] = []
+            for idx, entry in enumerate(items):
+                if not isinstance(entry, dict):
+                    continue
+                files_raw = entry.get("files")
+                files = tuple(str(f) for f in files_raw if isinstance(f, str)) if isinstance(files_raw, (list, tuple)) else ()
+                mid = _item_id(entry, idx)
+                pkgs.append(
+                    ModPackageInfo(
+                        id=mid,
+                        name=str(entry.get("name") or mid),
+                        rel_files=files,
+                        enabled=bool(entry.get("enabled", True)),
+                    )
+                )
+            return compute_mod_conflicts(pkgs)
+
+        def _enrich_items(raw_items: list[Any]) -> list[Any]:
+            if not (binding.details_pane or binding.show_conflicts):
+                return raw_items
+            try:
+                discovered = discover_mods(session.game_dir, session.manifest)
+            except Exception:
+                return raw_items
+            if not discovered:
+                return raw_items
+            by_id = {m.id: m for m in discovered}
+            enriched: list[Any] = []
+            for entry in raw_items:
+                if isinstance(entry, dict):
+                    eid = str(entry.get("id") or "")
+                    meta = by_id.get(eid)
+                    if meta is not None:
+                        copy_e = dict(entry)
+                        if not copy_e.get("version") and meta.version:
+                            copy_e["version"] = meta.version
+                        if not copy_e.get("author") and meta.author:
+                            copy_e["author"] = meta.author
+                        if not copy_e.get("description") and meta.description:
+                            copy_e["description"] = meta.description
+                        if not copy_e.get("thumbnailPath") and meta.thumbnail_path:
+                            copy_e["thumbnailPath"] = meta.thumbnail_path
+                        if not copy_e.get("files") and meta.rel_files:
+                            copy_e["files"] = list(meta.rel_files)
+                        enriched.append(copy_e)
+                        continue
+                enriched.append(entry)
+            return enriched
 
         def _rebuild(items: list[Any]) -> None:
+            items = _enrich_items(items)
+            current_items[0] = items
+            current_conflicts[0] = _compute_conflicts(items)
             while (child := list_box.get_first_child()) is not None:
                 list_box.remove(child)
             if not items:
@@ -855,19 +1091,39 @@ def build_control_widget(
                 )
                 empty_lbl.add_css_class("dim-label")
                 list_box.append(empty_lbl)
+                _render_details()
                 return
             for idx, entry in enumerate(items):
+                mid = _item_id(entry, idx)
                 if isinstance(entry, dict):
                     label = str(entry.get("name") or entry.get("id") or idx)
                     enabled = bool(entry.get("enabled", True))
                     sub = str(entry.get("subtitle") or "").strip()
                     warn = str(entry.get("warning") or "").strip()
-                    meta = " | ".join(p for p in (sub, warn) if p)
+                    meta_parts = [p for p in (sub, warn) if p]
+                    if binding.show_conflicts:
+                        csum = current_conflicts[0].get(mid)
+                        if csum is not None:
+                            if csum.overridden_count > 0:
+                                winner = next(iter(csum.overridden_by.values()))
+                                meta_parts.append(ui_text(ui, "ui.mods.conflict_overridden", winner=winner, count=csum.overridden_count))
+                            elif csum.winning_count > 0:
+                                meta_parts.append(ui_text(ui, "ui.mods.conflict_wins", count=csum.winning_count))
+                    meta = " | ".join(meta_parts)
                 else:
                     label = str(entry)
                     enabled = True
                     meta = ""
                 erow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_start=12, margin_end=12, margin_top=4, margin_bottom=4)
+                if rich_mode and binding.details_pane:
+                    click_ctrl = Gtk.GestureClick()
+
+                    def _on_select(_g: Gtk.GestureClick, _n: int, _x: float, _y: float, key: str = mid) -> None:
+                        selected_key[0] = key
+                        _render_details()
+
+                    click_ctrl.connect("released", _on_select)
+                    erow.add_controller(click_ctrl)
                 text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
                 text_col.append(Gtk.Label(label=label, xalign=0.0, wrap=True))
                 if meta:
@@ -906,6 +1162,7 @@ def build_control_widget(
                 erow.append(btn_up)
                 erow.append(btn_down)
                 list_box.append(erow)
+            _render_details()
 
         def _refresh(val: Any) -> None:
             items = list(val) if isinstance(val, (list, tuple)) else []

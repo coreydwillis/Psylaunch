@@ -547,6 +547,55 @@ class LintManifestTests(unittest.TestCase):
             self.assertTrue(any("atari" in e for e in errors), errors)
             self.assertTrue(any("ghost_var" in e for e in errors), errors)
 
+    def test_mods_capability_and_ordered_list_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["mods"] = {
+                "enabled": True,
+                "supportsLoadOrder": True,
+                "modsDir": "mods",
+                "allowZipImport": True,
+                "suspendInMultiplayer": True,
+                "maxZipBytes": 64 * 1024 * 1024,
+            }
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "ordered_list":
+                            ctrl["detailsPane"] = True
+                            ctrl["showConflicts"] = True
+                            ctrl["allowZipDrop"] = True
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertEqual(errors, [], errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["mods"] = {
+                "enabled": True,
+                "supportsLoadOrder": True,
+                "modsDir": "../escape",
+                "allowZipImport": False,
+                "suspendInMultiplayer": "yes",
+                "maxZipBytes": 123,
+            }
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("id") == "vsync":
+                            ctrl["detailsPane"] = True
+                        if ctrl.get("type") == "ordered_list":
+                            ctrl["allowZipDrop"] = True
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("modsDir" in e for e in errors), errors)
+            self.assertTrue(any("suspendInMultiplayer" in e for e in errors), errors)
+            self.assertTrue(any("maxZipBytes" in e for e in errors), errors)
+            self.assertTrue(any("only supported on ordered_list" in e for e in errors), errors)
+            self.assertTrue(any("requires capabilities.mods.allowZipImport" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

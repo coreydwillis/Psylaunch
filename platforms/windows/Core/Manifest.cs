@@ -52,6 +52,9 @@ namespace Psylaunch
         public List<DiagramHintSpec> ExtraHints { get; set; }
         public string LinkKey { get; set; }
         public SubtitlePreviewSpec SubtitlePreview { get; set; }
+        public bool DetailsPane { get; set; }
+        public bool ShowConflicts { get; set; }
+        public bool AllowZipDrop { get; set; }
     }
 
     public sealed class DiagramHintSpec
@@ -1294,6 +1297,9 @@ namespace Psylaunch
                                 ExtraHints = extraHints,
                                 LinkKey = linkKey,
                                 SubtitlePreview = subPreview,
+                                DetailsPane = merged.ContainsKey("detailsPane") && merged["detailsPane"] is bool && (bool)merged["detailsPane"],
+                                ShowConflicts = merged.ContainsKey("showConflicts") && merged["showConflicts"] is bool && (bool)merged["showConflicts"],
+                                AllowZipDrop = merged.ContainsKey("allowZipDrop") && merged["allowZipDrop"] is bool && (bool)merged["allowZipDrop"],
                             };
                             controls.Add(spec);
                             controlsById[spec.Id] = spec;

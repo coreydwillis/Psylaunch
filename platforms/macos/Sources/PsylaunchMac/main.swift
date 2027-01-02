@@ -140,7 +140,19 @@ func runHeadlessPlay(
 ) throws -> Int32 {
     var playLockFd: Int32 = -1
     var wroteSession = false
+    var suspendedMods = false
     defer {
+        if suspendedMods {
+            do {
+                let rest = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
+                if rest.restoredCount > 0 {
+                    let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.mods.mp_restored", ["count": String(rest.restoredCount)])
+                    FileHandle.standardError.write(Data((msg + "\n").utf8))
+                }
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            }
+        }
         if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
         RunningGameTracker.releasePlayInstanceLock(playLockFd)
     }
@@ -162,6 +174,23 @@ func runHeadlessPlay(
             FileHandle.standardError.write(Data((ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.already_running") + "\n").utf8))
             return 0
         }
+        do {
+            if let rec = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: session.dataDir, gameDir: session.gameDir) {
+                let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.addons.staged_recovered", ["id": rec.id, "count": String(rec.recoveredCount)])
+                FileHandle.standardError.write(Data((msg + "\n").utf8))
+            }
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        }
+        do {
+            let rest = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
+            if rest.restoredCount > 0 {
+                let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.mods.mp_restored", ["count": String(rest.restoredCount)])
+                FileHandle.standardError.write(Data((msg + "\n").utf8))
+            }
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        }
         if let runner, PreparationCoordinator.needsPreLaunchPrepare(manifest: session.manifest, dataDir: session.dataDir, gameDir: session.gameDir) {
             FileHandle.standardError.write(Data((ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.rebuilding") + "\n").utf8))
             let coord = PreparationCoordinator(dataDir: session.dataDir, gameDir: session.gameDir)
@@ -179,6 +208,13 @@ func runHeadlessPlay(
             PreparationCoordinator.recordPreLaunchStamp(manifest: session.manifest, dataDir: session.dataDir, gameDir: session.gameDir)
             if JsonValues.asBool(prep.result["refreshSettings"]) == true {
                 session.reloadAllStores()
+            }
+        }
+        if ModManager.isMultiplayerLaunchMode(launchMode) {
+            let susp = try ModManager.suspendModsForMp(session: session)
+            if susp.suspendedCount > 0 {
+                suspendedMods = true
+                FileHandle.standardError.write(Data((ManifestLoader.uiText(session.manifest.uiStrings, "ui.mods.mp_suspended") + "\n").utf8))
             }
         }
     }

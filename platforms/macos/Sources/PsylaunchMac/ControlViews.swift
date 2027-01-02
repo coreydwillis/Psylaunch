@@ -2,6 +2,7 @@ import AppKit
 import GameController
 import PsylaunchCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GenericControlDescriptor {
     let id: String
@@ -33,6 +34,10 @@ struct GenericControlDescriptor {
     var diagramCallouts: (() -> [String: String])? = nil
     var diagramExtraHints: ((String) -> [String])? = nil
     var nintendoConfirmEast: Bool = true
+    var detailsPane: Bool = false
+    var showConflicts: Bool = false
+    var allowZipDrop: Bool = false
+    var onStatus: ((String) -> Void)? = nil
 }
 
 private let subtitlePresetHex: [String: String] = [
@@ -593,9 +598,127 @@ struct GenericControlRow: View {
     }
 
     private var orderedListBody: some View {
-        let items = (desc.getValue() as? [Any]) ?? []
-        return VStack(alignment: .leading, spacing: 6) {
-            labelStack
+        OrderedListControlView(desc: desc, vm: vm)
+    }
+}
+
+private struct OrderedListControlView: View {
+    let desc: GenericControlDescriptor
+    @ObservedObject var vm: LauncherViewModel
+    @State private var selectedModId: String? = nil
+
+    private func itemId(_ entry: Any, _ idx: Int) -> String {
+        if let dict = entry as? [String: Any], let eid = dict["id"] as? String, !eid.isEmpty {
+            return eid
+        }
+        return "__idx_\(idx)"
+    }
+
+    private var canZipImport: Bool {
+        let cap = vm.manifest.capabilities["mods"] as? [String: Any]
+        return desc.allowZipDrop && (JsonValues.asBool(cap?["allowZipImport"]) == true)
+    }
+
+    private var richMode: Bool {
+        desc.detailsPane || desc.showConflicts || canZipImport
+    }
+
+    private func enrichedItems(_ rawItems: [Any]) -> [Any] {
+        guard desc.detailsPane || desc.showConflicts else { return rawItems }
+        guard let discovered = try? ModManager.discoverMods(gameDir: vm.effectiveGameDir, manifest: vm.manifest), !discovered.isEmpty else {
+            return rawItems
+        }
+        var byId: [String: ModPackageInfo] = [:]
+        for m in discovered { byId[m.id] = m }
+        return rawItems.map { entry in
+            guard var dict = entry as? [String: Any],
+                  let eid = dict["id"] as? String,
+                  let meta = byId[eid] else {
+                return entry
+            }
+            if ((dict["version"] as? String) ?? "").isEmpty && !meta.version.isEmpty { dict["version"] = meta.version }
+            if ((dict["author"] as? String) ?? "").isEmpty && !meta.author.isEmpty { dict["author"] = meta.author }
+            if ((dict["description"] as? String) ?? "").isEmpty && !meta.description.isEmpty { dict["description"] = meta.description }
+            if ((dict["thumbnailPath"] as? String) ?? "").isEmpty, let tp = meta.thumbnailPath { dict["thumbnailPath"] = tp }
+            if (dict["files"] as? [Any] ?? []).isEmpty && !meta.relFiles.isEmpty { dict["files"] = meta.relFiles }
+            return dict
+        }
+    }
+
+    private func computeConflicts(_ items: [Any]) -> [String: ModConflictSummary] {
+        guard desc.showConflicts else { return [:] }
+        var pkgs: [ModPackageInfo] = []
+        for (idx, entry) in items.enumerated() {
+            guard let dict = entry as? [String: Any] else { continue }
+            let mid = itemId(entry, idx)
+            let files = (dict["files"] as? [Any] ?? []).compactMap { $0 as? String }
+            pkgs.append(ModPackageInfo(
+                id: mid,
+                name: (dict["name"] as? String) ?? mid,
+                relFiles: files,
+                enabled: JsonValues.asBool(dict["enabled"]) ?? true
+            ))
+        }
+        return ModManager.computeModConflicts(pkgs)
+    }
+
+    private func handleImportURL(_ url: URL) {
+        do {
+            let res = try ModManager.importModZip(zipURL: url, gameDir: vm.effectiveGameDir, manifest: vm.manifest)
+            let existing = (desc.getValue() as? [Any]) ?? []
+            let merged = ModManager.mergeDiscoveredMods(currentItems: existing, discovered: [res.mod])
+            desc.setValue(merged)
+            desc.onStatus?(ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.imported", ["name": res.mod.name]))
+        } catch {
+            desc.onStatus?(ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.import_failed", ["reason": error.localizedDescription]))
+        }
+    }
+
+    private func openZipPicker() {
+        let panel = NSOpenPanel()
+        panel.title = vm.ui("ui.mods.import_zip")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.zip]
+        if panel.runModal() == .OK, let url = panel.url {
+            handleImportURL(url)
+        }
+    }
+
+    private func conflictLine(for summary: ModConflictSummary?) -> String {
+        guard let s = summary, !s.conflictFiles.isEmpty else {
+            return vm.ui("ui.mods.conflicts_none")
+        }
+        var parts = [ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.conflicts_count", ["count": String(s.conflictFiles.count)])]
+        if s.winningCount > 0 {
+            parts.append(ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.conflict_wins", ["count": String(s.winningCount)]))
+        }
+        if s.overriddenCount > 0, let winner = s.overriddenBy.keys.sorted().first.flatMap({ s.overriddenBy[$0] }) {
+            parts.append(ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.conflict_overridden", ["winner": winner, "count": String(s.overriddenCount)]))
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    private var labelStack: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(desc.title)
+                .fixedSize(horizontal: false, vertical: true)
+            if !desc.subtitle.isEmpty {
+                Text(desc.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    var body: some View {
+        let rawItems = (desc.getValue() as? [Any]) ?? []
+        let items = richMode ? enrichedItems(rawItems) : rawItems
+        let conflicts = computeConflicts(items)
+
+        let listColumn = VStack(alignment: .leading, spacing: 6) {
             if items.isEmpty {
                 Text(vm.ui("ui.list.empty"))
                     .font(.caption)
@@ -604,10 +727,22 @@ struct GenericControlRow: View {
                 ForEach(0..<items.count, id: \.self) { idx in
                     let entry = items[idx]
                     let dict = entry as? [String: Any]
+                    let mid = itemId(entry, idx)
                     let label = (dict?["name"] as? String) ?? (dict?["id"] as? String) ?? String(describing: entry)
                     let sub = (dict?["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let warn = (dict?["warning"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let isOn = JsonValues.asBool(dict?["enabled"]) ?? true
+                    let csum = conflicts[mid]
+                    let badgeText: String = {
+                        guard desc.showConflicts, let s = csum else { return "" }
+                        if s.overriddenCount > 0, let winner = s.overriddenBy.keys.sorted().first.flatMap({ s.overriddenBy[$0] }) {
+                            return ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.conflict_overridden", ["winner": winner, "count": String(s.overriddenCount)])
+                        }
+                        if s.winningCount > 0 {
+                            return ManifestLoader.uiText(vm.manifest.uiStrings, "ui.mods.conflict_wins", ["count": String(s.winningCount)])
+                        }
+                        return ""
+                    }()
                     let itemLabels = VStack(alignment: .leading, spacing: 2) {
                         Text(label).fixedSize(horizontal: false, vertical: true)
                         if !sub.isEmpty {
@@ -616,14 +751,20 @@ struct GenericControlRow: View {
                         if !warn.isEmpty {
                             Text(warn).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         }
+                        if !badgeText.isEmpty {
+                            Text(badgeText)
+                                .font(.caption)
+                                .foregroundStyle((csum?.overriddenCount ?? 0) > 0 ? Color.orange : Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     HStack(spacing: 8) {
                         if dict != nil {
                             Toggle(isOn: Binding(
                                 get: { isOn },
                                 set: { nextVal in
-                                    var copy = items
-                                    var itemDict = dict ?? [:]
+                                    var copy = rawItems
+                                    var itemDict = (copy[idx] as? [String: Any]) ?? [:]
                                     itemDict["enabled"] = nextVal
                                     copy[idx] = itemDict
                                     desc.setValue(copy)
@@ -637,7 +778,7 @@ struct GenericControlRow: View {
                         }
                         Button(vm.ui("ui.list.move_up")) {
                             guard idx > 0 else { return }
-                            var copy = items
+                            var copy = rawItems
                             copy.swapAt(idx, idx - 1)
                             desc.setValue(copy)
                         }
@@ -645,19 +786,141 @@ struct GenericControlRow: View {
                         .controlSize(.small)
                         .disabled(idx == 0)
                         Button(vm.ui("ui.list.move_down")) {
-                            guard idx + 1 < items.count else { return }
-                            var copy = items
+                            guard idx + 1 < rawItems.count else { return }
+                            var copy = rawItems
                             copy.swapAt(idx, idx + 1)
                             desc.setValue(copy)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(idx + 1 >= items.count)
+                        .disabled(idx + 1 >= rawItems.count)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if desc.detailsPane {
+                            selectedModId = mid
+                        }
                     }
                 }
             }
         }
+
+        let content = VStack(alignment: .leading, spacing: 6) {
+            if canZipImport {
+                HStack(alignment: .center, spacing: 8) {
+                    labelStack
+                    Spacer()
+                    Button(vm.ui("ui.mods.import_zip")) {
+                        openZipPicker()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Text(vm.ui("ui.mods.drop_hint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                labelStack
+            }
+            if desc.detailsPane {
+                HStack(alignment: .top, spacing: 12) {
+                    listColumn
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    detailsCard(items: items, conflicts: conflicts)
+                        .frame(width: 240, alignment: .topLeading)
+                }
+            } else {
+                listColumn
+            }
+        }
         .padding(.vertical, 2)
+
+        if canZipImport {
+            content.onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                for provider in providers {
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        var resolvedURL: URL? = nil
+                        if let data = item as? Data {
+                            resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                        } else if let u = item as? URL {
+                            resolvedURL = u
+                        }
+                        guard let url = resolvedURL, url.pathExtension.lowercased() == "zip" else { return }
+                        DispatchQueue.main.async {
+                            handleImportURL(url)
+                        }
+                    }
+                }
+                return true
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func detailsCard(items: [Any], conflicts: [String: ModConflictSummary]) -> some View {
+        let match: (Int, [String: Any])? = {
+            guard let sel = selectedModId else { return nil }
+            for (idx, entry) in items.enumerated() {
+                if itemId(entry, idx) == sel, let dict = entry as? [String: Any] {
+                    return (idx, dict)
+                }
+            }
+            return nil
+        }()
+        VStack(alignment: .leading, spacing: 6) {
+            Text(vm.ui("ui.mods.details_title"))
+                .font(.headline)
+            if let (idx, dict) = match {
+                let mid = itemId(dict, idx)
+                if let thumbRaw = dict["thumbnailPath"] as? String,
+                   ModManager.isSafeModThumbnail(path: thumbRaw, gameDir: vm.effectiveGameDir, manifest: vm.manifest),
+                   let img = NSImage(contentsOfFile: thumbRaw) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 64, height: 64)
+                        .clipped()
+                        .cornerRadius(6)
+                }
+                Text((dict["name"] as? String) ?? mid)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                let author = ((dict["author"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let version = ((dict["version"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !author.isEmpty || !version.isEmpty {
+                    Text(ManifestLoader.uiText(
+                        vm.manifest.uiStrings,
+                        "ui.mods.author_version",
+                        ["author": author.isEmpty ? "-" : author, "version": version.isEmpty ? "-" : version]
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                let descText = ((dict["description"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                Text(descText.isEmpty ? vm.ui("ui.mods.no_description") : descText)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                if desc.showConflicts {
+                    let s = conflicts[mid]
+                    Text(conflictLine(for: s))
+                        .font(.caption)
+                        .foregroundStyle((s?.overriddenCount ?? 0) > 0 ? Color.orange : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text(vm.ui("ui.mods.select_prompt"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
     }
 }
 

@@ -102,6 +102,9 @@ public struct ControlSpec {
     public let extraHints: [DiagramHintSpec]
     public let linkKey: String?
     public let subtitlePreview: SubtitlePreviewSpec?
+    public let detailsPane: Bool
+    public let showConflicts: Bool
+    public let allowZipDrop: Bool
 }
 
 public struct DiagramHintSpec {
@@ -1046,7 +1049,10 @@ public enum ManifestLoader {
                         slotControls: slotControls,
                         extraHints: extraHints,
                         linkKey: linkKey,
-                        subtitlePreview: subPreview
+                        subtitlePreview: subPreview,
+                        detailsPane: (merged["detailsPane"] as? Bool) == true,
+                        showConflicts: (merged["showConflicts"] as? Bool) == true,
+                        allowZipDrop: (merged["allowZipDrop"] as? Bool) == true
                     )
                     controls.append(spec)
                     controlsById[spec.id] = spec

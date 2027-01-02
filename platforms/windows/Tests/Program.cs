@@ -3002,6 +3002,7 @@ namespace PsylaunchTests
                 TestWave3BLifecycleAndSetup(root, demoDir, stdPath);
                 TestGyroImuRadialAndModalCancel(demoDir, stdPath);
                 TestDiscoveryOnboardingRecoveryRegistryLegacyAndSnapshots(demoDir, stdPath);
+                TestModManagerAndStagedAddonInstaller(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }
@@ -3597,6 +3598,231 @@ namespace PsylaunchTests
                 try { SnapshotManager.CreateSnapshot(mBadTid, Path.Combine(td, "bad_tid_data"), session.ResolveBaseDir); }
                 catch (ManifestException) { badTidThrew = true; }
                 Assert(badTidThrew, "unsafe snapshot target id rejected");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
+        }
+
+        sealed class MiniZipSpec
+        {
+            public string Name;
+            public byte[] Data;
+            public bool Compress;
+            public ushort Flags;
+            public uint ExtAttr;
+        }
+
+        static byte[] MakeMiniZip(MiniZipSpec[] entries)
+        {
+            using (var ms = new MemoryStream())
+            using (var cd = new MemoryStream())
+            {
+                var bw = new BinaryWriter(ms);
+                var cbw = new BinaryWriter(cd);
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    var e = entries[i];
+                    byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(e.Name);
+                    byte[] payload;
+                    ushort method = e.Compress ? (ushort)8 : (ushort)0;
+                    if (e.Compress)
+                    {
+                        using (var cms = new MemoryStream())
+                        {
+                            using (var ds = new System.IO.Compression.DeflateStream(cms, System.IO.Compression.CompressionMode.Compress, true))
+                                ds.Write(e.Data, 0, e.Data.Length);
+                            payload = cms.ToArray();
+                        }
+                    }
+                    else
+                    {
+                        payload = e.Data;
+                    }
+                    uint localOff = (uint)ms.Position;
+                    bw.Write(0x04034b50u);
+                    bw.Write((ushort)20);
+                    bw.Write((ushort)(e.Flags | 0x0800));
+                    bw.Write(method);
+                    bw.Write((ushort)0); bw.Write((ushort)0); bw.Write(0u);
+                    bw.Write((uint)payload.Length);
+                    bw.Write((uint)e.Data.Length);
+                    bw.Write((ushort)nameBytes.Length); bw.Write((ushort)0);
+                    bw.Write(nameBytes); bw.Write(payload);
+
+                    cbw.Write(0x02014b50u);
+                    cbw.Write((ushort)0x0314); cbw.Write((ushort)20);
+                    cbw.Write((ushort)(e.Flags | 0x0800));
+                    cbw.Write(method);
+                    cbw.Write((ushort)0); cbw.Write((ushort)0); cbw.Write(0u);
+                    cbw.Write((uint)payload.Length);
+                    cbw.Write((uint)e.Data.Length);
+                    cbw.Write((ushort)nameBytes.Length); cbw.Write((ushort)0); cbw.Write((ushort)0);
+                    cbw.Write((ushort)0); cbw.Write((ushort)0);
+                    cbw.Write(e.ExtAttr);
+                    cbw.Write(localOff);
+                    cbw.Write(nameBytes);
+                }
+                uint cdOff = (uint)ms.Position;
+                byte[] cdBytes = cd.ToArray();
+                bw.Write(cdBytes);
+                bw.Write(0x06054b50u);
+                bw.Write((ushort)0); bw.Write((ushort)0);
+                bw.Write((ushort)entries.Length); bw.Write((ushort)entries.Length);
+                bw.Write((uint)cdBytes.Length); bw.Write(cdOff); bw.Write((ushort)0);
+                return ms.ToArray();
+            }
+        }
+
+        static void TestModManagerAndStagedAddonInstaller(string demoDir, string stdPath)
+        {
+            Assert(ModManager.IsMultiplayerLaunchMode("multiplayer_host"), "mp host mode");
+            Assert(ModManager.IsMultiplayerLaunchMode("multiplayer_join"), "mp join mode");
+            Assert(!ModManager.IsMultiplayerLaunchMode("default"), "default not mp mode");
+
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-wave3d1-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(td);
+            try
+            {
+                string manifestDir = Path.Combine(td, "manifest");
+                Directory.CreateDirectory(manifestDir);
+                foreach (string fn in Directory.GetFiles(demoDir))
+                    File.Copy(fn, Path.Combine(manifestDir, Path.GetFileName(fn)), true);
+                var rawM = MiniJson.Parse(File.ReadAllText(Path.Combine(manifestDir, "launcher.json"), System.Text.Encoding.UTF8)) as Dictionary<string, object>;
+                var caps = rawM["capabilities"] as Dictionary<string, object>;
+                caps["mods"] = new Dictionary<string, object>
+                {
+                    { "enabled", true },
+                    { "supportsLoadOrder", true },
+                    { "modsDir", "mods" },
+                    { "allowZipImport", true },
+                    { "suspendInMultiplayer", true },
+                    { "maxZipBytes", 2L * 1024 * 1024 },
+                };
+                File.WriteAllText(Path.Combine(manifestDir, "launcher.json"), MiniJson.Write(rawM, true), System.Text.Encoding.UTF8);
+                var m = ManifestLoader.Load(manifestDir, "windows", "native", stdPath);
+
+                string gameDir = Path.Combine(td, "game");
+                string dataDir = Path.Combine(td, "data");
+                Directory.CreateDirectory(Path.Combine(gameDir, "cfg"));
+                Directory.CreateDirectory(dataDir);
+                File.WriteAllBytes(Path.Combine(gameDir, "skyline_data.pak"), System.Text.Encoding.UTF8.GetBytes("orig"));
+                File.WriteAllText(Path.Combine(gameDir, "cfg", "base.ini"), "orig=1\n", System.Text.Encoding.UTF8);
+
+                var rawNoZip = MiniJson.Parse(MiniJson.Write(rawM, false)) as Dictionary<string, object>;
+                ((Dictionary<string, object>)((Dictionary<string, object>)rawNoZip["capabilities"])["mods"])["allowZipImport"] = false;
+                string noZipDir = Path.Combine(td, "no_zip");
+                Directory.CreateDirectory(noZipDir);
+                foreach (string fn in Directory.GetFiles(manifestDir))
+                    File.Copy(fn, Path.Combine(noZipDir, Path.GetFileName(fn)), true);
+                File.WriteAllText(Path.Combine(noZipDir, "launcher.json"), MiniJson.Write(rawNoZip, true), System.Text.Encoding.UTF8);
+                var mNoZip = ManifestLoader.Load(noZipDir, "windows", "native", stdPath);
+
+                byte[] metaBytes = System.Text.Encoding.UTF8.GetBytes("{\"id\":\"alpha\",\"name\":\"Alpha Pack\",\"version\":\"1.2.0\",\"author\":\"Tester\",\"thumbnail\":\"thumb.png\"}");
+                byte[] texBytes = new byte[128];
+                for (int i = 0; i < texBytes.Length; i++) texBytes[i] = 65;
+                string goodZip = Path.Combine(td, "good.zip");
+                File.WriteAllBytes(goodZip, MakeMiniZip(new[]
+                {
+                    new MiniZipSpec { Name = "Wrapper/mod.json", Data = metaBytes, Compress = false },
+                    new MiniZipSpec { Name = "Wrapper/thumb.png", Data = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, Compress = false },
+                    new MiniZipSpec { Name = "Wrapper/assets/tex.bin", Data = texBytes, Compress = true },
+                }));
+
+                bool noZipThrew = false;
+                try { ModManager.ImportModZip(goodZip, gameDir, mNoZip); } catch (ManifestException) { noZipThrew = true; }
+                Assert(noZipThrew, "disabled allowZipImport rejected");
+
+                bool lowDiskThrew = false;
+                try { ModManager.ImportModZip(goodZip, gameDir, m, null, 10); } catch (ManifestException) { lowDiskThrew = true; }
+                Assert(lowDiskThrew, "low disk space rejected");
+
+                var imp = ModManager.ImportModZip(goodZip, gameDir, m, null, 10000000);
+                Assert(imp.Mod.Id == "alpha" && imp.Mod.Name == "Alpha Pack", "mod imported cleanly");
+                Assert(ModManager.IsSafeModThumbnail(imp.Mod.ThumbnailPath, gameDir, m), "safe thumbnail inside mods_root");
+                Assert(!ModManager.IsSafeModThumbnail(Path.Combine(td, "outside.png"), gameDir, m), "outside thumbnail rejected");
+
+                bool dupModThrew = false;
+                try { ModManager.ImportModZip(goodZip, gameDir, m, null, 10000000); } catch (ManifestException) { dupModThrew = true; }
+                Assert(dupModThrew, "duplicate mod import rejected");
+
+                var badSpecs = new[]
+                {
+                    new[] { new MiniZipSpec { Name = "../escape.txt", Data = new byte[] { 1 } } },
+                    new[] { new MiniZipSpec { Name = "CON.txt", Data = new byte[] { 1 } } },
+                    new[] { new MiniZipSpec { Name = "link.txt", Data = System.Text.Encoding.UTF8.GetBytes("/etc/passwd"), ExtAttr = 0xA000u << 16 } },
+                    new[] { new MiniZipSpec { Name = "secret.bin", Data = new byte[] { 1 }, Flags = 0x0001 } },
+                    new[] { new MiniZipSpec { Name = "a.bin", Data = new byte[] { 1 } }, new MiniZipSpec { Name = "A.bin", Data = new byte[] { 2 } } },
+                };
+                for (int i = 0; i < badSpecs.Length; i++)
+                {
+                    string bp = Path.Combine(td, "bad_" + i + ".zip");
+                    File.WriteAllBytes(bp, MakeMiniZip(badSpecs[i]));
+                    bool threw = false;
+                    try { ModManager.ImportModZip(bp, gameDir, m, null, 10000000); } catch (ManifestException) { threw = true; }
+                    Assert(threw, "bad mod zip rejected: " + i);
+                    bool updThrew = false;
+                    try { SelfUpdater.SafeExtractZipArchive(bp, Path.Combine(td, "upd_out_" + i)); } catch (Exception) { updThrew = true; }
+                    Assert(updThrew, "SafeExtractZipArchive rejects bad zip: " + i);
+                }
+
+#if NET8_0_OR_GREATER
+                if (!OperatingSystem.IsWindows())
+                {
+                    string outsideMod = Path.Combine(td, "outside_mod");
+                    Directory.CreateDirectory(outsideMod);
+                    File.WriteAllBytes(Path.Combine(outsideMod, "x.bin"), new byte[] { 1 });
+                    Directory.CreateSymbolicLink(Path.Combine(gameDir, "mods", "symmod"), outsideMod);
+                    var found = ModManager.DiscoverMods(gameDir, m);
+                    Assert(found.Count == 1 && found[0].Id == "alpha", "symlinked mod dir ignored");
+                }
+#endif
+
+                var conflicts = ModManager.ComputeModConflicts(new List<ModPackageInfo>
+                {
+                    new ModPackageInfo { Id = "alpha", Name = "Alpha", RelFiles = new List<string> { "Assets/shared.bin" }, Enabled = true },
+                    new ModPackageInfo { Id = "beta", Name = "Beta", RelFiles = new List<string> { "assets/shared.bin" }, Enabled = true },
+                    new ModPackageInfo { Id = "gamma", Name = "Gamma", RelFiles = new List<string> { "assets/shared.bin" }, Enabled = false },
+                });
+                Assert(conflicts["alpha"].WinningCount == 1 && conflicts["beta"].OverriddenBy["assets/shared.bin"] == "alpha" && conflicts["gamma"].OverriddenCount == 0, "conflict summary");
+
+                var session = new RuntimeSession(m, dataDir, gameDir);
+                session.SetValue("mod_order", new List<object>
+                {
+                    new Dictionary<string, object> { { "id", "alpha" }, { "name", "Alpha" }, { "enabled", true } },
+                    new Dictionary<string, object> { { "id", "beta" }, { "name", "Beta" }, { "enabled", false } },
+                }, true);
+                var susp = ModManager.SuspendModsForMp(session);
+                Assert(susp.SuspendedCount == 1, "mp suspend count");
+                Assert(ModManager.RestoreSuspendedMods(session, true).RestoredCount == 0, "skip restore while running");
+                Assert(ModManager.RestoreSuspendedMods(session, false).RestoredCount == 1, "restore when idle");
+                Assert(!File.Exists(ModManager.MpSuspensionPath(dataDir)), "suspension file deleted after save");
+
+                string src1 = Path.Combine(td, "addon1");
+                Directory.CreateDirectory(Path.Combine(src1, "cfg"));
+                Directory.CreateDirectory(Path.Combine(src1, "newdir"));
+                File.WriteAllText(Path.Combine(src1, "cfg", "base.ini"), "modded=2\n", System.Text.Encoding.UTF8);
+                File.WriteAllBytes(Path.Combine(src1, "newdir", "extra.dat"), System.Text.Encoding.UTF8.GetBytes("extra"));
+                bool addonLowDisk = false;
+                try { StagedAddonInstaller.InstallStagedAddon("addon-1", "1.0", src1, gameDir, dataDir, false, 1); } catch (ManifestException) { addonLowDisk = true; }
+                Assert(addonLowDisk, "addon low disk rejected");
+                var res1 = StagedAddonInstaller.InstallStagedAddon("addon-1", "1.0", src1, gameDir, dataDir, false, 10000000);
+                Assert(res1.FileCount == 2 && StagedAddonInstaller.ListInstalledAddons(dataDir).Count == 1, "addon installed");
+                Assert(File.ReadAllText(Path.Combine(gameDir, "cfg", "base.ini"), System.Text.Encoding.UTF8) == "modded=2\n", "addon overwrote file");
+
+                string bakIni = Path.Combine(dataDir, "addons", "installed", "addon-1", "backups", "cfg", "base.ini");
+                byte[] origBak = File.ReadAllBytes(bakIni);
+                File.WriteAllBytes(bakIni, System.Text.Encoding.UTF8.GetBytes("tampered"));
+                bool badBakThrew = false;
+                try { StagedAddonInstaller.RemoveStagedAddon("addon-1", gameDir, dataDir); } catch (ManifestException) { badBakThrew = true; }
+                Assert(badBakThrew, "corrupt backup rejected");
+                File.WriteAllBytes(bakIni, origBak);
+                var rec = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
+                Assert(rec != null && File.ReadAllText(Path.Combine(gameDir, "cfg", "base.ini"), System.Text.Encoding.UTF8) == "orig=1\n", "journal recovery restored original");
+                Assert(!File.Exists(Path.Combine(gameDir, "newdir", "extra.dat")), "journal recovery deleted added file");
+
+                StagedAddonInstaller.InstallStagedAddon("addon-1", "1.0", src1, gameDir, dataDir, false, 10000000);
+                var rem = StagedAddonInstaller.RemoveStagedAddon("addon-1", gameDir, dataDir);
+                Assert(rem.RecoveredCount == 2 && File.ReadAllText(Path.Combine(gameDir, "cfg", "base.ini"), System.Text.Encoding.UTF8) == "orig=1\n", "clean addon remove");
+                Console.WriteLine("PASS mod_manager_and_staged_addon_installer");
             }
             finally { try { Directory.Delete(td, true); } catch { } }
         }

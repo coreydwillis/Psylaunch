@@ -62,6 +62,7 @@ namespace Psylaunch.Shell
         {
             FileStream playLock = null;
             bool wroteSession = false;
+            bool suspendedMods = false;
             try
             {
                 if (!dryRun)
@@ -73,6 +74,20 @@ namespace Psylaunch.Shell
                         Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.already_running"));
                         return 0;
                     }
+                    try
+                    {
+                        var rec = StagedAddonInstaller.RecoverInterruptedAddon(session.DataDir, session.GameDir);
+                        if (rec != null)
+                            Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.addons.staged_recovered", new KeyValuePair<string, string>("id", rec.Id), new KeyValuePair<string, string>("count", rec.RecoveredCount.ToString(CultureInfo.InvariantCulture))));
+                    }
+                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+                    try
+                    {
+                        var rest = ModManager.RestoreSuspendedMods(session, false);
+                        if (rest.RestoredCount > 0)
+                            Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.mods.mp_restored", new KeyValuePair<string, string>("count", rest.RestoredCount.ToString(CultureInfo.InvariantCulture))));
+                    }
+                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
                     if (runner != null && PreparationCoordinator.NeedsPreLaunchPrepare(session.Manifest, session.DataDir, session.GameDir))
                     {
                         Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.rebuilding"));
@@ -92,6 +107,15 @@ namespace Psylaunch.Shell
                         object refObj;
                         if (prep.Result != null && prep.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool && (bool)refObj)
                             session.ReloadAllStores();
+                    }
+                    if (ModManager.IsMultiplayerLaunchMode(launchMode))
+                    {
+                        var susp = ModManager.SuspendModsForMp(session);
+                        if (susp.SuspendedCount > 0)
+                        {
+                            suspendedMods = true;
+                            Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.mods.mp_suspended"));
+                        }
                     }
                 }
 
@@ -204,6 +228,16 @@ namespace Psylaunch.Shell
             }
             finally
             {
+                if (suspendedMods)
+                {
+                    try
+                    {
+                        var rest = ModManager.RestoreSuspendedMods(session, false);
+                        if (rest.RestoredCount > 0)
+                            Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.mods.mp_restored", new KeyValuePair<string, string>("count", rest.RestoredCount.ToString(CultureInfo.InvariantCulture))));
+                    }
+                    catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+                }
                 if (wroteSession) { try { PsyNetFiles.DeleteSession(session.DataDir); } catch { } }
                 if (playLock != null) playLock.Dispose();
             }

@@ -1167,6 +1167,7 @@ namespace Psylaunch
 
                 long extractedTotal = 0;
                 int pos = 0;
+                var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int idx = 0; idx < totalEntries; idx++)
                 {
                     if (pos + 46 > cd.Length || ReadU32LE(cd, pos) != 0x02014b50u)
@@ -1178,7 +1179,10 @@ namespace Psylaunch
                     ushort nameLen = ReadU16LE(cd, pos + 28);
                     ushort extraLen = ReadU16LE(cd, pos + 30);
                     ushort commentLen = ReadU16LE(cd, pos + 32);
+                    uint externalAttr = ReadU32LE(cd, pos + 38);
                     uint localOffset = ReadU32LE(cd, pos + 42);
+                    if (compSize == 0xffffffffu || uncompSize == 0xffffffffu || localOffset == 0xffffffffu)
+                        throw new InvalidOperationException("ZIP64 archives are not supported by built-in extractor.");
                     int entryEnd = pos + 46 + nameLen + extraLen + commentLen;
                     if (entryEnd > cd.Length)
                         throw new InvalidOperationException("Truncated zip central directory metadata.");
@@ -1187,10 +1191,19 @@ namespace Psylaunch
                     string entryName = (utf8 ? Encoding.UTF8 : Encoding.ASCII).GetString(cd, pos + 46, nameLen).Replace('\\', '/');
                     pos = entryEnd;
 
+                    if ((flags & 0x0001) != 0)
+                        throw new InvalidOperationException("Encrypted zip entries are not supported: " + entryName);
+                    uint unixType = (externalAttr >> 16) & 0xF000u;
+                    if (unixType == 0xA000u)
+                        throw new InvalidOperationException("Symlink zip entries are not allowed: " + entryName);
+
                     if (string.IsNullOrEmpty(entryName)) continue;
                     bool isDir = entryName.EndsWith("/", StringComparison.Ordinal);
                     string trimmedName = isDir ? entryName.TrimEnd('/') : entryName;
                     if (string.IsNullOrEmpty(trimmedName)) continue;
+
+                    if (StagedAddonInstaller.IsUnsafeRelativePath(trimmedName))
+                        throw new InvalidOperationException("Unsafe archive path rejected: " + entryName);
 
                     string validated = GameInstaller.ValidateArchiveEntryPath(fullRoot, trimmedName);
                     string contained = GameInstaller.ResolveContainedNoReparse(fullRoot, trimmedName);
@@ -1202,6 +1215,9 @@ namespace Psylaunch
                         Directory.CreateDirectory(validated);
                         continue;
                     }
+
+                    if (!seenPaths.Add(trimmedName))
+                        throw new InvalidOperationException("Duplicate zip entry path rejected: " + entryName);
 
                     if (method != 0 && method != 8)
                         throw new InvalidOperationException("Unsupported zip compression method (" + method + ") for " + entryName);
@@ -1222,6 +1238,9 @@ namespace Psylaunch
                     }
                     if (ReadU32LE(lh, 0) != 0x04034b50u)
                         throw new InvalidOperationException("Corrupt zip local header for " + entryName);
+                    ushort lhFlags = ReadU16LE(lh, 6);
+                    if ((lhFlags & 0x0001) != 0)
+                        throw new InvalidOperationException("Encrypted zip entries are not supported: " + entryName);
                     ushort lhNameLen = ReadU16LE(lh, 26);
                     ushort lhExtraLen = ReadU16LE(lh, 28);
                     long dataPos = (long)localOffset + 30L + lhNameLen + lhExtraLen;

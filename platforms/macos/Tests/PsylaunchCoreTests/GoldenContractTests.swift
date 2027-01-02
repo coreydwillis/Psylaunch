@@ -1,3 +1,4 @@
+import Compression
 import CryptoKit
 import Foundation
 #if canImport(AppKit)
@@ -2846,5 +2847,189 @@ final class GoldenContractTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: rawBadTid, options: [.sortedKeys]).write(to: badTidDir.appendingPathComponent("launcher.json"))
         let mBadTid = try ManifestLoader.load(manifestDir: badTidDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
         XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: mBadTid, dataDir: tmp.appendingPathComponent("bad_tid_data"), resolveBase: session.resolveBaseDir))
+    }
+
+    private func makeMiniZip(entries: [(name: String, data: Data, compress: Bool, flags: UInt16, extAttr: UInt32)]) -> Data {
+        func appendU16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF))
+        }
+        func appendU32(_ d: inout Data, _ v: UInt32) {
+            d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF))
+            d.append(UInt8((v >> 16) & 0xFF)); d.append(UInt8((v >> 24) & 0xFF))
+        }
+        func deflateRaw(_ src: Data) -> Data {
+            if src.isEmpty { return Data() }
+            let cap = max(64, src.count + 64)
+            let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
+            defer { dst.deallocate() }
+            return src.withUnsafeBytes { raw in
+                let ptr = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                let written = compression_encode_buffer(dst, cap, ptr, raw.count, nil, COMPRESSION_ZLIB)
+                return written > 0 ? Data(bytes: dst, count: written) : Data()
+            }
+        }
+        var out = Data()
+        var cd = Data()
+        for e in entries {
+            let nameData = Data(e.name.utf8)
+            let method: UInt16 = e.compress ? 8 : 0
+            let payload = e.compress ? deflateRaw(e.data) : e.data
+            let localOff = UInt32(out.count)
+            appendU32(&out, 0x04034b50)
+            appendU16(&out, 20)
+            appendU16(&out, e.flags | 0x0800)
+            appendU16(&out, method)
+            appendU16(&out, 0); appendU16(&out, 0); appendU32(&out, 0)
+            appendU32(&out, UInt32(payload.count))
+            appendU32(&out, UInt32(e.data.count))
+            appendU16(&out, UInt16(nameData.count)); appendU16(&out, 0)
+            out.append(nameData); out.append(payload)
+
+            appendU32(&cd, 0x02014b50)
+            appendU16(&cd, 0x0314); appendU16(&cd, 20)
+            appendU16(&cd, e.flags | 0x0800)
+            appendU16(&cd, method)
+            appendU16(&cd, 0); appendU16(&cd, 0); appendU32(&cd, 0)
+            appendU32(&cd, UInt32(payload.count))
+            appendU32(&cd, UInt32(e.data.count))
+            appendU16(&cd, UInt16(nameData.count)); appendU16(&cd, 0); appendU16(&cd, 0)
+            appendU16(&cd, 0); appendU16(&cd, 0)
+            appendU32(&cd, e.extAttr)
+            appendU32(&cd, localOff)
+            cd.append(nameData)
+        }
+        let cdOff = UInt32(out.count)
+        out.append(cd)
+        appendU32(&out, 0x06054b50)
+        appendU16(&out, 0); appendU16(&out, 0)
+        appendU16(&out, UInt16(entries.count)); appendU16(&out, UInt16(entries.count))
+        appendU32(&out, UInt32(cd.count)); appendU32(&out, cdOff); appendU16(&out, 0)
+        return out
+    }
+
+    func testModManagerAndStagedAddonInstaller() throws {
+        XCTAssertTrue(ModManager.isMultiplayerLaunchMode("multiplayer_host"))
+        XCTAssertTrue(ModManager.isMultiplayerLaunchMode("multiplayer_join"))
+        XCTAssertFalse(ModManager.isMultiplayerLaunchMode("default"))
+
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("psylaunch-wave3d1-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tmp) }
+        let manifestDir = tmp.appendingPathComponent("manifest", isDirectory: true)
+        try fm.copyItem(at: demoDir, to: manifestDir)
+        let mURL = manifestDir.appendingPathComponent("launcher.json")
+        var rawM = try JSONSerialization.jsonObject(with: Data(contentsOf: mURL)) as! [String: Any]
+        var caps = (rawM["capabilities"] as? [String: Any]) ?? [:]
+        caps["mods"] = [
+            "enabled": true,
+            "supportsLoadOrder": true,
+            "modsDir": "mods",
+            "allowZipImport": true,
+            "suspendInMultiplayer": true,
+            "maxZipBytes": 2 * 1024 * 1024,
+        ]
+        rawM["capabilities"] = caps
+        try JSONSerialization.data(withJSONObject: rawM, options: [.sortedKeys]).write(to: mURL)
+        let m = try ManifestLoader.load(manifestDir: manifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+
+        let gameDir = tmp.appendingPathComponent("game", isDirectory: true)
+        let dataDir = tmp.appendingPathComponent("data", isDirectory: true)
+        try fm.createDirectory(at: gameDir.appendingPathComponent("cfg"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try Data("orig".utf8).write(to: gameDir.appendingPathComponent("skyline_data.pak"))
+        try Data("orig=1\n".utf8).write(to: gameDir.appendingPathComponent("cfg/base.ini"))
+
+        // Disabled allowZipImport
+        var rawNoZip = rawM
+        var nzCaps = rawNoZip["capabilities"] as! [String: Any]
+        var nzMods = nzCaps["mods"] as! [String: Any]
+        nzMods["allowZipImport"] = false
+        nzCaps["mods"] = nzMods
+        rawNoZip["capabilities"] = nzCaps
+        let noZipDir = tmp.appendingPathComponent("no_zip", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: noZipDir)
+        try JSONSerialization.data(withJSONObject: rawNoZip, options: [.sortedKeys]).write(to: noZipDir.appendingPathComponent("launcher.json"))
+        let mNoZip = try ManifestLoader.load(manifestDir: noZipDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+
+        // Valid zip with single-root strip, Stored mod.json + Deflate payload
+        let metaBytes = try JSONSerialization.data(withJSONObject: [
+            "id": "alpha", "name": "Alpha Pack", "version": "1.2.0", "author": "Tester", "thumbnail": "thumb.png"
+        ])
+        let goodZip = tmp.appendingPathComponent("good.zip")
+        try makeMiniZip(entries: [
+            ("Wrapper/mod.json", metaBytes, false, 0, 0),
+            ("Wrapper/thumb.png", Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), false, 0, 0),
+            ("Wrapper/assets/tex.bin", Data(repeating: 65, count: 128), true, 0, 0),
+        ]).write(to: goodZip)
+
+        XCTAssertThrowsError(try ModManager.importModZip(zipURL: goodZip, gameDir: gameDir, manifest: mNoZip))
+        XCTAssertThrowsError(try ModManager.importModZip(zipURL: goodZip, gameDir: gameDir, manifest: m, availableBytesOverride: 10))
+        let imp = try ModManager.importModZip(zipURL: goodZip, gameDir: gameDir, manifest: m, availableBytesOverride: 10_000_000)
+        XCTAssertEqual(imp.mod.id, "alpha")
+        XCTAssertEqual(imp.mod.name, "Alpha Pack")
+        XCTAssertTrue(ModManager.isSafeModThumbnail(path: imp.mod.thumbnailPath, gameDir: gameDir, manifest: m))
+        XCTAssertFalse(ModManager.isSafeModThumbnail(path: tmp.appendingPathComponent("outside.png").path, gameDir: gameDir, manifest: m))
+        XCTAssertThrowsError(try ModManager.importModZip(zipURL: goodZip, gameDir: gameDir, manifest: m, availableBytesOverride: 10_000_000))
+
+        // Security rejections: traversal, reserved, symlink, encrypted, duplicate
+        let badZips: [Data] = [
+            makeMiniZip(entries: [("../escape.txt", Data("x".utf8), false, 0, 0)]),
+            makeMiniZip(entries: [("CON.txt", Data("x".utf8), false, 0, 0)]),
+            makeMiniZip(entries: [("link.txt", Data("/etc/passwd".utf8), false, 0, 0xA000 << 16)]),
+            makeMiniZip(entries: [("secret.bin", Data("x".utf8), false, 0x0001, 0)]),
+            makeMiniZip(entries: [("a.bin", Data("1".utf8), false, 0, 0), ("A.bin", Data("2".utf8), false, 0, 0)]),
+        ]
+        for (i, zd) in badZips.enumerated() {
+            let u = tmp.appendingPathComponent("bad_\(i).zip")
+            try zd.write(to: u)
+            XCTAssertThrowsError(try ModManager.importModZip(zipURL: u, gameDir: gameDir, manifest: m, availableBytesOverride: 10_000_000))
+        }
+
+        let conflicts = ModManager.computeModConflicts([
+            ModPackageInfo(id: "alpha", name: "Alpha", relFiles: ["Assets/shared.bin"], enabled: true),
+            ModPackageInfo(id: "beta", name: "Beta", relFiles: ["assets/shared.bin"], enabled: true),
+            ModPackageInfo(id: "gamma", name: "Gamma", relFiles: ["assets/shared.bin"], enabled: false),
+        ])
+        XCTAssertEqual(conflicts["alpha"]?.winningCount, 1)
+        XCTAssertEqual(conflicts["beta"]?.overriddenBy["assets/shared.bin"], "alpha")
+        XCTAssertEqual(conflicts["gamma"]?.overriddenCount, 0)
+
+        let session = try RuntimeSession(manifest: m, dataDir: dataDir, gameDir: gameDir)
+        try session.setValue("mod_order", value: [
+            ["id": "alpha", "name": "Alpha", "enabled": true],
+            ["id": "beta", "name": "Beta", "enabled": false],
+        ], save: true)
+        let susp = try ModManager.suspendModsForMp(session: session)
+        XCTAssertEqual(susp.suspendedCount, 1)
+        XCTAssertEqual(try ModManager.restoreSuspendedMods(session: session, isGameRunning: true).restoredCount, 0)
+        XCTAssertEqual(try ModManager.restoreSuspendedMods(session: session, isGameRunning: false).restoredCount, 1)
+        XCTAssertFalse(fm.fileExists(atPath: try ModManager.mpSuspensionURL(dataDir: dataDir).path))
+
+        // Staged add-on install, conflict, corrupt backup recovery, strict fileCount check, remove
+        let src1 = tmp.appendingPathComponent("addon1", isDirectory: true)
+        try fm.createDirectory(at: src1.appendingPathComponent("cfg"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: src1.appendingPathComponent("newdir"), withIntermediateDirectories: true)
+        try Data("modded=2\n".utf8).write(to: src1.appendingPathComponent("cfg/base.ini"))
+        try Data("extra".utf8).write(to: src1.appendingPathComponent("newdir/extra.dat"))
+        XCTAssertThrowsError(try StagedAddonInstaller.installStagedAddon(addonId: "addon-1", version: "1.0", sourceDir: src1, gameDir: gameDir, dataDir: dataDir, availableBytesOverride: 1))
+        let res1 = try StagedAddonInstaller.installStagedAddon(addonId: "addon-1", version: "1.0", sourceDir: src1, gameDir: gameDir, dataDir: dataDir, availableBytesOverride: 10_000_000)
+        XCTAssertEqual(res1.fileCount, 2)
+        XCTAssertEqual(try String(contentsOf: gameDir.appendingPathComponent("cfg/base.ini"), encoding: .utf8), "modded=2\n")
+        XCTAssertEqual(try StagedAddonInstaller.listInstalledAddons(dataDir: dataDir).count, 1)
+
+        let bakIni = dataDir.appendingPathComponent("addons/installed/addon-1/backups/cfg/base.ini")
+        let origBak = try Data(contentsOf: bakIni)
+        try Data("tampered".utf8).write(to: bakIni)
+        XCTAssertThrowsError(try StagedAddonInstaller.removeStagedAddon(addonId: "addon-1", gameDir: gameDir, dataDir: dataDir))
+        try origBak.write(to: bakIni)
+        let rec = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dataDir, gameDir: gameDir)
+        XCTAssertNotNil(rec)
+        XCTAssertEqual(try String(contentsOf: gameDir.appendingPathComponent("cfg/base.ini"), encoding: .utf8), "orig=1\n")
+        XCTAssertFalse(fm.fileExists(atPath: gameDir.appendingPathComponent("newdir/extra.dat").path))
+
+        _ = try StagedAddonInstaller.installStagedAddon(addonId: "addon-1", version: "1.0", sourceDir: src1, gameDir: gameDir, dataDir: dataDir, availableBytesOverride: 10_000_000)
+        let rem = try StagedAddonInstaller.removeStagedAddon(addonId: "addon-1", gameDir: gameDir, dataDir: dataDir)
+        XCTAssertEqual(rem.recoveredCount, 2)
+        XCTAssertEqual(try String(contentsOf: gameDir.appendingPathComponent("cfg/base.ini"), encoding: .utf8), "orig=1\n")
     }
 }

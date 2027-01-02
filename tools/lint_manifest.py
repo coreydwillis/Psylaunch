@@ -735,6 +735,17 @@ def lint_game_dir(
                     rt_ids.add(rt_id)
                 rt_label = _resolve_string(rt.get("labelKey", ""), f"{rt_loc}.labelKey", strings, std_strings, False, errors)
                 _check_platform_filter(rt, rt_loc, f"Runtime: {rt_label}", "Runtime", errors, diffs)
+        mods_cap = capabilities.get("mods") or {}
+        if isinstance(mods_cap, dict):
+            mods_dir = mods_cap.get("modsDir")
+            if mods_dir is not None and (not isinstance(mods_dir, str) or not RELATIVE_PATH_RE.match(mods_dir)):
+                errors.append(f"capabilities.mods.modsDir: path {mods_dir!r} must be a safe relative path without traversal")
+            for bkey in ("allowZipImport", "suspendInMultiplayer"):
+                if bkey in mods_cap and not isinstance(mods_cap[bkey], bool):
+                    errors.append(f"capabilities.mods.{bkey}: must be a boolean")
+            max_zip = mods_cap.get("maxZipBytes")
+            if max_zip is not None and (isinstance(max_zip, bool) or not isinstance(max_zip, int) or not (1048576 <= max_zip <= 2147483648)):
+                errors.append(f"capabilities.mods.maxZipBytes: must be an integer between 1048576 and 2147483648 (got {max_zip!r})")
         snapshots_cap = capabilities.get("snapshots") or {}
         if isinstance(snapshots_cap, dict):
             valid_bases = ("game_dir", "data_dir", "documents", "appdata_roaming", "appdata_local", "user_config", "saved_games")
@@ -1039,6 +1050,17 @@ def lint_game_dir(
                                                 errors.append(f"{hloc}.vars.{vname}: control id must be a non-empty string")
                                             else:
                                                 deferred_control_refs.append((vref, f"{hloc}.vars.{vname}"))
+
+                for mod_flag in ("detailsPane", "showConflicts", "allowZipDrop"):
+                    if mod_flag in merged:
+                        if not isinstance(merged[mod_flag], bool):
+                            errors.append(f"{cloc}.{mod_flag}: must be a boolean")
+                        elif ctype != "ordered_list":
+                            errors.append(f"{cloc}.{mod_flag}: only supported on ordered_list controls (got {ctype!r})")
+                if merged.get("allowZipDrop") is True and not (
+                    isinstance(mods_cap, dict) and mods_cap.get("allowZipImport") is True
+                ):
+                    errors.append(f"{cloc}.allowZipDrop: requires capabilities.mods.allowZipImport to be true")
 
                 if isinstance(cid, str) and cid:
                     control_types[cid] = ctype

@@ -273,6 +273,23 @@ namespace Psylaunch.Shell
             RefreshAll();
             if (!_isDemo && !IsDemoOrSnapshot())
             {
+                bool hasPendingJournal = File.Exists(Path.Combine(_session.DataDir, "addons", "journal.json"));
+                bool hasPendingMp = File.Exists(Path.Combine(_session.DataDir, "mp-mod-suspension.json"));
+                if ((hasPendingJournal || hasPendingMp) && !RunningGameTracker.IsGameRunningExternally(_session.DataDir, EffectiveGameDir(), _manifest, _runner, false))
+                {
+                    if (hasPendingJournal)
+                    {
+                        try
+                        {
+                            var rec = StagedAddonInstaller.RecoverInterruptedAddon(_session.DataDir, EffectiveGameDir());
+                            if (rec != null)
+                                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.addons.staged_recovered", new KeyValuePair<string, string>("id", rec.Id), new KeyValuePair<string, string>("count", rec.RecoveredCount.ToString(CultureInfo.InvariantCulture))));
+                        }
+                        catch (Exception ex) { SetStatus(ex.Message); }
+                    }
+                    if (hasPendingMp)
+                        RestoreModsQuietly(true);
+                }
                 if (_session.JsonStore.RecoveredFromCorruption)
                 {
                     string bakName = Path.GetFileName(_session.JsonStore.CorruptBackupPath ?? "");
@@ -501,6 +518,10 @@ namespace Psylaunch.Shell
                         DiagramCalloutsFn = ctrl.Type == "controller_diagram" ? (Func<Dictionary<string, string>>)(() => _session.ResolveDiagramCallouts(capturedCtrl)) : null,
                         DiagramExtraHintsFn = ctrl.Type == "controller_diagram" ? (Func<string, List<string>>)(lay => _session.ResolveDiagramExtraHints(capturedCtrl, lay)) : null,
                         NintendoConfirmEast = _manifest.NintendoConfirmEast,
+                        DetailsPane = ctrl.DetailsPane,
+                        ShowConflicts = ctrl.ShowConflicts,
+                        AllowZipDrop = ctrl.AllowZipDrop,
+                        OnStatus = SetStatus,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
@@ -2918,10 +2939,30 @@ namespace Psylaunch.Shell
                     });
                 return;
             }
+            bool suspendedMods = false;
+            if (!_isDemo && ModManager.IsMultiplayerLaunchMode(launchMode))
+            {
+                try
+                {
+                    var susp = ModManager.SuspendModsForMp(_session);
+                    if (susp.SuspendedCount > 0)
+                    {
+                        suspendedMods = true;
+                        SetStatus(Ui("ui.mods.mp_suspended"));
+                        RefreshAll();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SetStatus(ex.Message);
+                    return;
+                }
+            }
             bool wroteSession;
             try { wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite); }
             catch (Exception ex)
             {
+                if (suspendedMods) RestoreModsQuietly(true);
                 SetStatus(ex.Message);
                 return;
             }
@@ -2930,12 +2971,14 @@ namespace Psylaunch.Shell
             catch (Exception ex)
             {
                 if (wroteSession) DeleteLaunchSessionQuietly();
+                if (suspendedMods) RestoreModsQuietly(true);
                 SetStatus(ex.Message);
                 return;
             }
             if (string.IsNullOrEmpty(plan.Executable))
             {
                 if (wroteSession) DeleteLaunchSessionQuietly();
+                if (suspendedMods) RestoreModsQuietly(true);
                 return;
             }
             if (plan.PreflightWarnings != null && plan.PreflightWarnings.Count > 0)
@@ -2943,10 +2986,31 @@ namespace Psylaunch.Shell
                 if (!ConfirmPreflightWarnings(plan.PreflightWarnings))
                 {
                     if (wroteSession) DeleteLaunchSessionQuietly();
+                    if (suspendedMods) RestoreModsQuietly(true);
                     return;
                 }
             }
-            SpawnLaunchPlan(plan, launchMode, invite, wroteSession);
+            SpawnLaunchPlan(plan, launchMode, invite, wroteSession, suspendedMods);
+        }
+
+        int RestoreModsQuietly(bool showStatus)
+        {
+            try
+            {
+                var res = ModManager.RestoreSuspendedMods(_session, false);
+                if (res.RestoredCount > 0)
+                {
+                    if (showStatus)
+                        SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.mods.mp_restored", new KeyValuePair<string, string>("count", res.RestoredCount.ToString(CultureInfo.InvariantCulture))));
+                    RefreshAll();
+                }
+                return res.RestoredCount;
+            }
+            catch (Exception ex)
+            {
+                if (showStatus) SetStatus(ex.Message);
+                return 0;
+            }
         }
 
         bool ConfirmPreflightWarnings(IList<string> warnings)
@@ -2995,12 +3059,13 @@ namespace Psylaunch.Shell
             }
         }
 
-        void SpawnLaunchPlan(LaunchPlan plan, string launchMode = "default", IDictionary<string, object> invite = null, bool wroteSession = false)
+        void SpawnLaunchPlan(LaunchPlan plan, string launchMode = "default", IDictionary<string, object> invite = null, bool wroteSession = false, bool suspendedMods = false)
         {
             string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
             {
                 if (wroteSession) DeleteLaunchSessionQuietly();
+                if (suspendedMods) RestoreModsQuietly(false);
                 SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.launch.exe_not_found", new KeyValuePair<string, string>("executable", plan.Executable)));
                 return;
             }
@@ -3009,6 +3074,7 @@ namespace Psylaunch.Shell
                 try { wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite); }
                 catch (Exception ex)
                 {
+                    if (suspendedMods) RestoreModsQuietly(false);
                     SetStatus(ex.Message);
                     return;
                 }
@@ -3044,6 +3110,7 @@ namespace Psylaunch.Shell
                     _launchState = "idle";
                     _activeLaunchMode = "default";
                     if (wroteSession) DeleteLaunchSessionQuietly();
+                    if (suspendedMods) RestoreModsQuietly(false);
                     RefreshAll();
                     return;
                 }
@@ -3080,6 +3147,7 @@ namespace Psylaunch.Shell
                 _activeLaunchMode = "default";
                 _gamePid = 0;
                 if (wroteSession) DeleteLaunchSessionQuietly();
+                if (suspendedMods) RestoreModsQuietly(false);
                 SetStatus(ex.Message);
             }
             RefreshAll();
@@ -3098,6 +3166,7 @@ namespace Psylaunch.Shell
                 _watchingExternal = false;
                 _launchState = "idle";
                 _lastPsyNetStatus = "";
+                RestoreModsQuietly(true);
                 RefreshAll();
                 return;
             }
@@ -3129,6 +3198,7 @@ namespace Psylaunch.Shell
             string dataDir = _session.DataDir;
             RunningGameTracker.ClearGameRecord(dataDir, pid);
             DeleteLaunchSessionQuietly();
+            RestoreModsQuietly(exitCode == 0);
             RefreshAll();
             if (_runner != null)
             {

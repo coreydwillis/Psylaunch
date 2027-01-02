@@ -41,6 +41,10 @@ namespace Psylaunch.Shell
         public Func<Dictionary<string, string>> DiagramCalloutsFn { get; set; }
         public Func<string, List<string>> DiagramExtraHintsFn { get; set; }
         public bool NintendoConfirmEast { get; set; }
+        public bool DetailsPane { get; set; }
+        public bool ShowConflicts { get; set; }
+        public bool AllowZipDrop { get; set; }
+        public Action<string> OnStatus { get; set; }
 
         public ShellControlBinding()
         {
@@ -1171,9 +1175,34 @@ namespace Psylaunch.Shell
             if (type == "ordered_list")
             {
                 var subPanel = new Panel { BackColor = Theme.Card, TabStop = true };
+                var modsCap = session.Manifest.Capabilities != null && session.Manifest.Capabilities.ContainsKey("mods")
+                    ? session.Manifest.Capabilities["mods"] as IDictionary<string, object> : null;
+                object allowZipO;
+                bool canZipImport = binding.AllowZipDrop && modsCap != null && modsCap.TryGetValue("allowZipImport", out allowZipO) && allowZipO is bool && (bool)allowZipO;
+                string[] selectedId = { null };
+                if (canZipImport)
+                {
+                    subPanel.AllowDrop = true;
+                    subPanel.DragEnter += (s, e) =>
+                    {
+                        if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                        {
+                            var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                            if (files != null && files.Length > 0 && files[0] != null && files[0].EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                                e.Effect = DragDropEffects.Copy;
+                        }
+                    };
+                    subPanel.DragDrop += (s, e) =>
+                    {
+                        var files = e.Data != null ? e.Data.GetData(DataFormats.FileDrop) as string[] : null;
+                        if (files == null || files.Length == 0 || string.IsNullOrEmpty(files[0])) return;
+                        if (!files[0].EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return;
+                        ImportModZipFromShell(files[0], session, gameDirFn, binding, ui, apply);
+                    };
+                }
                 return new RowCard(binding, subPanel, new List<Control>(), subPanel, v =>
                 {
-                    RebuildOrderedSubPanel(subPanel, v as IList<object>, binding, ui, apply);
+                    RebuildOrderedSubPanel(subPanel, v as IList<object>, binding, ui, apply, session, owner, gameDirFn, canZipImport, selectedId, onChanged);
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
@@ -1222,21 +1251,307 @@ namespace Psylaunch.Shell
             return new RowCard(binding, null, new List<Control>(), null, null, ui, session.DataDir, gameDirFn, gameReadyFn);
         }
 
-        static void RebuildOrderedSubPanel(Panel subPanel, IList<object> rawItems, ShellControlBinding binding, Dictionary<string, string> ui, Action<object> apply)
+        static void ImportModZipFromShell(
+            string zipPath,
+            RuntimeSession session,
+            Func<string> gameDirFn,
+            ShellControlBinding binding,
+            Dictionary<string, string> ui,
+            Action<object> apply)
         {
+            try
+            {
+                string gd = gameDirFn != null ? gameDirFn() : session.GameDir;
+                var res = ModManager.ImportModZip(zipPath, gd, session.Manifest);
+                var existing = binding.Getter() as IList<object>;
+                var merged = ModManager.MergeDiscoveredMods(existing, new List<ModPackageInfo> { res.Mod });
+                apply(merged);
+                if (binding.OnStatus != null)
+                    binding.OnStatus(ManifestLoader.UiText(ui, "ui.mods.imported", new KeyValuePair<string, string>("name", res.Mod.Name)));
+            }
+            catch (Exception ex)
+            {
+                if (binding.OnStatus != null)
+                    binding.OnStatus(ManifestLoader.UiText(ui, "ui.mods.import_failed", new KeyValuePair<string, string>("reason", ex.Message)));
+            }
+        }
+
+        static void DisposePictureBoxes(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                var pb = c as PictureBox;
+                if (pb != null && pb.Image != null)
+                {
+                    var old = pb.Image;
+                    pb.Image = null;
+                    old.Dispose();
+                }
+                if (c.Controls.Count > 0) DisposePictureBoxes(c);
+            }
+        }
+
+        static string OrderedEntryId(object entry, int idx)
+        {
+            var dict = entry as IDictionary<string, object>;
+            if (dict != null)
+            {
+                object idObj;
+                if (dict.TryGetValue("id", out idObj) && idObj is string && ((string)idObj).Length > 0)
+                    return (string)idObj;
+            }
+            return "__idx_" + idx.ToString(CultureInfo.InvariantCulture);
+        }
+
+        static List<object> EnrichModItems(IList<object> rawItems, RuntimeSession session, Func<string> gameDirFn)
+        {
+            var outList = new List<object>();
+            if (rawItems == null) return outList;
+            Dictionary<string, ModPackageInfo> byId = null;
+            try
+            {
+                string gd = gameDirFn != null ? gameDirFn() : session.GameDir;
+                var discovered = ModManager.DiscoverMods(gd, session.Manifest);
+                if (discovered.Count > 0)
+                {
+                    byId = new Dictionary<string, ModPackageInfo>(StringComparer.Ordinal);
+                    for (int i = 0; i < discovered.Count; i++) byId[discovered[i].Id] = discovered[i];
+                }
+            }
+            catch { }
+            for (int i = 0; i < rawItems.Count; i++)
+            {
+                var entry = rawItems[i];
+                var dict = entry as IDictionary<string, object>;
+                if (dict != null && byId != null)
+                {
+                    object idO;
+                    string eid = dict.TryGetValue("id", out idO) && idO is string ? (string)idO : "";
+                    ModPackageInfo meta;
+                    if (eid.Length > 0 && byId.TryGetValue(eid, out meta))
+                    {
+                        var clone = (Dictionary<string, object>)MiniJson.DeepClone(dict);
+                        object vO;
+                        if ((!clone.TryGetValue("version", out vO) || !(vO is string) || ((string)vO).Length == 0) && !string.IsNullOrEmpty(meta.Version))
+                            clone["version"] = meta.Version;
+                        if ((!clone.TryGetValue("author", out vO) || !(vO is string) || ((string)vO).Length == 0) && !string.IsNullOrEmpty(meta.Author))
+                            clone["author"] = meta.Author;
+                        if ((!clone.TryGetValue("description", out vO) || !(vO is string) || ((string)vO).Length == 0) && !string.IsNullOrEmpty(meta.Description))
+                            clone["description"] = meta.Description;
+                        if ((!clone.TryGetValue("thumbnailPath", out vO) || !(vO is string) || ((string)vO).Length == 0) && !string.IsNullOrEmpty(meta.ThumbnailPath))
+                            clone["thumbnailPath"] = meta.ThumbnailPath;
+                        IList<object> fList = clone.TryGetValue("files", out vO) ? vO as IList<object> : null;
+                        if ((fList == null || fList.Count == 0) && meta.RelFiles.Count > 0)
+                        {
+                            var fl = new List<object>(meta.RelFiles.Count);
+                            for (int j = 0; j < meta.RelFiles.Count; j++) fl.Add(meta.RelFiles[j]);
+                            clone["files"] = fl;
+                        }
+                        outList.Add(clone);
+                        continue;
+                    }
+                }
+                outList.Add(entry);
+            }
+            return outList;
+        }
+
+        static Dictionary<string, ModConflictSummary> ComputeOrderedConflicts(IList<object> items)
+        {
+            var pkgs = new List<ModPackageInfo>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                var d = items[i] as IDictionary<string, object>;
+                if (d == null) continue;
+                string mid = OrderedEntryId(d, i);
+                object nO, enO, fO;
+                string name = d.TryGetValue("name", out nO) && nO is string ? (string)nO : mid;
+                bool en = !d.TryGetValue("enabled", out enO) || !(enO is bool) || (bool)enO;
+                var relFiles = new List<string>();
+                var fList = d.TryGetValue("files", out fO) ? fO as IList<object> : null;
+                if (fList != null)
+                {
+                    for (int j = 0; j < fList.Count; j++)
+                        if (fList[j] is string) relFiles.Add((string)fList[j]);
+                }
+                pkgs.Add(new ModPackageInfo { Id = mid, Name = name, RelFiles = relFiles, Enabled = en });
+            }
+            return ModManager.ComputeModConflicts(pkgs);
+        }
+
+        static void PopulateDetailsPanel(
+            Panel detailsPanel,
+            IList<object> items,
+            string selectedId,
+            Dictionary<string, ModConflictSummary> conflicts,
+            ShellControlBinding binding,
+            Dictionary<string, string> ui,
+            RuntimeSession session,
+            Func<string> gameDirFn)
+        {
+            DisposePictureBoxes(detailsPanel);
+            detailsPanel.Controls.Clear();
+            var hdr = new InkLabel { Text = Ui(ui, "ui.mods.details_title"), Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false, Tag = "d_hdr" };
+            detailsPanel.Controls.Add(hdr);
+            IDictionary<string, object> chosen = null;
+            int chosenIdx = -1;
+            if (!string.IsNullOrEmpty(selectedId))
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (string.Equals(OrderedEntryId(items[i], i), selectedId, StringComparison.Ordinal))
+                    {
+                        chosen = items[i] as IDictionary<string, object>;
+                        chosenIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null)
+            {
+                var prompt = new InkLabel { Text = Ui(ui, "ui.mods.select_prompt"), Font = Theme.Caption, Ink = Ink.Tertiary, AutoSize = false, Tag = "d_prompt" };
+                detailsPanel.Controls.Add(prompt);
+                return;
+            }
+            string mid = OrderedEntryId(chosen, chosenIdx);
+            object tO, nO, aO, vO, dO;
+            string gd = gameDirFn != null ? gameDirFn() : session.GameDir;
+            string thumbPath = chosen.TryGetValue("thumbnailPath", out tO) && tO is string ? (string)tO : "";
+            if (!string.IsNullOrEmpty(thumbPath) && ModManager.IsSafeModThumbnail(thumbPath, gd, session.Manifest))
+            {
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(thumbPath);
+                    using (var ms = new MemoryStream(bytes))
+                    using (var loaded = Image.FromStream(ms))
+                    {
+                        var bmp = new Bitmap(loaded);
+                        var pb = new PictureBox
+                        {
+                            Image = bmp,
+                            SizeMode = PictureBoxSizeMode.Zoom,
+                            Size = new Size(Theme.S(64), Theme.S(64)),
+                            BackColor = Theme.Card,
+                            Tag = "d_thumb",
+                        };
+                        detailsPanel.Controls.Add(pb);
+                    }
+                }
+                catch { }
+            }
+            string title = chosen.TryGetValue("name", out nO) && nO is string && ((string)nO).Length > 0 ? (string)nO : mid;
+            detailsPanel.Controls.Add(new InkLabel { Text = title, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Tag = "d_title" });
+            string author = chosen.TryGetValue("author", out aO) && aO is string ? ((string)aO).Trim() : "";
+            string version = chosen.TryGetValue("version", out vO) && vO is string ? ((string)vO).Trim() : "";
+            if (!string.IsNullOrEmpty(author) || !string.IsNullOrEmpty(version))
+            {
+                string av = ManifestLoader.UiText(
+                    ui,
+                    "ui.mods.author_version",
+                    new KeyValuePair<string, string>("author", string.IsNullOrEmpty(author) ? "-" : author),
+                    new KeyValuePair<string, string>("version", string.IsNullOrEmpty(version) ? "-" : version));
+                detailsPanel.Controls.Add(new InkLabel { Text = av, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Tag = "d_av" });
+            }
+            string desc = chosen.TryGetValue("description", out dO) && dO is string ? ((string)dO).Trim() : "";
+            if (string.IsNullOrEmpty(desc)) desc = Ui(ui, "ui.mods.no_description");
+            detailsPanel.Controls.Add(new InkLabel { Text = desc, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Tag = "d_desc" });
+            if (binding.ShowConflicts)
+            {
+                ModConflictSummary s;
+                conflicts.TryGetValue(mid, out s);
+                string ctext;
+                bool isOver = false;
+                if (s == null || s.ConflictFiles.Count == 0)
+                {
+                    ctext = Ui(ui, "ui.mods.conflicts_none");
+                }
+                else
+                {
+                    var parts = new List<string>
+                    {
+                        ManifestLoader.UiText(ui, "ui.mods.conflicts_count", new KeyValuePair<string, string>("count", s.ConflictFiles.Count.ToString(CultureInfo.InvariantCulture)))
+                    };
+                    if (s.WinningCount > 0)
+                        parts.Add(ManifestLoader.UiText(ui, "ui.mods.conflict_wins", new KeyValuePair<string, string>("count", s.WinningCount.ToString(CultureInfo.InvariantCulture))));
+                    if (s.OverriddenCount > 0)
+                    {
+                        isOver = true;
+                        string winner = "";
+                        if (s.OverriddenBy.Count > 0)
+                        {
+                            var sortedKeys = new List<string>(s.OverriddenBy.Keys);
+                            sortedKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                            winner = s.OverriddenBy[sortedKeys[0]];
+                        }
+                        parts.Add(ManifestLoader.UiText(ui, "ui.mods.conflict_overridden", new KeyValuePair<string, string>("winner", winner), new KeyValuePair<string, string>("count", s.OverriddenCount.ToString(CultureInfo.InvariantCulture))));
+                    }
+                    ctext = string.Join("\n", parts.ToArray());
+                }
+                detailsPanel.Controls.Add(new InkLabel { Text = ctext, Font = Theme.Caption, Ink = isOver ? Ink.Warn : Ink.Tertiary, AutoSize = false, Tag = "d_conflict" });
+            }
+        }
+
+        static void RebuildOrderedSubPanel(
+            Panel subPanel,
+            IList<object> rawItems,
+            ShellControlBinding binding,
+            Dictionary<string, string> ui,
+            Action<object> apply,
+            RuntimeSession session,
+            Form owner,
+            Func<string> gameDirFn,
+            bool canZipImport,
+            string[] selectedId,
+            Action onChanged)
+        {
+            bool richMode = binding.DetailsPane || binding.ShowConflicts || canZipImport;
+            IList<object> items = richMode ? (IList<object>)EnrichModItems(rawItems, session, gameDirFn) : (rawItems ?? new List<object>());
+            Dictionary<string, ModConflictSummary> conflicts = binding.ShowConflicts ? ComputeOrderedConflicts(items) : new Dictionary<string, ModConflictSummary>(StringComparer.Ordinal);
+
             subPanel.SuspendLayout();
+            DisposePictureBoxes(subPanel);
             subPanel.Controls.Clear();
-            if (rawItems == null || rawItems.Count == 0)
+
+            if (canZipImport)
+            {
+                var btnImport = new FluentButton { Text = Ui(ui, "ui.mods.import_zip"), Tag = "toolbar_import" };
+                btnImport.Width = btnImport.IdealWidth(112);
+                btnImport.Click += (s, e) =>
+                {
+                    using (var ofd = new OpenFileDialog())
+                    {
+                        ofd.Title = Ui(ui, "ui.mods.import_zip");
+                        ofd.Filter = "*.zip|*.zip";
+                        ofd.Multiselect = false;
+                        if (ofd.ShowDialog(owner) == DialogResult.OK && !string.IsNullOrEmpty(ofd.FileName))
+                            ImportModZipFromShell(ofd.FileName, session, gameDirFn, binding, ui, apply);
+                    }
+                };
+                subPanel.Controls.Add(btnImport);
+                var dropHint = new InkLabel { Text = Ui(ui, "ui.mods.drop_hint"), Font = Theme.Caption, Ink = Ink.Tertiary, AutoSize = false, Tag = "drop_hint" };
+                subPanel.Controls.Add(dropHint);
+            }
+
+            Panel detailsPanel = null;
+            if (binding.DetailsPane)
+            {
+                detailsPanel = new Panel { BackColor = Theme.CardLit, Tag = "details" };
+                PopulateDetailsPanel(detailsPanel, items, selectedId[0], conflicts, binding, ui, session, gameDirFn);
+            }
+
+            if (items == null || items.Count == 0)
             {
                 var empty = new InkLabel { Text = Ui(ui, "ui.list.empty"), Font = Theme.Caption, Ink = Ink.Tertiary, AutoSize = false };
                 subPanel.Controls.Add(empty);
+                if (detailsPanel != null) subPanel.Controls.Add(detailsPanel);
                 subPanel.ResumeLayout();
                 return;
             }
-            for (int i = 0; i < rawItems.Count; i++)
+            for (int i = 0; i < items.Count; i++)
             {
                 int idx = i;
-                var entry = rawItems[i];
+                var entry = items[i];
+                string mid = OrderedEntryId(entry, idx);
                 var dict = entry as IDictionary<string, object>;
                 string label;
                 string subText = "";
@@ -1256,6 +1571,29 @@ namespace Psylaunch.Shell
                         parts.Add((string)warnObj);
                         isWarn = true;
                     }
+                    if (binding.ShowConflicts)
+                    {
+                        ModConflictSummary csum;
+                        if (conflicts.TryGetValue(mid, out csum))
+                        {
+                            if (csum.OverriddenCount > 0)
+                            {
+                                string winner = "";
+                                if (csum.OverriddenBy.Count > 0)
+                                {
+                                    var sortedKeys = new List<string>(csum.OverriddenBy.Keys);
+                                    sortedKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                                    winner = csum.OverriddenBy[sortedKeys[0]];
+                                }
+                                parts.Add(ManifestLoader.UiText(ui, "ui.mods.conflict_overridden", new KeyValuePair<string, string>("winner", winner), new KeyValuePair<string, string>("count", csum.OverriddenCount.ToString(CultureInfo.InvariantCulture))));
+                                isWarn = true;
+                            }
+                            else if (csum.WinningCount > 0)
+                            {
+                                parts.Add(ManifestLoader.UiText(ui, "ui.mods.conflict_wins", new KeyValuePair<string, string>("count", csum.WinningCount.ToString(CultureInfo.InvariantCulture))));
+                            }
+                        }
+                    }
                     subText = string.Join(" | ", parts.ToArray());
                     hasToggle = true;
                     enabled = !dict.TryGetValue("enabled", out enObj) || !(enObj is bool) || (bool)enObj;
@@ -1269,19 +1607,32 @@ namespace Psylaunch.Shell
                 var lbl = new InkLabel { Text = label, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Tag = "title" };
                 var btnUp = new FluentButton { Text = Ui(ui, "ui.list.move_up"), Enabled = idx > 0 };
                 btnUp.Width = btnUp.IdealWidth(76);
-                var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down"), Enabled = idx + 1 < rawItems.Count };
+                var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down"), Enabled = idx + 1 < items.Count };
                 btnDown.Width = btnDown.IdealWidth(88);
+
+                if (binding.DetailsPane && detailsPanel != null)
+                {
+                    EventHandler onSelect = (s, e) =>
+                    {
+                        selectedId[0] = mid;
+                        PopulateDetailsPanel(detailsPanel, items, selectedId[0], conflicts, binding, ui, session, gameDirFn);
+                        LayoutDetailsPanel(detailsPanel, detailsPanel.Width);
+                        if (onChanged != null) onChanged();
+                    };
+                    row.Click += onSelect;
+                    lbl.Click += onSelect;
+                }
 
                 btnUp.Click += (s, e) =>
                 {
-                    if (idx <= 0) return;
+                    if (idx <= 0 || rawItems == null) return;
                     var copy = (List<object>)MiniJson.DeepClone(rawItems);
                     object tmp = copy[idx]; copy[idx] = copy[idx - 1]; copy[idx - 1] = tmp;
                     apply(copy);
                 };
                 btnDown.Click += (s, e) =>
                 {
-                    if (idx + 1 >= rawItems.Count) return;
+                    if (rawItems == null || idx + 1 >= rawItems.Count) return;
                     var copy = (List<object>)MiniJson.DeepClone(rawItems);
                     object tmp = copy[idx]; copy[idx] = copy[idx + 1]; copy[idx + 1] = tmp;
                     apply(copy);
@@ -1298,6 +1649,16 @@ namespace Psylaunch.Shell
                         AutoSize = false,
                         Tag = "sub",
                     };
+                    if (binding.DetailsPane && detailsPanel != null)
+                    {
+                        subLbl.Click += (s, e) =>
+                        {
+                            selectedId[0] = mid;
+                            PopulateDetailsPanel(detailsPanel, items, selectedId[0], conflicts, binding, ui, session, gameDirFn);
+                            LayoutDetailsPanel(detailsPanel, detailsPanel.Width);
+                            if (onChanged != null) onChanged();
+                        };
+                    }
                     row.Controls.Add(subLbl);
                 }
                 if (hasToggle)
@@ -1305,6 +1666,7 @@ namespace Psylaunch.Shell
                     var sw = new ToggleSwitch { Checked = enabled, OnText = Ui(ui, "ui.value.on"), OffText = Ui(ui, "ui.value.off"), Size = new Size(Theme.S(76), Theme.S(26)) };
                     sw.CheckedChanged += (s, e) =>
                     {
+                        if (rawItems == null) return;
                         var copy = (List<object>)MiniJson.DeepClone(rawItems);
                         var d = copy[idx] as IDictionary<string, object>;
                         if (d != null) { d["enabled"] = sw.Checked; apply(copy); }
@@ -1315,14 +1677,65 @@ namespace Psylaunch.Shell
                 row.Controls.Add(btnDown);
                 subPanel.Controls.Add(row);
             }
+            if (detailsPanel != null) subPanel.Controls.Add(detailsPanel);
             subPanel.ResumeLayout();
+        }
+
+        static int LayoutDetailsPanel(Panel detailsPanel, int width)
+        {
+            int pad = Theme.S(10);
+            int innerW = Math.Max(Theme.S(80), width - pad * 2);
+            int y = pad;
+            foreach (Control c in detailsPanel.Controls)
+            {
+                var pb = c as PictureBox;
+                if (pb != null)
+                {
+                    int sz = Theme.S(64);
+                    pb.SetBounds(pad, y, sz, sz);
+                    y += sz + Theme.S(6);
+                    continue;
+                }
+                var il = c as InkLabel;
+                if (il != null)
+                {
+                    int h = Math.Max(Theme.S(18), RowCard.MeasureTextHeight(il.Text, il.Font, innerW));
+                    il.SetBounds(pad, y, innerW, h);
+                    y += h + Theme.S(4);
+                }
+            }
+            return Math.Max(Theme.S(48), y + pad);
         }
 
         public static int LayoutOrderedSubPanel(Panel subPanel, int width)
         {
             int y = 0;
+            Panel detailsPanel = null;
             foreach (Control item in subPanel.Controls)
             {
+                string tag = item.Tag as string;
+                if (string.Equals(tag, "toolbar_import", StringComparison.Ordinal))
+                {
+                    item.Location = new Point(0, y);
+                    y += item.Height + Theme.S(6);
+                    continue;
+                }
+                if (string.Equals(tag, "drop_hint", StringComparison.Ordinal))
+                {
+                    var hl = item as InkLabel;
+                    if (hl != null)
+                    {
+                        int h = Math.Max(Theme.S(18), RowCard.MeasureTextHeight(hl.Text, hl.Font, width));
+                        hl.SetBounds(0, y, width, h);
+                        y += h + Theme.S(6);
+                    }
+                    continue;
+                }
+                if (string.Equals(tag, "details", StringComparison.Ordinal))
+                {
+                    detailsPanel = item as Panel;
+                    continue;
+                }
                 var emptyLbl = item as InkLabel;
                 if (emptyLbl != null)
                 {
@@ -1416,6 +1829,13 @@ namespace Psylaunch.Shell
                     }
                     y += rowH + Theme.S(4);
                 }
+            }
+            if (detailsPanel != null)
+            {
+                y += Theme.S(4);
+                int dh = LayoutDetailsPanel(detailsPanel, width);
+                detailsPanel.SetBounds(0, y, width, dh);
+                y += dh + Theme.S(4);
             }
             return Math.Max(Theme.S(22), y);
         }

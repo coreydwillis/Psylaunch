@@ -64,18 +64,22 @@ from psylaunch_core import (  # noqa: E402
     install_flatpak_update,
     invite_uses_custom_server,
     is_game_running_externally,
+    is_multiplayer_launch_mode,
     is_steam_gamepad_ui,
     merge_lobbies,
     needs_pre_launch_prepare,
     parse_local_rooms,
     parse_psynet_invite,
     record_pre_launch_stamp,
+    recover_interrupted_addon,
     resolve_chosen_game_dir,
     resolve_launch_executable,
     resolve_preparation_completion,
     restart_flatpak,
+    restore_suspended_mods,
     sample_browser_lobbies,
     search_settings,
+    suspend_mods_for_mp,
     synthesize_hosting_sections,
     verify_game_edition,
     wrap_gamescope_command,
@@ -299,6 +303,32 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         self._refresh_all()
         if not self._is_demo and not self._is_headless:
+            has_pending_journal = (self.session.data_dir / "addons" / "journal.json").exists()
+            has_pending_mp = (self.session.data_dir / "mp-mod-suspension.json").exists()
+            if (has_pending_journal or has_pending_mp) and not is_game_running_externally(
+                self.session.data_dir,
+                self.session.game_dir,
+                self.manifest,
+                self.runner,
+                is_demo=False,
+            ):
+                if has_pending_journal:
+                    try:
+                        rec = recover_interrupted_addon(self.session.data_dir, self.session.game_dir)
+                        if rec is not None:
+                            self._set_status(
+                                ui_text(self.ui, "ui.addons.staged_recovered", id=rec.id, count=rec.recovered_count)
+                            )
+                    except Exception as exc:
+                        self._set_status(str(exc))
+                if has_pending_mp:
+                    try:
+                        restored = restore_suspended_mods(self.session, is_game_running=False)
+                        if restored.restored_count > 0:
+                            self._set_status(ui_text(self.ui, "ui.mods.mp_restored", count=restored.restored_count))
+                            self._refresh_all()
+                    except Exception as exc:
+                        self._set_status(str(exc))
             if self.session.json_store.recovered_from_corruption:
                 bak = self.session.json_store.corrupt_backup_path
                 bak_name = bak.name if bak is not None else ""
@@ -656,6 +686,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     diagram_callouts_fn=(lambda c=ctrl: self.session.resolve_diagram_callouts(c)) if ctrl.type == "controller_diagram" else None,
                     diagram_extra_hints_fn=(lambda lay, c=ctrl: self.session.resolve_diagram_extra_hints(c, lay)) if ctrl.type == "controller_diagram" else None,
                     nintendo_confirm_east=self.manifest.nintendo_confirm_east,
+                    details_pane=ctrl.details_pane,
+                    show_conflicts=ctrl.show_conflicts,
+                    allow_zip_drop=ctrl.allow_zip_drop,
+                    on_status=self._set_status,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
@@ -2669,9 +2703,22 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 on_success=_after_prep,
             )
             return
+        suspended_mods = False
+        if not self._is_demo and is_multiplayer_launch_mode(launch_mode):
+            try:
+                susp = suspend_mods_for_mp(self.session)
+                if susp.suspended_count > 0:
+                    suspended_mods = True
+                    self._set_status(self.ui["ui.mods.mp_suspended"])
+                    self._refresh_all()
+            except Exception as exc:
+                self._set_status(str(exc))
+                return
         try:
             wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
         except Exception as exc:
+            if suspended_mods:
+                self._restore_mods_quietly()
             self._set_status(str(exc))
             return
         try:
@@ -2679,16 +2726,45 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         except Exception as exc:
             if wrote_session:
                 self._delete_launch_session_quietly()
+            if suspended_mods:
+                self._restore_mods_quietly()
             self._set_status(str(exc))
             return
         if not plan.executable:
             if wrote_session:
                 self._delete_launch_session_quietly()
+            if suspended_mods:
+                self._restore_mods_quietly()
             return
         if plan.preflight_warnings:
-            self._confirm_preflight_warnings(plan, launch_mode=launch_mode, invite=invite, wrote_session=wrote_session)
+            self._confirm_preflight_warnings(
+                plan,
+                launch_mode=launch_mode,
+                invite=invite,
+                wrote_session=wrote_session,
+                suspended_mods=suspended_mods,
+            )
             return
-        self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite, wrote_session=wrote_session)
+        self._spawn_launch_plan(
+            plan,
+            launch_mode=launch_mode,
+            invite=invite,
+            wrote_session=wrote_session,
+            suspended_mods=suspended_mods,
+        )
+
+    def _restore_mods_quietly(self, *, show_status: bool = True) -> int:
+        try:
+            res = restore_suspended_mods(self.session, is_game_running=False)
+            if res.restored_count > 0:
+                if show_status:
+                    self._set_status(ui_text(self.ui, "ui.mods.mp_restored", count=res.restored_count))
+                self._refresh_all()
+            return res.restored_count
+        except Exception as exc:
+            if show_status:
+                self._set_status(str(exc))
+            return 0
 
     def _confirm_preflight_warnings(
         self,
@@ -2697,6 +2773,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         invite: dict[str, Any] | None = None,
         *,
         wrote_session: bool = False,
+        suspended_mods: bool = False,
     ) -> None:
         continued = [False]
         dlg = Gtk.Window(
@@ -2725,13 +2802,22 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         def _on_continue(_b: Gtk.Button) -> None:
             continued[0] = True
             dlg.close()
-            self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite, wrote_session=wrote_session)
+            self._spawn_launch_plan(
+                plan,
+                launch_mode=launch_mode,
+                invite=invite,
+                wrote_session=wrote_session,
+                suspended_mods=suspended_mods,
+            )
 
         cont_btn.connect("clicked", _on_continue)
-        if wrote_session:
+        if wrote_session or suspended_mods:
             def _on_close_req(_dlg: Gtk.Window) -> bool:
                 if not continued[0]:
-                    self._delete_launch_session_quietly()
+                    if wrote_session:
+                        self._delete_launch_session_quietly()
+                    if suspended_mods:
+                        self._restore_mods_quietly()
                 return False
 
             dlg.connect("close-request", _on_close_req)
@@ -2748,6 +2834,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         invite: dict[str, Any] | None = None,
         *,
         wrote_session: bool = False,
+        suspended_mods: bool = False,
     ) -> None:
         exe = resolve_launch_executable(plan.executable, plan.cwd)
         env = os.environ.copy()
@@ -2772,6 +2859,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             try:
                 wrote_session = self._write_launch_session_if_needed(eff_mode, invite)
             except Exception as exc:
+                if suspended_mods:
+                    self._restore_mods_quietly()
                 self._active_launch_mode = "default"
                 self._set_status(str(exc))
                 return
@@ -2781,6 +2870,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if not self._is_demo and not self._is_headless and os.name == "posix" and run_lock is None:
             if wrote_session:
                 self._delete_launch_session_quietly()
+            if suspended_mods:
+                self._restore_mods_quietly(show_status=False)
             self._launch_state = "idle"
             self._active_launch_mode = "default"
             self._set_status(self.ui["ui.launch.already_running"])
@@ -2801,6 +2892,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._active_launch_mode = "default"
             if wrote_session:
                 self._delete_launch_session_quietly()
+            if suspended_mods:
+                self._restore_mods_quietly(show_status=False)
             self._set_status(str(exc))
             self._refresh_all()
             return
@@ -2850,6 +2943,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._launch_state = "idle"
             self._last_psynet_status = ""
             self._watch_source = None
+            self._restore_mods_quietly(show_status=True)
             self._refresh_all()
             return False
         if self._game_proc is not None and self._game_proc.poll() is None:
@@ -2872,6 +2966,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._last_psynet_status = ""
         self._watch_source = None
         self._delete_launch_session_quietly()
+        self._restore_mods_quietly(show_status=(exit_code == 0))
         self._refresh_all()
         if self.runner is not None:
             runner = self.runner

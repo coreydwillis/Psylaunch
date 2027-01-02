@@ -190,6 +190,27 @@ class JsonSchemaTests(unittest.TestCase):
                     "updatedAtUnix": 1798779600,
                 }
             )
+        status_validator.validate(
+            {
+                "schemaVersion": 1,
+                "gameId": "skyline_demo",
+                "state": "connected",
+                "players": 1,
+                "maxPlayers": 4,
+                "updatedAtUnix": 1798779600,
+            }
+        )
+        self.assertFalse(
+            status_validator.is_valid(
+                {
+                    "schemaVersion": 1,
+                    "gameId": "skyline_demo",
+                    "state": "connected",
+                    "players": 1,
+                    "maxPlayers": 4,
+                }
+            )
+        )
         self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_incomplete.json").read_text(encoding="utf-8"))))
         self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_unknown_version.json").read_text(encoding="utf-8"))))
 

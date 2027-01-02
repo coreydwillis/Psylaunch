@@ -132,6 +132,17 @@ class TestReleaseBundlerAndFetch(unittest.TestCase):
         releases_with_stable = list(releases) + [{"tag_name": "v0.2.0", "draft": False, "prerelease": False}]
         self.assertEqual(psylaunch_fetch.resolve_latest_version("coreydwillis/Psylaunch", channel="prerelease", fetcher=lambda _u: releases_with_stable), "0.2.0")
 
+        page1 = [{"tag_name": f"v0.2.0-beta.{i}", "draft": False, "prerelease": True} for i in range(1, 101)]
+        page2 = [{"tag_name": "v0.1.5", "draft": False, "prerelease": False}]
+        def paged_fetcher(url: str):
+            if url.endswith("&page=1"):
+                return page1
+            if url.endswith("&page=2"):
+                return page2
+            return []
+        self.assertEqual(psylaunch_fetch.resolve_latest_version("coreydwillis/Psylaunch", channel="stable", fetcher=paged_fetcher), "0.1.5")
+        self.assertEqual(psylaunch_fetch.resolve_latest_version("coreydwillis/Psylaunch", channel="prerelease", fetcher=paged_fetcher), "0.2.0-beta.100")
+
     def test_update_cli_latest_and_github_output(self) -> None:
         from unittest import mock
 

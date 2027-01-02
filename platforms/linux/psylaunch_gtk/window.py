@@ -1769,11 +1769,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         payload = self.session.build_launch_session_payload(launch_mode, invite=invite)
         if payload is None:
             return False
-        try:
-            PsyNetFiles.write_session(self.session.data_dir, payload)
-            return True
-        except Exception:
-            return False
+        PsyNetFiles.write_session(self.session.data_dir, payload)
+        return True
 
     def _delete_launch_session_quietly(self) -> None:
         try:
@@ -1788,7 +1785,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if not ed.ready:
             self._set_status(ed.subtitle or self.ui["ui.home.status.missing_game"])
             return
-        wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+        try:
+            wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+        except Exception as exc:
+            self._set_status(str(exc))
+            return
         try:
             plan = self.session.assemble_launch_plan(self.runner, launch_mode=launch_mode, invite=invite)
         except Exception as exc:
@@ -1877,7 +1878,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._active_launch_mode = launch_mode
         self._last_psynet_status = ""
         if not wrote_session:
-            wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+            try:
+                wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+            except Exception as exc:
+                self._active_launch_mode = "default"
+                self._set_status(str(exc))
+                return
         self._launch_state = "starting"
         self._refresh_all()
         try:

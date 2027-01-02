@@ -642,13 +642,14 @@ final class LauncherViewModel: ObservableObject {
     }
 
     @discardableResult
-    private func writeLaunchSessionIfNeeded(launchMode: String, invite: [String: Any]?) -> Bool {
+    private func writeLaunchSessionIfNeeded(launchMode: String, invite: [String: Any]?) throws -> Bool {
         let args = CommandLine.arguments
         if args.contains("--demo") || args.contains("--snapshot") || args.contains("--dump-ui-tree") { return false }
         guard let payload = session.buildLaunchSessionPayload(launchMode: launchMode, invite: invite) else {
             return false
         }
-        return (try? PsyNetFiles.writeSession(dataDir: session.dataDir, session: payload)) != nil
+        try PsyNetFiles.writeSession(dataDir: session.dataDir, session: payload)
+        return true
     }
 
     private func startStatusPolling() {
@@ -682,8 +683,9 @@ final class LauncherViewModel: ObservableObject {
             statusMessage = status.subtitle.isEmpty ? ui("ui.home.status.missing_game") : status.subtitle
             return
         }
-        let wroteSession = writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
+        var wroteSession = false
         do {
+            wroteSession = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
             let plan = try session.assembleLaunchPlan(adapterRunner: adapterRunner, launchMode: launchMode, invite: invite)
             guard !plan.executable.isEmpty else {
                 if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
@@ -725,7 +727,7 @@ final class LauncherViewModel: ObservableObject {
         }
         var didWrite = wroteSession
         if !didWrite {
-            didWrite = writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
+            didWrite = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
         }
         launchState = .starting
         bump()

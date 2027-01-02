@@ -41,6 +41,9 @@ $fw = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319"
 if ([string]::IsNullOrWhiteSpace($ExeName)) {
     $exeFile = "$productId.exe"
 } else {
+    if ($ExeName -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $ExeName.StartsWith('.') -or $ExeName.Contains('..')) {
+        throw "Invalid -ExeName '$ExeName': must be a plain .exe filename with only letters, digits, '.', '_', or '-'."
+    }
     $exeFile = $ExeName
 }
 $exeOut = Join-Path $stageDir $exeFile

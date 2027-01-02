@@ -9,8 +9,11 @@
     "schemaVersion",
     "state",
     "players",
-    "maxPlayers",
-    "updatedAtUtc"
+    "maxPlayers"
+  ],
+  "anyOf": [
+    { "required": ["updatedAtUtc"] },
+    { "required": ["updatedAtUnix"] }
   ],
   "properties": {
     "schemaVersion": {

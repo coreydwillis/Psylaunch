@@ -144,27 +144,33 @@ def resolve_latest_version(repo: str, *, channel: str = "stable", fetcher=None) 
     """Return the highest matching semver release version (without leading v) for repo."""
     if channel not in ("stable", "prerelease"):
         raise FetchError(f"Invalid channel: {channel!r}")
-    url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
     fn = fetcher or _fetch_json
-    releases = fn(url)
-    if not isinstance(releases, list):
-        raise FetchError("Unexpected GitHub releases API response")
     best_key: tuple[int, int, int, int, int] | None = None
     best_ver: str | None = None
-    for rel in releases:
-        if not isinstance(rel, dict) or rel.get("draft"):
-            continue
-        is_pre = bool(rel.get("prerelease"))
-        if is_pre and channel != "prerelease":
-            continue
-        tag = str(rel.get("tag_name") or "").strip()
-        ver = tag.lstrip("v")
-        key = parse_semver_key(ver)
-        if key is None:
-            continue
-        if best_key is None or key > best_key:
-            best_key = key
-            best_ver = ver
+    per_page = 100
+    for page in range(1, 21):
+        url = f"https://api.github.com/repos/{repo}/releases?per_page={per_page}&page={page}"
+        releases = fn(url)
+        if not isinstance(releases, list):
+            raise FetchError("Unexpected GitHub releases API response")
+        if not releases:
+            break
+        for rel in releases:
+            if not isinstance(rel, dict) or rel.get("draft"):
+                continue
+            is_pre = bool(rel.get("prerelease"))
+            if is_pre and channel != "prerelease":
+                continue
+            tag = str(rel.get("tag_name") or "").strip()
+            ver = tag.lstrip("v")
+            key = parse_semver_key(ver)
+            if key is None:
+                continue
+            if best_key is None or key > best_key:
+                best_key = key
+                best_ver = ver
+        if len(releases) < per_page:
+            break
     return best_ver
 
 

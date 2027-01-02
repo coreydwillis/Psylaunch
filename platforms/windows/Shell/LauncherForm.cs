@@ -1799,12 +1799,8 @@ namespace Psylaunch.Shell
             if (IsDemoOrSnapshot()) return false;
             var payload = _session.BuildLaunchSessionPayload(launchMode, invite);
             if (payload == null) return false;
-            try
-            {
-                PsyNetFiles.WriteSession(_session.DataDir, payload);
-                return true;
-            }
-            catch (Exception) { return false; }
+            PsyNetFiles.WriteSession(_session.DataDir, payload);
+            return true;
         }
 
         void DeleteLaunchSessionQuietly()
@@ -1822,7 +1818,13 @@ namespace Psylaunch.Shell
                 SetStatus(string.IsNullOrEmpty(ed.Subtitle) ? Ui("ui.home.status.missing_game") : ed.Subtitle);
                 return;
             }
-            bool wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite);
+            bool wroteSession;
+            try { wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite); }
+            catch (Exception ex)
+            {
+                SetStatus(ex.Message);
+                return;
+            }
             LaunchPlan plan;
             try { plan = _session.AssembleLaunchPlan(_runner, launchMode, invite); }
             catch (Exception ex)
@@ -1903,7 +1905,14 @@ namespace Psylaunch.Shell
                 return;
             }
             if (!wroteSession)
-                wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite);
+            {
+                try { wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite); }
+                catch (Exception ex)
+                {
+                    SetStatus(ex.Message);
+                    return;
+                }
+            }
             _lastPsyNetStatus = "";
             _launchState = "starting";
             RefreshAll();

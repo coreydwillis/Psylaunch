@@ -105,6 +105,12 @@ enum SnapshotRenderer {
 
     static func buildVerifiedUITree(vm: LauncherViewModel, window: NSWindow) -> [String: Any] {
         var tree = vm.buildUITree()
+        vm.forceExpandAllSections = true
+        defer {
+            vm.forceExpandAllSections = false
+            vm.showPage("home")
+            pumpRunLoop(seconds: 0.05)
+        }
         vm.showPage("home")
         pumpRunLoop(seconds: 0.2)
         let homeFrames = collectLiveIdentifierFrames(in: window)

@@ -28,6 +28,7 @@ CONTROL_TYPES = (
     "number",
     "info_row",
     "subtitle_preview",
+    "radial_wheel_preview",
 )
 VALID_CAPABILITIES = (
     "multiplayer",
@@ -772,6 +773,13 @@ def lint_game_dir(
             _check_envs(section, sloc, errors)
             if "visibleWhen" in section:
                 deferred_predicates.append((section["visibleWhen"], f"{sloc}.visibleWhen"))
+            if "collapsible" in section and not isinstance(section["collapsible"], bool):
+                errors.append(f"{sloc}.collapsible: must be a boolean")
+            if "defaultCollapsed" in section:
+                if not isinstance(section["defaultCollapsed"], bool):
+                    errors.append(f"{sloc}.defaultCollapsed: must be a boolean")
+                elif section["defaultCollapsed"] and not section.get("collapsible"):
+                    errors.append(f"{sloc}.defaultCollapsed: requires collapsible=true")
 
             for cidx, ctrl in enumerate(section.get("controls") or []):
                 cloc = f"{sloc}.controls[{cidx}]"
@@ -854,6 +862,11 @@ def lint_game_dir(
                             ref_id = sp.get(ref_field)
                             if isinstance(ref_id, str) and ref_id:
                                 deferred_control_refs.append((ref_id, f"{cloc}.subtitlePreview.{ref_field}"))
+
+                if ctype == "radial_wheel_preview":
+                    bref = merged.get("bindingControlId")
+                    if isinstance(bref, str) and bref:
+                        deferred_control_refs.append((bref, f"{cloc}.bindingControlId"))
 
                 if ctype == "controller_diagram":
                     bref = merged.get("bindingControlId")

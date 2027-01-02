@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 import struct
@@ -42,6 +43,7 @@ class ControlBinding:
     presets: tuple[Any, ...] = ()
     callouts: dict[str, str] | None = None
     link_key: str | None = None
+    binding_control_id: str | None = None
     subtitle_preview: dict[str, str] | None = None
     supported_types: tuple[str, ...] = ()
     diagram_layout_fn: Callable[[], str] | None = None
@@ -159,6 +161,23 @@ def make_non_truncating_combo_row(title: str, subtitle: str, labels: list[str]) 
     sel_factory.connect("setup", _setup)
     sel_factory.connect("bind", _bind)
     row.set_factory(sel_factory)
+    list_factory = Gtk.SignalListItemFactory()
+
+    def _list_setup(_f, list_item: Gtk.ListItem) -> None:
+        lbl = Gtk.Label(xalign=0.0)
+        lbl.set_ellipsize(Pango.EllipsizeMode.NONE)
+        lbl.set_single_line_mode(True)
+        list_item.set_child(lbl)
+
+    def _list_bind(_f, list_item: Gtk.ListItem) -> None:
+        item = list_item.get_item()
+        lbl = list_item.get_child()
+        if item is not None and lbl is not None:
+            lbl.set_label(item.get_string())
+
+    list_factory.connect("setup", _list_setup)
+    list_factory.connect("bind", _list_bind)
+    row.set_list_factory(list_factory)
     return row
 
 
@@ -625,6 +644,158 @@ def build_control_widget(
         row = _wrap_in_preferences_row(outer)
         return RenderedControl(binding, row, area, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
 
+    if ctype == "radial_wheel_preview":
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import PangoCairo  # noqa: E402
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
+        title_lbl = Gtk.Label(label=binding.title, xalign=0.0, wrap=True)
+        title_lbl.add_css_class("heading")
+        outer.append(title_lbl)
+        area = Gtk.DrawingArea(content_height=210, hexpand=True)
+        area.set_focusable(True)
+        outer.append(area)
+
+        def _linked_wheel_enabled() -> bool:
+            linked_id = binding.binding_control_id or binding.link_key
+            if not linked_id:
+                return True
+            raw = str(session.get_value(linked_id) or "").strip().lower()
+            return raw not in ("", "none", "off")
+
+        def _draw_wheel_icon(ctx: Any, idx: int, cx: float, cy: float, r: float) -> None:
+            ctx.save()
+            ctx.translate(cx, cy)
+            ctx.set_line_width(1.8)
+            ctx.set_line_cap(1)
+            ctx.set_line_join(1)
+            s = r
+            if idx == 0:  # blade
+                ctx.move_to(-s * 0.65, s * 0.65)
+                ctx.line_to(s * 0.65, -s * 0.65)
+                ctx.move_to(-s * 0.45, s * 0.15)
+                ctx.line_to(-s * 0.15, s * 0.45)
+                ctx.stroke()
+            elif idx == 1:  # pistol
+                ctx.move_to(-s * 0.65, -s * 0.1)
+                ctx.line_to(s * 0.55, -s * 0.1)
+                ctx.line_to(s * 0.55, s * 0.18)
+                ctx.line_to(-s * 0.2, s * 0.18)
+                ctx.line_to(-s * 0.35, s * 0.65)
+                ctx.line_to(-s * 0.6, s * 0.65)
+                ctx.close_path()
+                ctx.stroke()
+            elif idx == 2:  # revolver
+                ctx.arc(-s * 0.05, -s * 0.05, s * 0.28, 0.0, 2.0 * math.pi)
+                ctx.stroke()
+                ctx.move_to(s * 0.23, -s * 0.12)
+                ctx.line_to(s * 0.72, -s * 0.12)
+                ctx.move_to(-s * 0.33, s * 0.05)
+                ctx.line_to(-s * 0.58, s * 0.6)
+                ctx.stroke()
+            elif idx == 3:  # shotgun
+                ctx.move_to(-s * 0.78, s * 0.12)
+                ctx.line_to(s * 0.75, -s * 0.18)
+                ctx.move_to(-s * 0.75, s * 0.3)
+                ctx.line_to(-s * 0.25, s * 0.2)
+                ctx.move_to(s * 0.1, s * 0.06)
+                ctx.line_to(s * 0.45, -s * 0.01)
+                ctx.stroke()
+            elif idx == 4:  # rifle
+                ctx.move_to(-s * 0.78, s * 0.2)
+                ctx.line_to(s * 0.78, -s * 0.2)
+                ctx.move_to(-s * 0.1, s * 0.03)
+                ctx.line_to(s * 0.02, s * 0.52)
+                ctx.move_to(-s * 0.35, s * 0.1)
+                ctx.line_to(-s * 0.48, s * 0.48)
+                ctx.stroke()
+            elif idx == 5:  # smg
+                ctx.rectangle(-s * 0.55, -s * 0.22, s * 1.1, s * 0.34)
+                ctx.stroke()
+                ctx.move_to(-s * 0.2, s * 0.12)
+                ctx.line_to(-s * 0.2, s * 0.62)
+                ctx.move_to(s * 0.25, s * 0.12)
+                ctx.line_to(s * 0.35, s * 0.55)
+                ctx.stroke()
+            elif idx == 6:  # heavy tube
+                ctx.rectangle(-s * 0.72, -s * 0.22, s * 1.44, s * 0.44)
+                ctx.stroke()
+                ctx.move_to(-s * 0.15, s * 0.22)
+                ctx.line_to(-s * 0.22, s * 0.62)
+                ctx.move_to(s * 0.25, s * 0.22)
+                ctx.line_to(s * 0.25, s * 0.55)
+                ctx.stroke()
+            else:  # lantern / grenade
+                ctx.arc(0.0, s * 0.12, s * 0.42, 0.0, 2.0 * math.pi)
+                ctx.stroke()
+                ctx.move_to(-s * 0.2, -s * 0.32)
+                ctx.line_to(s * 0.2, -s * 0.32)
+                ctx.line_to(s * 0.15, -s * 0.58)
+                ctx.line_to(-s * 0.15, -s * 0.58)
+                ctx.close_path()
+                ctx.stroke()
+            ctx.restore()
+
+        def _draw_wheel(_area, ctx, w: int, h: int) -> None:
+            ctx.set_source_rgba(0x14 / 255.0, 0x16 / 255.0, 0x1A / 255.0, 0.96)
+            ctx.rectangle(0, 0, w, h)
+            ctx.fill()
+            if not _linked_wheel_enabled():
+                layout = PangoCairo.create_layout(ctx)
+                fd = Pango.FontDescription.from_string("Sans 11")
+                layout.set_font_description(fd)
+                layout.set_text(ui["ui.radial_preview.off"], -1)
+                _ink, logical = layout.get_pixel_extents()
+                ctx.set_source_rgba(0xF2 / 255.0, 0xF2 / 255.0, 0xF5 / 255.0, 0.78)
+                ctx.move_to((w - logical.width) * 0.5, (h - logical.height) * 0.5)
+                PangoCairo.show_layout(ctx, layout)
+                return
+
+            cx, cy = w * 0.5, h * 0.5
+            outer_r = max(48.0, min(w, h) * 0.44)
+            inner_r = outer_r * 0.34
+            slot_count = 8
+            lit = 1
+            step = (2.0 * math.pi) / slot_count
+            gap = 0.04
+            for i in range(slot_count):
+                center_ang = -math.pi * 0.5 + i * step
+                a0 = center_ang - step * 0.5 + gap
+                a1 = center_ang + step * 0.5 - gap
+                ctx.new_path()
+                ctx.arc(cx, cy, outer_r, a0, a1)
+                ctx.arc_negative(cx, cy, inner_r, a1, a0)
+                ctx.close_path()
+                if i == lit:
+                    ctx.set_source_rgba(0x2A / 255.0, 0x2E / 255.0, 0x36 / 255.0, 0.94)
+                else:
+                    ctx.set_source_rgba(0x14 / 255.0, 0x16 / 255.0, 0x1A / 255.0, 0.88)
+                ctx.fill_preserve()
+                if i == lit:
+                    ctx.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+                    ctx.set_line_width(2.0)
+                else:
+                    ctx.set_source_rgba(0x3C / 255.0, 0x40 / 255.0, 0x48 / 255.0, 0.9)
+                    ctx.set_line_width(1.0)
+                ctx.stroke()
+
+                mid_r = (outer_r + inner_r) * 0.5
+                ix = cx + math.cos(center_ang) * mid_r
+                iy = cy + math.sin(center_ang) * mid_r
+                if i == lit:
+                    ctx.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+                else:
+                    ctx.set_source_rgba(0xF2 / 255.0, 0xF2 / 255.0, 0xF5 / 255.0, 0.92)
+                _draw_wheel_icon(ctx, i, ix, iy, min(14.0, (outer_r - inner_r) * 0.24))
+
+        area.set_draw_func(_draw_wheel)
+
+        def _refresh_wheel(_val: Any) -> None:
+            area.queue_draw()
+
+        row = _wrap_in_preferences_row(outer)
+        return RenderedControl(binding, row, area, _refresh_wheel, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)
+
     if ctype == "rebind_table":
         row = Adw.ActionRow(title=binding.title, subtitle=binding.subtitle, title_lines=0, subtitle_lines=0, use_markup=False)
         btn = Gtk.Button(label=ui["ui.rebind.configure"], valign=Gtk.Align.CENTER)
@@ -899,7 +1070,7 @@ def _read_js_metadata(fd: int, idx: int) -> tuple[str, int, list[int], list[int]
 class _LinuxPadCapture:
     """Non-blocking Linux joystick (/dev/input/js*) event poller using Python stdlib only."""
 
-    def __init__(self, on_input: Callable[[str], None]) -> None:
+    def __init__(self, on_input: Callable[[str], bool]) -> None:
         self._on_input = on_input
         self._fds: dict[int, tuple[list[int], list[int]]] = {}
         self._source_id: int | None = None
@@ -946,33 +1117,39 @@ class _LinuxPadCapture:
                         name = _EVDEV_BTN_TO_CAPTURE.get(btns[number], "")
                     if not name:
                         name = _LINUX_PAD_BUTTONS[number] if number < len(_LINUX_PAD_BUTTONS) else f"PadButton{number}"
-                    self.stop()
-                    self._on_input(name)
-                    return False
+                    if self._on_input(name):
+                        self.stop()
+                        return False
+                    continue
                 if etype == 0x02:
                     ax_code = axes[number] if number < len(axes) else -1
                     if ax_code == _ABS_Z and value > 16000:
-                        self.stop()
-                        self._on_input("PadLT")
-                        return False
+                        if self._on_input("PadLT"):
+                            self.stop()
+                            return False
+                        continue
                     if ax_code == _ABS_RZ and value > 16000:
-                        self.stop()
-                        self._on_input("PadRT")
-                        return False
+                        if self._on_input("PadRT"):
+                            self.stop()
+                            return False
+                        continue
                     if ax_code == _ABS_HAT0X and abs(value) > 16000:
-                        self.stop()
-                        self._on_input("PadDpadRight" if value > 0 else "PadDpadLeft")
-                        return False
+                        if self._on_input("PadDpadRight" if value > 0 else "PadDpadLeft"):
+                            self.stop()
+                            return False
+                        continue
                     if ax_code == _ABS_HAT0Y and abs(value) > 16000:
-                        self.stop()
-                        self._on_input("PadDpadDown" if value > 0 else "PadDpadUp")
-                        return False
+                        if self._on_input("PadDpadDown" if value > 0 else "PadDpadUp"):
+                            self.stop()
+                            return False
+                        continue
                     if abs(value) > 22000:
                         direction = "+" if value > 0 else "-"
                         name = f"PadAxis{number}{direction}"
-                        self.stop()
-                        self._on_input(name)
-                        return False
+                        if self._on_input(name):
+                            self.stop()
+                            return False
+                        continue
         return True
 
     def stop(self) -> None:
@@ -1107,19 +1284,8 @@ def _open_rebind_dialog(
     on_changed: Callable[[], None],
     style_fn: Callable[[], str] | None = None,
 ) -> None:
-    dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=560, default_height=360)
+    dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=600, default_height=420)
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
-    rows_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-    rows_box.add_css_class("boxed-list")
-    rows_scroll = Gtk.ScrolledWindow(
-        hscrollbar_policy=Gtk.PolicyType.NEVER,
-        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
-        propagate_natural_height=True,
-        max_content_height=360,
-        vexpand=True,
-    )
-    rows_scroll.set_child(rows_box)
-    outer.append(rows_scroll)
 
     from psylaunch_core.input_names import (
         apply_binding,
@@ -1138,10 +1304,28 @@ def _open_rebind_dialog(
     presets = list(binding.presets)
     cur_map = normalize_bindings_map(binding.getter(), actions)
 
-    status_lbl = Gtk.Label(label="", xalign=0.0, wrap=True)
+    status_lbl = Gtk.Label(
+        label="",
+        xalign=0.0,
+        wrap=True,
+        wrap_mode=Pango.WrapMode.WORD_CHAR,
+        max_width_chars=64,
+    )
     status_lbl.add_css_class("dim-label")
     status_lbl.set_visible(False)
     outer.append(status_lbl)
+
+    rows_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    rows_box.add_css_class("boxed-list")
+    rows_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        propagate_natural_height=True,
+        max_content_height=360,
+        vexpand=True,
+    )
+    rows_scroll.set_child(rows_box)
+    outer.append(rows_scroll)
 
     if presets:
         preset_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1172,7 +1356,7 @@ def _open_rebind_dialog(
         return display_label(val, style=_active_style() if slot == "gamepad" else "") if val else ui["ui.rebind.unbound"]
 
     def _stop_capture() -> None:
-        setattr(parent_window, "_capturing_rebind", False)
+        was_capturing = bool(getattr(parent_window, "_capturing_rebind", False))
         pad_cap.stop()
         for w, ctrl in active_ctrls:
             w.remove_controller(ctrl)
@@ -1181,6 +1365,11 @@ def _open_rebind_dialog(
             aid, slot = active_slot[0]
             row_refs[(aid, slot)].set_label(_slot_text(aid, slot))
         active_slot[0] = None
+        if was_capturing:
+            sync_fn = getattr(parent_window, "sync_controller_after_capture", None)
+            if callable(sync_fn):
+                sync_fn()
+        setattr(parent_window, "_capturing_rebind", False)
 
     def _refresh_all_buttons() -> None:
         for (aid, slot), btn in row_refs.items():
@@ -1208,13 +1397,23 @@ def _open_rebind_dialog(
         _refresh_all_buttons()
         on_changed()
 
-    def _on_pad_input(raw_name: str) -> None:
+    def _on_pad_input(raw_name: str) -> bool:
+        from psylaunch_core.controller_nav import ControllerNavProcessor
+
         target = active_slot[0]
         canon = from_gamepad_button(raw_name)
-        if not target or target[1] != "gamepad" or not canon:
-            return
+        if not target or not canon:
+            return False
+        if target[1] != "gamepad":
+            nintendo_east = bool(getattr(getattr(parent_window, "manifest", None), "nintendo_confirm_east", True))
+            if ControllerNavProcessor.is_cancel_input(canon, style=_active_style(), nintendo_confirm_east=nintendo_east):
+                _stop_capture()
+                status_lbl.set_visible(False)
+                return True
+            return False
         _stop_capture()
         _commit_binding(target[0], canon)
+        return True
 
     pad_cap = _LinuxPadCapture(_on_pad_input)
 
@@ -1229,7 +1428,7 @@ def _open_rebind_dialog(
 
         display_actions = actions if actions else []
         if not display_actions and not cur_map:
-            rows_box.append(Adw.ActionRow(title=ui["ui.rebind.default_summary"], sensitive=False, use_markup=False))
+            rows_box.append(Adw.ActionRow(title=ui["ui.rebind.default_summary"], title_lines=0, sensitive=False, use_markup=False))
             return
 
         iter_items = [(a.id, a.label, a.allowed_devices, a.allow_empty) for a in display_actions]
@@ -1237,7 +1436,7 @@ def _open_rebind_dialog(
             iter_items = [(k, k, ("keyboard", "mouse", "wheel"), True) for k in sorted(cur_map.keys())]
 
         for aid, alabel, allowed_devs, allow_empty in iter_items:
-            erow = Adw.ActionRow(title=alabel, use_markup=False)
+            erow = Adw.ActionRow(title=alabel, title_lines=0, use_markup=False)
             slots_to_show = []
             if any(d in ("keyboard", "mouse", "wheel") for d in allowed_devs):
                 slots_to_show.append(("keyboard", ui["ui.rebind.keyboard_slot"]))
@@ -1302,8 +1501,7 @@ def _open_rebind_dialog(
                         scroll_ctrl.connect("scroll", _on_scroll)
                         dlg.add_controller(scroll_ctrl)
                         active_ctrls.append((dlg, scroll_ctrl))
-                    else:
-                        pad_cap.start()
+                    pad_cap.start()
                     button.grab_focus()
 
                 btn.connect("clicked", _start_capture)

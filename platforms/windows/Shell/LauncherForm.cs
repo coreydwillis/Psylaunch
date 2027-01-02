@@ -50,10 +50,13 @@ namespace Psylaunch.Shell
         readonly HomePanel _homePanel;
         readonly Dictionary<string, NavItem> _navItems = new Dictionary<string, NavItem>(StringComparer.Ordinal);
         readonly Dictionary<string, Panel> _tabPages = new Dictionary<string, Panel>(StringComparer.Ordinal);
-        readonly Dictionary<string, List<KeyValuePair<InkLabel, List<RowCard>>>> _tabSections = new Dictionary<string, List<KeyValuePair<InkLabel, List<RowCard>>>>(StringComparer.Ordinal);
+        readonly Dictionary<string, List<KeyValuePair<Control, List<RowCard>>>> _tabSections = new Dictionary<string, List<KeyValuePair<Control, List<RowCard>>>>(StringComparer.Ordinal);
+        readonly HashSet<string> _collapsedSections = new HashSet<string>(StringComparer.Ordinal);
+        bool _forceExpandAllSections;
         readonly Dictionary<string, RowCard> _renderedControls = new Dictionary<string, RowCard>(StringComparer.Ordinal);
         readonly Dictionary<string, RowCard> _hostingControls = new Dictionary<string, RowCard>(StringComparer.Ordinal);
         readonly Dictionary<string, IDictionary<string, object>> _sectionPredicates = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
+        internal bool NintendoConfirmEast { get { return _manifest != null && _manifest.NintendoConfirmEast; } }
         Panel _hostingPage;
         FluentButton _btnStartHosting;
         FluentButton _btnImportHosting;
@@ -422,13 +425,41 @@ namespace Psylaunch.Shell
         Panel BuildSettingsPage(TabSpec tab)
         {
             var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, AutoScroll = true, Visible = false };
-            var sections = new List<KeyValuePair<InkLabel, List<RowCard>>>();
+            var sections = new List<KeyValuePair<Control, List<RowCard>>>();
             foreach (var sec in tab.Sections)
             {
-                var headerLbl = new InkLabel { Text = sec.Title, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
-                headerLbl.Tag = tab.Id + ":" + sec.Id;
-                _sectionPredicates[tab.Id + ":" + sec.Id] = sec.VisibleWhen;
-                page.Controls.Add(headerLbl);
+                string secKey = tab.Id + ":" + sec.Id;
+                _sectionPredicates[secKey] = sec.VisibleWhen;
+                Control headerCtrl;
+                if (sec.Collapsible)
+                {
+                    if (sec.DefaultCollapsed) _collapsedSections.Add(secKey);
+                    var hdr = new CollapsibleSectionHeader
+                    {
+                        Text = sec.Title,
+                        Subtitle = sec.Subtitle ?? "",
+                        ExpandLabel = Ui("ui.section.expand"),
+                        CollapseLabel = Ui("ui.section.collapse"),
+                        Collapsible = true,
+                        Expanded = !sec.DefaultCollapsed,
+                        AccessibleName = sec.Title,
+                        Tag = secKey,
+                    };
+                    hdr.Toggled += (s, e) =>
+                    {
+                        if (hdr.Expanded) _collapsedSections.Remove(secKey);
+                        else _collapsedSections.Add(secKey);
+                        LayoutPage(page, tab.Id);
+                    };
+                    headerCtrl = hdr;
+                }
+                else
+                {
+                    var headerLbl = new InkLabel { Text = sec.Title, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
+                    headerLbl.Tag = secKey;
+                    headerCtrl = headerLbl;
+                }
+                page.Controls.Add(headerCtrl);
                 var cards = new List<RowCard>();
                 foreach (var ctrl in sec.Controls)
                 {
@@ -455,6 +486,7 @@ namespace Psylaunch.Shell
                         Presets = ctrl.Presets,
                         Callouts = ctrl.Callouts,
                         LinkKey = ctrl.LinkKey,
+                        BindingControlId = ctrl.BindingControlId,
                         SubtitlePreview = ctrl.SubtitlePreview,
                         SupportedTypes = ctrl.Type == "controller_diagram" ? _session.ResolveDiagramSupportedTypes(ctrl) : null,
                         DiagramLayoutFn = ctrl.Type == "controller_diagram" ? (Func<string>)(() => _session.ResolveDiagramLayout(capturedCtrl)) : null,
@@ -484,7 +516,7 @@ namespace Psylaunch.Shell
                     cards.Add(card);
                     page.Controls.Add(card);
                 }
-                sections.Add(new KeyValuePair<InkLabel, List<RowCard>>(headerLbl, cards));
+                sections.Add(new KeyValuePair<Control, List<RowCard>>(headerCtrl, cards));
             }
             _tabSections[tab.Id] = sections;
             return page;
@@ -510,7 +542,7 @@ namespace Psylaunch.Shell
             string hostingTabId = "";
             foreach (var tab in _manifest.Tabs)
                 if (tab.Kind == "hosting") { hostingTabId = tab.Id; break; }
-            var sections = new List<KeyValuePair<InkLabel, List<RowCard>>>();
+            var sections = new List<KeyValuePair<Control, List<RowCard>>>();
 
             foreach (var sec in UITreeBuilder.SynthesizeHostingSections(_session))
             {
@@ -592,7 +624,7 @@ namespace Psylaunch.Shell
                     cards.Add(card);
                     _hostingPage.Controls.Add(card);
                 }
-                sections.Add(new KeyValuePair<InkLabel, List<RowCard>>(headerLbl, cards));
+                sections.Add(new KeyValuePair<Control, List<RowCard>>(headerLbl, cards));
             }
             if (!string.IsNullOrEmpty(hostingTabId))
                 _tabSections[hostingTabId] = sections;
@@ -1342,7 +1374,7 @@ namespace Psylaunch.Shell
 
         void LayoutPage(Panel page, string tabId)
         {
-            List<KeyValuePair<InkLabel, List<RowCard>>> sections;
+            List<KeyValuePair<Control, List<RowCard>>> sections;
             if (!_tabSections.TryGetValue(tabId, out sections)) return;
             int pad = Math.Min(Theme.S(20), Math.Max(Theme.S(10), page.ClientSize.Width / 24));
             int contentW = Math.Max(Theme.S(120), page.ClientSize.Width - pad * 2 - SystemInformation.VerticalScrollBarWidth);
@@ -1357,13 +1389,36 @@ namespace Psylaunch.Shell
                 foreach (var card in sec.Value) if (card.DesiredVisible) { anyVisible = true; break; }
                 bool secVis = anyVisible && _session.IsVisible(pred);
                 sec.Key.Visible = secVis;
-                if (!secVis) continue;
+                if (!secVis)
+                {
+                    foreach (var card in sec.Value) card.Visible = false;
+                    continue;
+                }
 
-                sec.Key.SetBounds(pad, y, contentW, Theme.S(24));
-                y += Theme.S(28);
+                var colHdr = sec.Key as CollapsibleSectionHeader;
+                bool expanded = true;
+                if (colHdr != null && colHdr.Collapsible)
+                {
+                    expanded = _forceExpandAllSections || (key == null || !_collapsedSections.Contains(key));
+                    colHdr.Expanded = expanded;
+                    colHdr.TabIndex = tabIdx++;
+                    int hdrH = colHdr.IdealHeight(contentW);
+                    colHdr.SetBounds(pad, y, contentW, hdrH);
+                    y += hdrH + Theme.S(6);
+                }
+                else
+                {
+                    sec.Key.SetBounds(pad, y, contentW, Theme.S(24));
+                    y += Theme.S(28);
+                }
                 foreach (var card in sec.Value)
                 {
-                    if (!card.DesiredVisible) continue;
+                    if (!card.DesiredVisible || !expanded)
+                    {
+                        card.Visible = false;
+                        continue;
+                    }
+                    card.Visible = true;
                     card.FocusTarget.TabIndex = tabIdx++;
                     int h = card.LayoutAtWidth(contentW);
                     card.Location = new Point(pad, y);
@@ -1464,6 +1519,11 @@ namespace Psylaunch.Shell
             string det = Ui(detKey);
             _hintsLabel.Text = (!string.IsNullOrEmpty(det) && !string.IsNullOrEmpty(text)) ? (det + "   " + text) : text;
             _hintsBar.Visible = !string.IsNullOrEmpty(text);
+        }
+
+        public void SyncControllerAfterCapture()
+        {
+            _padNav.SyncHeldButtons(ControlsFactory.GamepadPoller.PollControllerState());
         }
 
         public List<string> InjectControllerState(ControllerState state, long? nowMs = null, bool? isFocused = null)
@@ -1583,6 +1643,7 @@ namespace Psylaunch.Shell
                     }
                     return;
                 }
+                if (leaf is CollapsibleSectionHeader) { ((CollapsibleSectionHeader)leaf).Toggle(); return; }
                 if (leaf is FluentButton) { ((FluentButton)leaf).PerformClick(); return; }
                 if (leaf is NavItem) { ((NavItem)leaf).PerformClick(); return; }
                 if (leaf is HomeRowCard) { ((HomeRowCard)leaf).PerformClick(); return; }
@@ -1674,6 +1735,7 @@ namespace Psylaunch.Shell
                     btn.Click += (s, e) =>
                     {
                         _searchBox.Text = "";
+                        _collapsedSections.Remove(captured.TabId + ":" + captured.SectionId);
                         ShowPage(captured.TabId);
                         RowCard rc;
                         if (_renderedControls.TryGetValue(captured.ControlId, out rc)) rc.FocusTarget.Focus();
@@ -2631,33 +2693,56 @@ namespace Psylaunch.Shell
             var tabs = tree["tabs"] as IList<object>;
             if (tabs != null)
             {
-                foreach (var tObj in tabs)
+                bool prevForce = _forceExpandAllSections;
+                _forceExpandAllSections = true;
+                try
                 {
-                    var td = tObj as IDictionary<string, object>;
-                    var secs = td != null ? td["sections"] as IList<object> : null;
-                    if (secs == null) continue;
-                    foreach (var sObj in secs)
+                    foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
+                    foreach (var tObj in tabs)
                     {
-                        var sd = sObj as IDictionary<string, object>;
-                        var ctrls = sd != null ? sd["controls"] as IList<object> : null;
-                        if (ctrls == null) continue;
-                        foreach (var cObj in ctrls)
+                        var td = tObj as IDictionary<string, object>;
+                        var secs = td != null ? td["sections"] as IList<object> : null;
+                        if (secs == null) continue;
+                        var tabOrderPairs = new List<KeyValuePair<IDictionary<string, object>, int>>();
+                        foreach (var sObj in secs)
                         {
-                            var cd = cObj as IDictionary<string, object>;
-                            if (cd == null) continue;
-                            string cid = (string)cd["id"];
-                            RowCard rc;
-                            if (_renderedControls.TryGetValue(cid, out rc) || _hostingControls.TryGetValue(cid, out rc))
+                            var sd = sObj as IDictionary<string, object>;
+                            var ctrls = sd != null ? sd["controls"] as IList<object> : null;
+                            if (ctrls == null) continue;
+                            foreach (var cObj in ctrls)
                             {
-                                bool effVis = (bool)td["visible"] && (bool)sd["visible"] && rc.DesiredVisible;
-                                cd["visible"] = effVis;
-                                cd["enabled"] = rc.Enabled;
-                                cd["tabOrder"] = (effVis && rc.FocusTarget.TabStop) ? (object)(long)rc.FocusTarget.TabIndex : -1L;
-                                cd["accessibleLabel"] = rc.VerifiedAccessibleLabel;
-                                cd["accessibleDescription"] = rc.VerifiedAccessibleDescription;
+                                var cd = cObj as IDictionary<string, object>;
+                                if (cd == null) continue;
+                                string cid = (string)cd["id"];
+                                RowCard rc;
+                                if (_renderedControls.TryGetValue(cid, out rc) || _hostingControls.TryGetValue(cid, out rc))
+                                {
+                                    bool effVis = (bool)td["visible"] && (bool)sd["visible"] && rc.DesiredVisible;
+                                    cd["visible"] = effVis;
+                                    cd["enabled"] = rc.Enabled;
+                                    cd["tabOrder"] = -1L;
+                                    if (effVis && rc.FocusTarget.TabStop)
+                                        tabOrderPairs.Add(new KeyValuePair<IDictionary<string, object>, int>(cd, rc.FocusTarget.TabIndex));
+                                    cd["accessibleLabel"] = rc.VerifiedAccessibleLabel;
+                                    cd["accessibleDescription"] = rc.VerifiedAccessibleDescription;
+                                }
                             }
                         }
+                        var indexed = new List<int>();
+                        for (int i = 0; i < tabOrderPairs.Count; i++) indexed.Add(i);
+                        indexed.Sort((a, b) =>
+                        {
+                            int cmp = tabOrderPairs[a].Value.CompareTo(tabOrderPairs[b].Value);
+                            return cmp != 0 ? cmp : a.CompareTo(b);
+                        });
+                        for (int i = 0; i < indexed.Count; i++)
+                            tabOrderPairs[indexed[i]].Key["tabOrder"] = (long)i;
                     }
+                }
+                finally
+                {
+                    _forceExpandAllSections = prevForce;
+                    foreach (var kv in _tabPages) LayoutPage(kv.Value, kv.Key);
                 }
             }
             return tree;
@@ -2668,66 +2753,75 @@ namespace Psylaunch.Shell
             var problems = new List<string>();
             var origSize = Size;
             var origPage = _activePage;
+            bool prevForce = _forceExpandAllSections;
+            _forceExpandAllSections = true;
             var pages = new List<string> { "home" };
             foreach (var tab in _manifest.Tabs) if (_session.IsVisible(tab.VisibleWhen)) pages.Add(tab.Id);
 
-            foreach (var testSize in new[] { MinimumSize, origSize })
+            try
             {
-                Size = testSize;
-                PerformLayout();
-                LayoutChrome();
-                foreach (var pageId in pages)
+                foreach (var testSize in new[] { MinimumSize, origSize })
                 {
-                    ShowPage(pageId);
-                    Application.DoEvents();
-                    if (pageId == "home")
+                    Size = testSize;
+                    PerformLayout();
+                    LayoutChrome();
+                    foreach (var pageId in pages)
                     {
-                        var visibleHome = new List<Control>();
-                        foreach (Control c in _homePanel.Controls) if (c.Visible) visibleHome.Add(c);
-                        for (int i = 0; i < visibleHome.Count; i++)
+                        ShowPage(pageId);
+                        Application.DoEvents();
+                        if (pageId == "home")
                         {
-                            if (visibleHome[i].Right > _homePanel.ClientSize.Width + 2 || visibleHome[i].Left < -2)
-                                problems.Add("home at " + testSize + ": control sticks out horizontally: " + visibleHome[i].Text);
-                            for (int j = i + 1; j < visibleHome.Count; j++)
-                                if (visibleHome[i].Bounds.IntersectsWith(visibleHome[j].Bounds))
-                                    problems.Add("home at " + testSize + ": overlapping controls " + visibleHome[i].Text + " / " + visibleHome[j].Text);
-                        }
-                    }
-                    else
-                    {
-                        List<KeyValuePair<InkLabel, List<RowCard>>> sections;
-                        if (!_tabSections.TryGetValue(pageId, out sections)) continue;
-                        foreach (var sec in sections)
-                        {
-                            foreach (var card in sec.Value)
+                            var visibleHome = new List<Control>();
+                            foreach (Control c in _homePanel.Controls) if (c.Visible) visibleHome.Add(c);
+                            for (int i = 0; i < visibleHome.Count; i++)
                             {
-                                if (!card.Visible) continue;
-                                var inside = card.ClientRectangle;
-                                var visChildren = new List<Control>();
-                                foreach (Control c in card.Controls) if (c.Visible) visChildren.Add(c);
-                                for (int i = 0; i < visChildren.Count; i++)
+                                if (visibleHome[i].Right > _homePanel.ClientSize.Width + 2 || visibleHome[i].Left < -2)
+                                    problems.Add("home at " + testSize + ": control sticks out horizontally: " + visibleHome[i].Text);
+                                for (int j = i + 1; j < visibleHome.Count; j++)
+                                    if (visibleHome[i].Bounds.IntersectsWith(visibleHome[j].Bounds))
+                                        problems.Add("home at " + testSize + ": overlapping controls " + visibleHome[i].Text + " / " + visibleHome[j].Text);
+                            }
+                        }
+                        else
+                        {
+                            List<KeyValuePair<Control, List<RowCard>>> sections;
+                            if (!_tabSections.TryGetValue(pageId, out sections)) continue;
+                            foreach (var sec in sections)
+                            {
+                                foreach (var card in sec.Value)
                                 {
-                                    var ch = visChildren[i];
-                                    if (!inside.Contains(ch.Bounds))
-                                        problems.Add(pageId + " at " + testSize + ": control '" + ch.Text + "' overflows card '" + card.Binding.Id + "'");
-                                    var lbl = ch as InkLabel;
-                                    if (lbl != null && !string.IsNullOrEmpty(lbl.Text))
+                                    if (!card.Visible) continue;
+                                    var inside = card.ClientRectangle;
+                                    var visChildren = new List<Control>();
+                                    foreach (Control c in card.Controls) if (c.Visible) visChildren.Add(c);
+                                    for (int i = 0; i < visChildren.Count; i++)
                                     {
-                                        int needed = RowCard.MeasureTextHeight(lbl.Text, lbl.Font, lbl.Width);
-                                        if (needed > lbl.Height + 6)
-                                            problems.Add(pageId + " at " + testSize + ": label clipped in '" + card.Binding.Id + "' (" + needed + " > " + lbl.Height + ")");
+                                        var ch = visChildren[i];
+                                        if (!inside.Contains(ch.Bounds))
+                                            problems.Add(pageId + " at " + testSize + ": control '" + ch.Text + "' overflows card '" + card.Binding.Id + "'");
+                                        var lbl = ch as InkLabel;
+                                        if (lbl != null && !string.IsNullOrEmpty(lbl.Text))
+                                        {
+                                            int needed = RowCard.MeasureTextHeight(lbl.Text, lbl.Font, lbl.Width);
+                                            if (needed > lbl.Height + 6)
+                                                problems.Add(pageId + " at " + testSize + ": label clipped in '" + card.Binding.Id + "' (" + needed + " > " + lbl.Height + ")");
+                                        }
+                                        for (int j = i + 1; j < visChildren.Count; j++)
+                                            if (ch.Bounds.IntersectsWith(visChildren[j].Bounds))
+                                                problems.Add(pageId + " at " + testSize + ": overlap inside card '" + card.Binding.Id + "'");
                                     }
-                                    for (int j = i + 1; j < visChildren.Count; j++)
-                                        if (ch.Bounds.IntersectsWith(visChildren[j].Bounds))
-                                            problems.Add(pageId + " at " + testSize + ": overlap inside card '" + card.Binding.Id + "'");
                                 }
                             }
                         }
                     }
                 }
             }
-            Size = origSize;
-            ShowPage(origPage);
+            finally
+            {
+                _forceExpandAllSections = prevForce;
+                Size = origSize;
+                ShowPage(origPage);
+            }
             return problems;
         }
 

@@ -220,6 +220,9 @@
     "ui.browser.empty_online": "No online games found.",
     "ui.browser.empty_local": "No local network games found.",
     "ui.subtitle_preview.off": "Subtitles are turned off",
+    "ui.section.expand": "Expand {title}",
+    "ui.section.collapse": "Collapse {title}",
+    "ui.radial_preview.off": "Weapon wheel is turned off",
     "ui.launch.already_running": "The game is already running.",
     "ui.launch.exited_nonzero": "Game exited unexpectedly (code {code}).",
     "ui.launch.exited_failed": "Game exited with an error: {reason}",
@@ -420,9 +423,9 @@
       "keywords": ["gyro", "motion", "lean", "aim", "dualsense", "dualshock", "switch"]
     },
     "std.controls.controller_gyro_mode.off": "Off",
-    "std.controls.controller_gyro_mode.lean": "Lean",
-    "std.controls.controller_gyro_mode.aim": "Aim",
-    "std.controls.controller_gyro_mode.aim_trigger": "Aim while holding trigger",
+    "std.controls.controller_gyro_mode.lean": "Gyro lean",
+    "std.controls.controller_gyro_mode.aim": "Gyro aim",
+    "std.controls.controller_gyro_mode.aim_trigger": "Gyro aim (hold LT/L2)",
     "std.controls.controller_gyro_sensitivity.title": {
       "text": "Gyro Sensitivity",
       "keywords": ["gyro", "motion", "sensitivity", "aim", "tilt"]
@@ -430,6 +433,19 @@
     "std.controls.controller_gyro_invert.title": {
       "text": "Invert Gyro",
       "keywords": ["gyro", "motion", "invert", "reverse"]
+    },
+    "std.controls.section_gyro.title": "Gyro Settings",
+    "std.controls.section_gyro.subtitle": "Motion aiming and leaning for DualSense, DualShock 4, and Switch Pro controllers.",
+    "std.controls.section_gamepad_bindings.title": "Gamepad Bindings",
+    "std.controls.section_gamepad_bindings.subtitle": "Custom button actions, touchpad zones, and radial weapon wheel.",
+    "std.controls.controller_weapon_wheel.title": {
+      "text": "Weapon Wheel Button",
+      "keywords": ["radial", "weapon wheel", "quick select", "ring", "gamepad"]
+    },
+    "std.controls.controller_weapon_wheel.subtitle": "Hold this button and tilt the right stick to select a slot from the radial wheel.",
+    "std.controls.radial_wheel_preview.title": {
+      "text": "Weapon Wheel Preview",
+      "keywords": ["radial", "weapon wheel", "preview"]
     },
     "std.controls.controller_touchpad_mode.title": {
       "text": "Touchpad Mode",
@@ -861,6 +877,33 @@
         { "value": "dpad_left", "labelKey": "std.controls.touchpad_button.dpad_left" },
         { "value": "dpad_right", "labelKey": "std.controls.touchpad_button.dpad_right" }
       ]
+    },
+    "std.controls.controller_weapon_wheel": {
+      "type": "choice",
+      "titleKey": "std.controls.controller_weapon_wheel.title",
+      "subtitleKey": "std.controls.controller_weapon_wheel.subtitle",
+      "default": "none",
+      "requiresBind": true,
+      "choices": [
+        { "value": "none", "labelKey": "std.controls.controller_gyro_mode.off" },
+        { "value": "south", "labelKey": "std.controls.touchpad_button.south" },
+        { "value": "east", "labelKey": "std.controls.touchpad_button.east" },
+        { "value": "west", "labelKey": "std.controls.touchpad_button.west" },
+        { "value": "north", "labelKey": "std.controls.touchpad_button.north" },
+        { "value": "l1", "labelKey": "std.controls.touchpad_button.l1" },
+        { "value": "r1", "labelKey": "std.controls.touchpad_button.r1" },
+        { "value": "r3", "labelKey": "std.controls.touchpad_button.r3" },
+        { "value": "select", "labelKey": "std.controls.touchpad_button.select" },
+        { "value": "dpad_up", "labelKey": "std.controls.touchpad_button.dpad_up" },
+        { "value": "dpad_down", "labelKey": "std.controls.touchpad_button.dpad_down" },
+        { "value": "dpad_left", "labelKey": "std.controls.touchpad_button.dpad_left" },
+        { "value": "dpad_right", "labelKey": "std.controls.touchpad_button.dpad_right" }
+      ]
+    },
+    "std.controls.radial_wheel_preview": {
+      "type": "radial_wheel_preview",
+      "titleKey": "std.controls.radial_wheel_preview.title",
+      "requiresBind": false
     },
     "std.launcher.appearance": {
       "type": "segmented",

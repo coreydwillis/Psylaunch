@@ -1867,6 +1867,119 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertIsNotNone(redir)
             self.assertFalse(redir.has_header("Authorization"))
 
+    def test_gyro_imu_radial_and_modal_cancel(self) -> None:
+        import struct
+        from psylaunch_core.controller_nav import (
+            ControllerNavProcessor,
+            ControllerState,
+            GyroMotionProcessor,
+            RadialWheelSelector,
+            parse_nintendo_imu,
+            parse_sony_imu,
+        )
+
+        # 1. Gyro resting-bias re-learning and deadzone
+        gyro = GyroMotionProcessor()
+        for _ in range(4):
+            gyro.update(18.0 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        self.assertFalse(gyro.bias_ready)
+
+        gyro.update(5.4 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        gyro.update(5.4 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        self.assertTrue(gyro.bias_ready)
+        self.assertAlmostEqual(gyro.bias_dps[0], 5.4, places=3)
+
+        for _ in range(10):
+            gyro.update(-3.2 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        self.assertLess(gyro.bias_dps[0], 0.0)
+        self.assertGreater(gyro.bias_dps[0], -3.5)
+
+        gyro.reset()
+        for _ in range(3):
+            gyro.update(0.0, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        gyro.take_aim_delta()
+        for _ in range(20):
+            gyro.update(10.0 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        self.assertAlmostEqual(gyro.bias_dps[0], 0.0, places=3)
+
+        gyro.reset()
+        for _ in range(3):
+            gyro.update(0.0, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        gyro.take_aim_delta()
+        for _ in range(5):
+            gyro.update(0.65 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        yaw, pitch = gyro.take_aim_delta()
+        self.assertEqual(yaw, 0.0)
+        self.assertEqual(pitch, 0.0)
+        for _ in range(5):
+            gyro.update(1.5 * GyroMotionProcessor.COUNTS_PER_DPS, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02)
+        yaw2, pitch2 = gyro.take_aim_delta()
+        self.assertEqual(yaw2, 0.0)
+        self.assertGreater(pitch2, 0.12)
+
+        # 2. Sony (DS4 USB/BT, DualSense USB/BT) and Switch Pro 0x30 IMU parsers
+        def _pack_triplet(buf: bytearray, off: int, x: int, y: int, z: int) -> None:
+            struct.pack_into("<hhh", buf, off, x, y, z)
+
+        ds4_usb = bytearray(64)
+        ds4_usb[0] = 0x01
+        _pack_triplet(ds4_usb, 13, 10, -20, 30)
+        _pack_triplet(ds4_usb, 19, 100, -200, 300)
+        self.assertEqual(parse_sony_imu(ds4_usb, is_dualsense=False, is_bt=False), ((10, -20, 30), (100, -200, 300)))
+
+        ds4_bt = bytearray(78)
+        ds4_bt[0] = 0x11
+        _pack_triplet(ds4_bt, 15, 11, -21, 31)
+        _pack_triplet(ds4_bt, 21, 101, -201, 301)
+        self.assertEqual(parse_sony_imu(ds4_bt, is_dualsense=False, is_bt=True), ((11, -21, 31), (101, -201, 301)))
+
+        ds_usb = bytearray(64)
+        ds_usb[0] = 0x01
+        _pack_triplet(ds_usb, 16, 12, -22, 32)
+        _pack_triplet(ds_usb, 22, 102, -202, 302)
+        self.assertEqual(parse_sony_imu(ds_usb, is_dualsense=True, is_bt=False), ((12, -22, 32), (102, -202, 302)))
+
+        ds_bt = bytearray(78)
+        ds_bt[0] = 0x31
+        _pack_triplet(ds_bt, 17, 13, -23, 33)
+        _pack_triplet(ds_bt, 23, 103, -203, 303)
+        self.assertEqual(parse_sony_imu(ds_bt, is_dualsense=True, is_bt=True), ((13, -23, 33), (103, -203, 303)))
+
+        sw_30 = bytearray(49)
+        sw_30[0] = 0x30
+        _pack_triplet(sw_30, 13, 200, -300, 400)
+        _pack_triplet(sw_30, 19, -14, 24, -34)
+        self.assertEqual(parse_nintendo_imu(sw_30), ((-14, 24, -34), (200, -300, 400)))
+
+        # 3. ControllerNavProcessor select->back, is_cancel_input, sync_held_buttons
+        nav = ControllerNavProcessor()
+        st_sel = ControllerState(connected=True, buttons=frozenset({"select"}), style="xbox")
+        self.assertEqual(nav.poll(st_sel, now_ms=100), ["back"])
+        self.assertTrue(ControllerNavProcessor.is_cancel_input("GamepadEast", style="xbox"))
+        self.assertTrue(ControllerNavProcessor.is_cancel_input("GamepadSelect", style="playstation"))
+        self.assertFalse(ControllerNavProcessor.is_cancel_input("GamepadSouth", style="xbox"))
+        self.assertTrue(ControllerNavProcessor.is_cancel_input("GamepadSouth", style="nintendo", nintendo_confirm_east=True))
+        self.assertFalse(ControllerNavProcessor.is_cancel_input("GamepadEast", style="nintendo", nintendo_confirm_east=True))
+        self.assertTrue(ControllerNavProcessor.is_cancel_input("GamepadEast", style="nintendo", nintendo_confirm_east=False))
+
+        nav.reset()
+        held_b = ControllerState(connected=True, buttons=frozenset({"b"}), style="xbox")
+        nav.sync_held_buttons(held_b)
+        self.assertEqual(nav.poll(held_b, now_ms=200), [])
+        self.assertEqual(nav.poll(ControllerState(connected=True, buttons=frozenset(), style="xbox"), now_ms=250), [])
+        self.assertEqual(nav.poll(held_b, now_ms=300), ["back"])
+
+        # 4. RadialWheelSelector deadzone, 8 slots, hold->point->release
+        wheel = RadialWheelSelector(slot_count=8, deadzone=0.5)
+        self.assertEqual(RadialWheelSelector.slot_for_stick(0.2, 0.2), -1)
+        dirs = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)]
+        for expected, (rx, ry) in enumerate(dirs):
+            self.assertEqual(RadialWheelSelector.slot_for_stick(rx, ry), expected)
+        self.assertEqual(wheel.update(True, 0.0, 0.0), -1)
+        self.assertEqual(wheel.update(True, 1.0, 1.0), -1)
+        self.assertEqual(wheel.update(False, 0.0, 0.0), 1)
+        self.assertEqual(wheel.update(False, 0.0, 0.0), -1)
+
 
 if __name__ == "__main__":
     unittest.main()

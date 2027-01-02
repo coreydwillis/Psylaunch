@@ -49,6 +49,8 @@ final class LauncherViewModel: ObservableObject {
     @Published var browserAdvancedExpanded: Bool = false
     @Published var selectedLobbyKey: String? = nil
     @Published var directJoinText: String = ""
+    @Published var sectionExpandedOverrides: [String: Bool] = [:]
+    @Published var forceExpandAllSections: Bool = false
     var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
@@ -1143,7 +1145,18 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    func pollController() {
+    func isSectionExpanded(tabId: String, section: SectionSpec) -> Bool {
+        if forceExpandAllSections || !section.collapsible { return true }
+        let key = "\(tabId):\(section.id)"
+        if let overrideVal = sectionExpandedOverrides[key] { return overrideVal }
+        return !section.defaultCollapsed
+    }
+
+    func setSectionExpanded(tabId: String, sectionId: String, expanded: Bool) {
+        sectionExpandedOverrides["\(tabId):\(sectionId)"] = expanded
+    }
+
+    func currentControllerState() -> ControllerState {
         let controllers = GCController.controllers()
         var buttons = Set<String>()
         var lx = 0.0
@@ -1184,7 +1197,15 @@ final class LauncherViewModel: ObservableObject {
             if abs(sx) > abs(lx) { lx = sx }
             if abs(sy) > abs(ly) { ly = sy }
         }
-        let state = ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: connected ? style : "none", deviceName: devName)
+        return ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: connected ? style : "none", deviceName: devName)
+    }
+
+    func syncControllerAfterCapture() {
+        padNav.syncHeldButtons(state: currentControllerState())
+    }
+
+    func pollController() {
+        let state = currentControllerState()
         _ = injectControllerState(state)
     }
 

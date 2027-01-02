@@ -318,7 +318,7 @@ class MockConsumerContractTests(unittest.TestCase):
                         for c in s["controls"]
                         if c["visible"]
                     ]
-                    self.assertEqual(controller_orders, [0, 1, 2, 3])
+                    self.assertEqual(controller_orders, list(range(12)))
                     mods_orders = [
                         c["tabOrder"]
                         for s in tabs_by_id["mods"]["sections"]

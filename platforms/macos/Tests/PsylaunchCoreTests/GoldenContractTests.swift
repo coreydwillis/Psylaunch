@@ -2358,4 +2358,129 @@ final class GoldenContractTests: XCTestCase {
         RunningGameTracker.clearGameRecord(dataDir: dataDir, pid: sleepPid)
         XCTAssertEqual(RunningGameTracker.readRecordedBundleId(dataDir: dataDir), "")
     }
+
+    func testGyroImuRadialAndModalCancel() {
+        // 1. Gyro resting-bias re-learning and deadzone
+        let gyro = GyroMotionProcessor()
+        for _ in 0..<4 {
+            gyro.update(gx: 18.0 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        XCTAssertFalse(gyro.biasReady)
+
+        gyro.update(gx: 5.4 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        gyro.update(gx: 5.4 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        XCTAssertTrue(gyro.biasReady)
+        XCTAssertEqual(gyro.biasDps[0], 5.4, accuracy: 0.001)
+
+        for _ in 0..<10 {
+            gyro.update(gx: -3.2 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        XCTAssertLessThan(gyro.biasDps[0], 0.0)
+        XCTAssertGreaterThan(gyro.biasDps[0], -3.5)
+
+        gyro.reset()
+        for _ in 0..<3 {
+            gyro.update(gx: 0.0, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        _ = gyro.takeAimDelta()
+        for _ in 0..<20 {
+            gyro.update(gx: 10.0 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        XCTAssertEqual(gyro.biasDps[0], 0.0, accuracy: 0.001)
+
+        gyro.reset()
+        for _ in 0..<3 {
+            gyro.update(gx: 0.0, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        _ = gyro.takeAimDelta()
+        for _ in 0..<5 {
+            gyro.update(gx: 0.65 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        let dz = gyro.takeAimDelta()
+        XCTAssertEqual(dz.yawDeg, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(dz.pitchDeg, 0.0, accuracy: 0.0001)
+        for _ in 0..<5 {
+            gyro.update(gx: 1.5 * GyroMotionProcessor.countsPerDps, gy: 0.0, gz: 0.0, ax: 0.0, ay: 0.0, az: 4096.0, dt: 0.02)
+        }
+        let moved = gyro.takeAimDelta()
+        XCTAssertEqual(moved.yawDeg, 0.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(moved.pitchDeg, 0.12)
+
+        // 2. Sony & Switch Pro IMU parsers
+        func packTriplet(_ buf: inout [UInt8], offset: Int, _ x: Int16, _ y: Int16, _ z: Int16) {
+            let vals: [Int16] = [x, y, z]
+            for (i, v) in vals.enumerated() {
+                let u = UInt16(bitPattern: v)
+                buf[offset + i * 2] = UInt8(u & 0xFF)
+                buf[offset + i * 2 + 1] = UInt8((u >> 8) & 0xFF)
+            }
+        }
+
+        var ds4Usb = [UInt8](repeating: 0, count: 64)
+        ds4Usb[0] = 0x01
+        packTriplet(&ds4Usb, offset: 13, 10, -20, 30)
+        packTriplet(&ds4Usb, offset: 19, 100, -200, 300)
+        let r1 = ControllerImuParser.parseSonyImu(ds4Usb, isDualSense: false, isBluetooth: false)
+        XCTAssertEqual(r1?.gyro.0, 10); XCTAssertEqual(r1?.gyro.1, -20); XCTAssertEqual(r1?.gyro.2, 30)
+        XCTAssertEqual(r1?.accel.0, 100); XCTAssertEqual(r1?.accel.1, -200); XCTAssertEqual(r1?.accel.2, 300)
+
+        var ds4Bt = [UInt8](repeating: 0, count: 78)
+        ds4Bt[0] = 0x11
+        packTriplet(&ds4Bt, offset: 15, 11, -21, 31)
+        packTriplet(&ds4Bt, offset: 21, 101, -201, 301)
+        let r2 = ControllerImuParser.parseSonyImu(ds4Bt, isDualSense: false, isBluetooth: true)
+        XCTAssertEqual(r2?.gyro.0, 11); XCTAssertEqual(r2?.accel.2, 301)
+
+        var dsUsb = [UInt8](repeating: 0, count: 64)
+        dsUsb[0] = 0x01
+        packTriplet(&dsUsb, offset: 16, 12, -22, 32)
+        packTriplet(&dsUsb, offset: 22, 102, -202, 302)
+        let r3 = ControllerImuParser.parseSonyImu(dsUsb, isDualSense: true, isBluetooth: false)
+        XCTAssertEqual(r3?.gyro.1, -22); XCTAssertEqual(r3?.accel.1, -202)
+
+        var dsBt = [UInt8](repeating: 0, count: 78)
+        dsBt[0] = 0x31
+        packTriplet(&dsBt, offset: 17, 13, -23, 33)
+        packTriplet(&dsBt, offset: 23, 103, -203, 303)
+        let r4 = ControllerImuParser.parseSonyImu(dsBt, isDualSense: true, isBluetooth: true)
+        XCTAssertEqual(r4?.gyro.2, 33); XCTAssertEqual(r4?.accel.0, 103)
+
+        var sw30 = [UInt8](repeating: 0, count: 49)
+        sw30[0] = 0x30
+        packTriplet(&sw30, offset: 13, 200, -300, 400)
+        packTriplet(&sw30, offset: 19, -14, 24, -34)
+        let r5 = ControllerImuParser.parseNintendoImu(sw30)
+        XCTAssertEqual(r5?.gyro.0, -14); XCTAssertEqual(r5?.gyro.1, 24); XCTAssertEqual(r5?.gyro.2, -34)
+        XCTAssertEqual(r5?.accel.0, 200); XCTAssertEqual(r5?.accel.1, -300); XCTAssertEqual(r5?.accel.2, 400)
+
+        // 3. select->back, isCancelInput, syncHeldButtons
+        let nav = ControllerNavProcessor()
+        let stSel = ControllerState(connected: true, buttons: ["select"], style: "xbox")
+        XCTAssertEqual(nav.poll(state: stSel, nowMs: 100), [.back])
+        XCTAssertTrue(ControllerNavProcessor.isCancelInput("GamepadEast", style: "xbox"))
+        XCTAssertTrue(ControllerNavProcessor.isCancelInput("GamepadSelect", style: "playstation"))
+        XCTAssertFalse(ControllerNavProcessor.isCancelInput("GamepadSouth", style: "xbox"))
+        XCTAssertTrue(ControllerNavProcessor.isCancelInput("GamepadSouth", style: "nintendo", nintendoConfirmEast: true))
+        XCTAssertFalse(ControllerNavProcessor.isCancelInput("GamepadEast", style: "nintendo", nintendoConfirmEast: true))
+        XCTAssertTrue(ControllerNavProcessor.isCancelInput("GamepadEast", style: "nintendo", nintendoConfirmEast: false))
+
+        nav.reset()
+        let heldB = ControllerState(connected: true, buttons: ["b"], style: "xbox")
+        nav.syncHeldButtons(state: heldB)
+        XCTAssertEqual(nav.poll(state: heldB, nowMs: 200), [])
+        XCTAssertEqual(nav.poll(state: ControllerState(connected: true, buttons: [], style: "xbox"), nowMs: 250), [])
+        XCTAssertEqual(nav.poll(state: heldB, nowMs: 300), [.back])
+
+        // 4. RadialWheelSelector
+        let wheel = RadialWheelSelector(slotCount: 8, deadzone: 0.5)
+        XCTAssertEqual(RadialWheelSelector.slotForStick(rx: 0.2, ry: 0.2), -1)
+        let dirs: [(Double, Double)] = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)]
+        for (expected, (rx, ry)) in dirs.enumerated() {
+            XCTAssertEqual(RadialWheelSelector.slotForStick(rx: rx, ry: ry), expected)
+        }
+        XCTAssertEqual(wheel.update(held: true, rx: 0, ry: 0), -1)
+        XCTAssertEqual(wheel.update(held: true, rx: 1, ry: 1), -1)
+        XCTAssertEqual(wheel.update(held: false, rx: 0, ry: 0), 1)
+        XCTAssertEqual(wheel.update(held: false, rx: 0, ry: 0), -1)
+    }
 }

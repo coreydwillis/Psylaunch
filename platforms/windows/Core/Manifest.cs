@@ -97,6 +97,8 @@ namespace Psylaunch
         public string Subtitle { get; set; }
         public IDictionary<string, object> VisibleWhen { get; set; }
         public List<ControlSpec> Controls { get; set; }
+        public bool Collapsible { get; set; }
+        public bool DefaultCollapsed { get; set; }
     }
 
     public sealed class TabSpec
@@ -1176,6 +1178,9 @@ namespace Psylaunch
                             controlsById[spec.Id] = spec;
                         }
 
+                        object colRaw, defColRaw;
+                        bool isCollapsible = rawSec.TryGetValue("collapsible", out colRaw) && colRaw is bool && (bool)colRaw;
+                        bool isDefaultCollapsed = isCollapsible && rawSec.TryGetValue("defaultCollapsed", out defColRaw) && defColRaw is bool && (bool)defColRaw;
                         sections.Add(new SectionSpec
                         {
                             Id = GetString(rawSec, "id"),
@@ -1183,6 +1188,8 @@ namespace Psylaunch
                             Subtitle = secSub,
                             VisibleWhen = GetDict(rawSec, "visibleWhen"),
                             Controls = controls,
+                            Collapsible = isCollapsible,
+                            DefaultCollapsed = isDefaultCollapsed,
                         });
                     }
                 }

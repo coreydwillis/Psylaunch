@@ -85,7 +85,7 @@ public enum UITreeBuilder {
             return 0
         case "text", "info_row":
             return raw.flatMap { $0 is NSNull ? nil : String(describing: $0) } ?? ""
-        case "subtitle_preview":
+        case "subtitle_preview", "radial_wheel_preview":
             return ""
         case "rebind_table":
             if let d = raw as? [String: Any] { return d }
@@ -129,7 +129,7 @@ public enum UITreeBuilder {
             return "\(numStr) \(unit)"
         case "text", "info_row":
             return value is NSNull ? "" : String(describing: value)
-        case "subtitle_preview":
+        case "subtitle_preview", "radial_wheel_preview":
             return ""
         case "secret":
             if let s = value as? String, !s.isEmpty { return "********" }
@@ -497,6 +497,8 @@ public enum UITreeBuilder {
                         "title": sec.title,
                         "subtitle": sec.subtitle,
                         "visible": tabVis && sec.visible,
+                        "collapsible": false,
+                        "defaultCollapsed": false,
                         "controls": ctrlsOut,
                     ])
                 }
@@ -571,6 +573,8 @@ public enum UITreeBuilder {
                         "title": browserTitle,
                         "subtitle": "",
                         "visible": true,
+                        "collapsible": false,
+                        "defaultCollapsed": false,
                         "controls": ctrlsOut,
                     ])
                 }
@@ -611,6 +615,8 @@ public enum UITreeBuilder {
                         "title": sec.title,
                         "subtitle": sec.subtitle,
                         "visible": secVis,
+                        "collapsible": sec.collapsible,
+                        "defaultCollapsed": sec.defaultCollapsed,
                         "controls": ctrlsOut,
                     ])
                 }

@@ -127,6 +127,8 @@ class SectionSpec:
     subtitle: str
     visible_when: dict[str, Any] | None
     controls: tuple[ControlSpec, ...]
+    collapsible: bool = False
+    default_collapsed: bool = False
 
 
 @dataclass(frozen=True)
@@ -855,6 +857,8 @@ def load_manifest(
                 )
                 controls.append(spec)
                 controls_by_id[spec.id] = spec
+            is_collapsible = bool(raw_sec.get("collapsible") is True)
+            is_default_collapsed = bool(raw_sec.get("defaultCollapsed") is True) if is_collapsible else False
             sections.append(
                 SectionSpec(
                     id=str(raw_sec["id"]),
@@ -862,6 +866,8 @@ def load_manifest(
                     subtitle=sec_sub,
                     visible_when=raw_sec.get("visibleWhen"),
                     controls=tuple(controls),
+                    collapsible=is_collapsible,
+                    default_collapsed=is_default_collapsed,
                 )
             )
         tabs.append(

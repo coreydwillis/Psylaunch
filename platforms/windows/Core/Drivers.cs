@@ -1856,7 +1856,7 @@ namespace Psylaunch
                 {
                     if (!ctrl.HasDefault && ctrl.Type != "text" && ctrl.Type != "secret" && ctrl.Type != "ordered_list" && ctrl.Type != "rebind_table" && ctrl.Type != "controller_diagram")
                         continue;
-                    if (ctrl.Type == "action_row" || ctrl.Type == "info_row" || ctrl.Type == "subtitle_preview") continue;
+                    if (ctrl.Type == "action_row" || ctrl.Type == "info_row" || ctrl.Type == "subtitle_preview" || ctrl.Type == "radial_wheel_preview") continue;
                     object defVal = ctrl.DefaultValue;
                     if (ctrl.Type == "rebind_table" && ctrl.Actions != null && ctrl.Actions.Count > 0)
                     {
@@ -1966,7 +1966,7 @@ namespace Psylaunch
             foreach (var kv in Manifest.ControlsById)
             {
                 if (kv.Value.Type == "secret" && !includeSecrets) continue;
-                if (kv.Value.Type == "action_row" || kv.Value.Type == "info_row" || kv.Value.Type == "subtitle_preview") continue;
+                if (kv.Value.Type == "action_row" || kv.Value.Type == "info_row" || kv.Value.Type == "subtitle_preview" || kv.Value.Type == "radial_wheel_preview") continue;
                 snap[kv.Key] = GetValue(kv.Key);
             }
             return snap;

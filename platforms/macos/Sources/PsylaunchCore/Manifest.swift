@@ -194,6 +194,26 @@ public struct SectionSpec {
     public let subtitle: String
     public let visibleWhen: [String: Any]?
     public let controls: [ControlSpec]
+    public let collapsible: Bool
+    public let defaultCollapsed: Bool
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String,
+        visibleWhen: [String: Any]?,
+        controls: [ControlSpec],
+        collapsible: Bool = false,
+        defaultCollapsed: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.visibleWhen = visibleWhen
+        self.controls = controls
+        self.collapsible = collapsible
+        self.defaultCollapsed = defaultCollapsed
+    }
 }
 
 public struct TabSpec {
@@ -926,12 +946,16 @@ public enum ManifestLoader {
                     controlsById[spec.id] = spec
                 }
 
+                let isCollapsible = (rawSec["collapsible"] as? Bool) == true
+                let isDefaultCollapsed = isCollapsible && ((rawSec["defaultCollapsed"] as? Bool) == true)
                 sections.append(SectionSpec(
                     id: (rawSec["id"] as? String) ?? "",
                     title: secTitle,
                     subtitle: secSub,
                     visibleWhen: rawSec["visibleWhen"] as? [String: Any],
-                    controls: controls
+                    controls: controls,
+                    collapsible: isCollapsible,
+                    defaultCollapsed: isDefaultCollapsed
                 ))
             }
 

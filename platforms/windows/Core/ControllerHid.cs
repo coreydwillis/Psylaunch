@@ -175,7 +175,7 @@ namespace Psylaunch
             if ((b1 & 0x02) != 0) { r.NavButtons.Add("rb"); r.CanonicalButtons.Add("GamepadR1"); }
             if ((b1 & 0x04) != 0) r.CanonicalButtons.Add("GamepadL2");
             if ((b1 & 0x08) != 0) r.CanonicalButtons.Add("GamepadR2");
-            if ((b1 & 0x10) != 0) r.CanonicalButtons.Add("GamepadSelect");     // Share / Create
+            if ((b1 & 0x10) != 0) { r.NavButtons.Add("select"); r.CanonicalButtons.Add("GamepadSelect"); } // Share / Create
             if ((b1 & 0x20) != 0) { r.NavButtons.Add("start"); r.CanonicalButtons.Add("GamepadStart"); } // Options
             if ((b1 & 0x40) != 0) r.CanonicalButtons.Add("GamepadL3");
             if ((b1 & 0x80) != 0) r.CanonicalButtons.Add("GamepadR3");
@@ -210,7 +210,7 @@ namespace Psylaunch
                 if ((b1 & 0x20) != 0) { r.NavButtons.Add("rb"); r.CanonicalButtons.Add("GamepadR1"); }   // R
                 if ((b1 & 0x40) != 0) r.CanonicalButtons.Add("GamepadL2");                               // ZL
                 if ((b1 & 0x80) != 0) r.CanonicalButtons.Add("GamepadR2");                               // ZR
-                if ((b2 & 0x01) != 0) r.CanonicalButtons.Add("GamepadSelect");                           // Minus
+                if ((b2 & 0x01) != 0) { r.NavButtons.Add("select"); r.CanonicalButtons.Add("GamepadSelect"); } // Minus
                 if ((b2 & 0x02) != 0) { r.NavButtons.Add("start"); r.CanonicalButtons.Add("GamepadStart"); } // Plus
                 if ((b2 & 0x04) != 0) r.CanonicalButtons.Add("GamepadL3");                               // LS
                 if ((b2 & 0x08) != 0) r.CanonicalButtons.Add("GamepadR3");                               // RS
@@ -244,7 +244,7 @@ namespace Psylaunch
                 if ((br & 0x08) != 0) { r.NavButtons.Add("b"); r.CanonicalButtons.Add("GamepadEast"); }  // A (right)
                 if ((br & 0x40) != 0) { r.NavButtons.Add("rb"); r.CanonicalButtons.Add("GamepadR1"); }   // R
                 if ((br & 0x80) != 0) r.CanonicalButtons.Add("GamepadR2");                               // ZR
-                if ((bs & 0x01) != 0) r.CanonicalButtons.Add("GamepadSelect");                           // Minus
+                if ((bs & 0x01) != 0) { r.NavButtons.Add("select"); r.CanonicalButtons.Add("GamepadSelect"); } // Minus
                 if ((bs & 0x02) != 0) { r.NavButtons.Add("start"); r.CanonicalButtons.Add("GamepadStart"); } // Plus
                 if ((bs & 0x04) != 0) r.CanonicalButtons.Add("GamepadR3");                               // RS
                 if ((bs & 0x08) != 0) r.CanonicalButtons.Add("GamepadL3");                               // LS
@@ -259,6 +259,53 @@ namespace Psylaunch
             }
 
             return false;
+        }
+
+        static int ReadInt16LE(byte[] buf, int off)
+        {
+            return (short)(ushort)(buf[off] | (buf[off + 1] << 8));
+        }
+
+        public static bool TryParseSonyImu(byte[] buf, int len, bool isDualSense, bool isBluetooth, out int[] gyro, out int[] accel)
+        {
+            gyro = null;
+            accel = null;
+            if (buf == null || len < 1) return false;
+            int gOff;
+            int aOff;
+            if (isDualSense)
+            {
+                int hdr;
+                if (buf[0] == 0x01 && !isBluetooth && len >= 11) hdr = 1;
+                else if (buf[0] == 0x31) hdr = 2;
+                else return false;
+                if (len < hdr + 27) return false;
+                gOff = hdr + 15;
+                aOff = hdr + 21;
+            }
+            else
+            {
+                int hdr;
+                if (buf[0] == 0x01 && !isBluetooth) hdr = 1;
+                else if (buf[0] == 0x11) hdr = 3;
+                else return false;
+                if (len < hdr + 24) return false;
+                gOff = hdr + 12;
+                aOff = hdr + 18;
+            }
+            gyro = new[] { ReadInt16LE(buf, gOff), ReadInt16LE(buf, gOff + 2), ReadInt16LE(buf, gOff + 4) };
+            accel = new[] { ReadInt16LE(buf, aOff), ReadInt16LE(buf, aOff + 2), ReadInt16LE(buf, aOff + 4) };
+            return true;
+        }
+
+        public static bool TryParseNintendoImu(byte[] buf, int len, out int[] gyro, out int[] accel)
+        {
+            gyro = null;
+            accel = null;
+            if (buf == null || len < 25 || buf[0] != 0x30) return false;
+            accel = new[] { ReadInt16LE(buf, 13), ReadInt16LE(buf, 15), ReadInt16LE(buf, 17) };
+            gyro = new[] { ReadInt16LE(buf, 19), ReadInt16LE(buf, 21), ReadInt16LE(buf, 23) };
+            return true;
         }
 
         static float ClampUnit(float v)

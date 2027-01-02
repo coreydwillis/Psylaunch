@@ -596,6 +596,69 @@ class LinuxShellTests(unittest.TestCase):
             app.run([])
             self.assertEqual(ran, [True])
 
+    def test_collapsible_sections_and_search_expand(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk  # noqa: E402
+            from psylaunch_core import RuntimeSession, load_manifest  # noqa: E402
+            from psylaunch_gtk.window import PsylaunchWindow  # noqa: E402
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            mock_dcote = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "mock-dcote"
+            manifest = load_manifest(mock_dcote, platform="linux", environment="native")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="io.psylaunch.test.collapsible")
+            ran: list[bool] = []
+            errors: list[BaseException] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark", is_demo=True, enable_pad_poll=False)
+                try:
+                    gyro_exp = win._section_expanders["controller:controller_gyro"]
+                    pad_exp = win._section_expanders["controller:controller_gamepad_bindings"]
+                    self.assertFalse(gyro_exp.get_expanded())
+                    self.assertFalse(pad_exp.get_expanded())
+
+                    tree = win.build_verified_ui_tree()
+                    ctrl_tab = next(t for t in tree["tabs"] if t["id"] == "controller")
+                    secs = {s["id"]: s for s in ctrl_tab["sections"]}
+                    self.assertTrue(secs["controller_gyro"]["collapsible"])
+                    self.assertTrue(secs["controller_gyro"]["defaultCollapsed"])
+                    self.assertTrue(secs["controller_gamepad_bindings"]["collapsible"])
+                    self.assertTrue(secs["controller_gamepad_bindings"]["defaultCollapsed"])
+
+                    vis_orders = [c["tabOrder"] for s in ctrl_tab["sections"] for c in s["controls"] if c["visible"]]
+                    self.assertEqual(vis_orders, list(range(len(vis_orders))))
+
+                    self.assertFalse(gyro_exp.get_expanded())
+                    self.assertFalse(pad_exp.get_expanded())
+
+                    win._jump_to_hit("controller", "weapon_wheel", "controller_gamepad_bindings")
+                    self.assertTrue(pad_exp.get_expanded())
+                    ran.append(True)
+                except BaseException as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            if errors:
+                raise errors[0]
+            self.assertEqual(ran, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

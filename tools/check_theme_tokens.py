@@ -102,6 +102,23 @@ def validate_tokens(tokens_path: pathlib.Path = TOKENS_PATH) -> list[str]:
             ratio = contrast_ratio(fg, bg)
             if ratio < 3.0:
                 errors.append(f"{mode}: {fg_k} ({fg}) on {bg_k} ({bg}) UI contrast {ratio:.2f}:1 < 3.00:1")
+
+    radial = doc.get("radialWheel")
+    if isinstance(radial, dict):
+        radial_pairs = (
+            ("icon", "sectorBackground", 7.0),
+            ("selectedIcon", "selectedBackground", 7.0),
+            ("selectedBorder", "selectedBackground", 4.5),
+        )
+        for fg_k, bg_k, min_ratio in radial_pairs:
+            fg = radial.get(fg_k)
+            bg = radial.get(bg_k)
+            if not fg or not bg:
+                errors.append(f"radialWheel: missing color key {fg_k} or {bg_k}")
+                continue
+            ratio = contrast_ratio(fg, bg)
+            if ratio < min_ratio:
+                errors.append(f"radialWheel: {fg_k} ({fg}) on {bg_k} ({bg}) contrast {ratio:.2f}:1 < {min_ratio:.1f}:1")
     return errors
 
 

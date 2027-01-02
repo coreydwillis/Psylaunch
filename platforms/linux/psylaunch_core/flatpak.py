@@ -80,7 +80,7 @@ def install_flatpak_update(
     iface = f"{PORTAL}.UpdateMonitor"
     result: dict[str, Any] = {}
     sub_id: int | None = None
-    timeout_id: int | None = None
+    timeout_source: Any = None
     canceled = False
     try:
         bus = Gio.DBusConnection.new_for_address_sync(
@@ -117,7 +117,7 @@ def install_flatpak_update(
                 None,
             ).unpack()
 
-        def poll_cancel() -> bool:
+        def poll_cancel(_user_data: Any = None) -> bool:
             nonlocal canceled
             if cancel_event is not None and cancel_event.is_set():
                 canceled = True
@@ -125,22 +125,33 @@ def install_flatpak_update(
                 return False
             return True
 
-        monitor = call(
-            "/org/freedesktop/portal/Flatpak",
-            PORTAL,
-            "CreateUpdateMonitor",
-            GLib.Variant("(a{sv})", ({},)),
-        )[0]
-        sub_id = bus.signal_subscribe(PORTAL, iface, "Progress", monitor, None, Gio.DBusSignalFlags.NONE, on_signal)
-        bus.connect("closed", on_closed)
-        if cancel_event is not None:
-            timeout_id = GLib.timeout_add(150, poll_cancel)
-        call(monitor, iface, "Update", GLib.Variant("(sa{sv})", ("", {})))
-        loop.run()
+        def record_dbus_error(exc: Exception) -> None:
+            remote_name = ""
+            if Gio.DBusError.is_remote_error(exc):
+                remote_name = Gio.DBusError.get_remote_error(exc) or ""
+            result.update(status=FAILED, error=remote_name, error_message=str(exc))
+
+        try:
+            monitor = call(
+                "/org/freedesktop/portal/Flatpak",
+                PORTAL,
+                "CreateUpdateMonitor",
+                GLib.Variant("(a{sv})", ({},)),
+            )[0]
+            sub_id = bus.signal_subscribe(PORTAL, iface, "Progress", monitor, None, Gio.DBusSignalFlags.NONE, on_signal)
+            bus.connect("closed", on_closed)
+            if cancel_event is not None:
+                timeout_source = GLib.timeout_source_new(150)
+                timeout_source.set_callback(poll_cancel)
+                timeout_source.attach(context)
+            call(monitor, iface, "Update", GLib.Variant("(sa{sv})", ("", {})))
+            loop.run()
+        except GLib.Error as exc:
+            record_dbus_error(exc)
     finally:
-        if timeout_id is not None:
+        if timeout_source is not None:
             try:
-                GLib.source_remove(timeout_id)
+                timeout_source.destroy()
             except Exception:
                 pass
         if bus is not None and not bus.is_closed():

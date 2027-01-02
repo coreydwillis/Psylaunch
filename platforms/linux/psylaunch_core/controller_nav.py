@@ -60,7 +60,10 @@ def parse_sony_imu(
     is_dualsense: bool,
     is_bt: bool,
 ) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
-    """Parse raw (gyro, accel) signed 16-bit triplets from DualShock 4 or DualSense HID reports."""
+    """Consumer-callable helper: parse raw (gyro, accel) triplets from DualShock 4 or DualSense HID reports.
+
+    Not wired into the pre-launch GTK joystick navigation loop; games and adapters call this directly.
+    """
     if not buf:
         return None
     length = len(buf)
@@ -95,7 +98,10 @@ def parse_sony_imu(
 def parse_nintendo_imu(
     buf: bytes | bytearray,
 ) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
-    """Parse the first raw (gyro, accel) signed 16-bit frame from Switch Pro report 0x30."""
+    """Consumer-callable helper: parse the first raw (gyro, accel) frame from Switch Pro report 0x30.
+
+    Not wired into the pre-launch GTK joystick navigation loop; games and adapters call this directly.
+    """
     if not buf or len(buf) < 25 or buf[0] != 0x30:
         return None
     accel = (_i16_le(buf, 13), _i16_le(buf, 15), _i16_le(buf, 17))
@@ -104,7 +110,11 @@ def parse_nintendo_imu(
 
 
 class GyroMotionProcessor:
-    """Clean-room gyro resting-bias re-learner and lean/aim integrator."""
+    """Consumer-callable reference gyro resting-bias re-learner and lean/aim integrator.
+
+    Shared across the three cores for game/adapter reuse and contract testing; the pre-launch
+    launcher shell itself forwards persisted gyro settings rather than driving game aim.
+    """
 
     COUNTS_PER_DPS = 16.4
     MAX_STEP_SECONDS = 0.05

@@ -179,6 +179,7 @@ namespace Psylaunch
         }
     }
 
+    /// <summary>Consumer-callable reference gyro resting-bias re-learner and lean/aim integrator; not wired into the pre-launch UI loop.</summary>
     public sealed class GyroMotionProcessor
     {
         public const double CountsPerDps = 16.4;

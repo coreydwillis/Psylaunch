@@ -266,6 +266,7 @@ namespace Psylaunch
             return (short)(ushort)(buf[off] | (buf[off + 1] << 8));
         }
 
+        /// <summary>Consumer-callable HID IMU parser for DualShock 4/DualSense reports; not wired into the pre-launch UI navigation loop.</summary>
         public static bool TryParseSonyImu(byte[] buf, int len, bool isDualSense, bool isBluetooth, out int[] gyro, out int[] accel)
         {
             gyro = null;
@@ -298,6 +299,7 @@ namespace Psylaunch
             return true;
         }
 
+        /// <summary>Consumer-callable HID IMU parser for Switch Pro 0x30 reports; not wired into the pre-launch UI navigation loop.</summary>
         public static bool TryParseNintendoImu(byte[] buf, int len, out int[] gyro, out int[] accel)
         {
             gyro = null;

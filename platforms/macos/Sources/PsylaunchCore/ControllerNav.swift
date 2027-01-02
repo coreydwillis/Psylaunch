@@ -160,6 +160,7 @@ public final class ControllerNavProcessor {
     }
 }
 
+/// Consumer-callable HID IMU report parsers for games and adapters (not wired into the pre-launch UI loop).
 public enum ControllerImuParser {
     private static func readInt16LE(_ bytes: [UInt8], offset: Int) -> Int {
         let lo = UInt16(bytes[offset])
@@ -207,6 +208,7 @@ public enum ControllerImuParser {
     }
 }
 
+/// Consumer-callable reference gyro resting-bias re-learner and lean/aim integrator (not wired into the pre-launch UI loop).
 public final class GyroMotionProcessor {
     public static let countsPerDps: Double = 16.4
     public static let maxStepSeconds: Double = 0.05

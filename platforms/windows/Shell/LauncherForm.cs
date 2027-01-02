@@ -438,8 +438,8 @@ namespace Psylaunch.Shell
                     {
                         Text = sec.Title,
                         Subtitle = sec.Subtitle ?? "",
-                        ExpandLabel = Ui("ui.section.expand"),
-                        CollapseLabel = Ui("ui.section.collapse"),
+                        ExpandLabel = ManifestLoader.UiText(_manifest.UiStrings, "ui.section.expand", new KeyValuePair<string, string>("title", sec.Title)),
+                        CollapseLabel = ManifestLoader.UiText(_manifest.UiStrings, "ui.section.collapse", new KeyValuePair<string, string>("title", sec.Title)),
                         Collapsible = true,
                         Expanded = !sec.DefaultCollapsed,
                         AccessibleName = sec.Title,

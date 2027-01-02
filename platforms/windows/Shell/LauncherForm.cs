@@ -2461,7 +2461,7 @@ namespace Psylaunch.Shell
                             { "launchMode", effMode },
                             { "executable", exeForHook },
                         };
-                        runner.InvokeOptional("on_game_launched", gd, dd, settings, payload, secrets);
+                        runner.InvokeOptional("on_game_launched", gd, dd, settings, payload, secrets, null);
                     }) { IsBackground = true };
                     t.Start();
                 }
@@ -2540,7 +2540,7 @@ namespace Psylaunch.Shell
                         { "launchMode", effMode },
                         { "durationMs", durationMs },
                     };
-                    var exitRes = runner.InvokeOptional("on_game_exited", gd, dataDir, settings, payload, secrets);
+                    var exitRes = runner.InvokeOptional("on_game_exited", gd, dataDir, settings, payload, secrets, null);
                     if (exitRes != null && exitRes.Ok && exitRes.Result != null)
                     {
                         object supObj, refObj, failObj;

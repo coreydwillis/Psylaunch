@@ -109,7 +109,7 @@ func writeHeadlessSessionIfNeeded(session: RuntimeSession, launchMode: String, i
         return false
     }
     var doc: [String: Any] = [
-        "gameId": (mp["psynetGameId"] as? String) ?? session.manifest.productId,
+        "gameId": (mp["psynetGameId"] as? String) ?? ((session.manifest.product["id"] as? String) ?? "psylaunch"),
         "protocolVersion": JsonValues.asInt(mp["protocolVersion"]) ?? 1,
         "role": launchMode == "multiplayer_host" ? "host" : "join",
         "createdAtUnix": Int64(Date().timeIntervalSince1970),
@@ -119,7 +119,7 @@ func writeHeadlessSessionIfNeeded(session: RuntimeSession, launchMode: String, i
         if let cd = invite["code"] as? String, !cd.isEmpty { doc["roomCode"] = cd }
         if let fp = invite["fingerprint"] as? String, !fp.isEmpty { doc["fingerprint"] = fp }
     }
-    try PsyNetFiles.writeSession(dataDir: session.dataDir, payload: doc)
+    try PsyNetFiles.writeSession(dataDir: session.dataDir, session: doc)
     return true
 }
 

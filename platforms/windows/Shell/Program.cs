@@ -48,8 +48,9 @@ namespace Psylaunch.Shell
             object enObj;
             if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return false;
             if (launchMode != "multiplayer_host" && launchMode != "multiplayer_join") return false;
-            object gidObj, pvObj;
-            string gameId = mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string ? (string)gidObj : session.Manifest.ProductId;
+            object gidObj, pidObj, pvObj;
+            string fallbackPid = (session.Manifest.Product != null && session.Manifest.Product.TryGetValue("id", out pidObj) && pidObj is string) ? (string)pidObj : "psylaunch";
+            string gameId = mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string ? (string)gidObj : fallbackPid;
             long proto = mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj)
                 ? Convert.ToInt64(pvObj, CultureInfo.InvariantCulture) : 1L;
             var doc = new Dictionary<string, object>(StringComparer.Ordinal)

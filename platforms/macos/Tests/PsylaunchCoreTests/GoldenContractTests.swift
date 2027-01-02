@@ -2261,7 +2261,7 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertNil(RuntimeSession.resolveMacOSBundleExecutable(appURL))
 
         // 4. unsetEnv & gamescope parsing + secret-leak checks.
-        let root = Self.repoRoot()
+        let root = repoRoot
         let demoDir = root.appendingPathComponent("demo-game", isDirectory: true)
         let stdURL = root.appendingPathComponent("core/std_controls.json")
         let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
@@ -2298,24 +2298,32 @@ final class GoldenContractTests: XCTestCase {
             "watchFiles": ["skyline_data.pak"],
         ]
         let recompManifest = ResolvedManifest(
-            schemaVersion: manifest.schemaVersion,
+            manifestDir: manifest.manifestDir,
             platform: manifest.platform,
             environment: manifest.environment,
-            manifestDir: manifest.manifestDir,
             product: manifest.product,
-            productVersion: manifest.productVersion,
-            productName: manifest.productName,
-            productEyebrow: manifest.productEyebrow,
-            productSubtitle: manifest.productSubtitle,
-            productIconURL: manifest.productIconURL,
-            productTheme: manifest.productTheme,
             capabilities: caps,
+            settingsSchema: manifest.settingsSchema,
             adapter: manifest.adapter,
-            home: manifest.home,
+            hostingOptions: manifest.hostingOptions,
             tabs: manifest.tabs,
             controlsById: manifest.controlsById,
             uiStrings: manifest.uiStrings,
-            hosting: manifest.hosting
+            productName: manifest.productName,
+            productEyebrow: manifest.productEyebrow,
+            productSubtitle: manifest.productSubtitle,
+            productVersion: manifest.productVersion,
+            productIconURL: manifest.productIconURL,
+            editions: manifest.editions,
+            home: manifest.home,
+            hosting: manifest.hosting,
+            controllerPrompts: manifest.controllerPrompts,
+            productTheme: manifest.productTheme,
+            locale: manifest.locale,
+            availableLocales: manifest.availableLocales,
+            supportedControllerTypes: manifest.supportedControllerTypes,
+            controllerDefaultLayout: manifest.controllerDefaultLayout,
+            nintendoConfirmEast: manifest.nintendoConfirmEast
         )
         XCTAssertTrue(PreparationCoordinator.needsPreLaunchPrepare(manifest: recompManifest, dataDir: dataDir, gameDir: gameDir))
         PreparationCoordinator.recordPreLaunchStamp(manifest: recompManifest, dataDir: dataDir, gameDir: gameDir)

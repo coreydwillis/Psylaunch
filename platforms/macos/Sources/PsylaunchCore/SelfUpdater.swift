@@ -1,10 +1,21 @@
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 
 public struct ReleaseAsset: Equatable {
     public let name: String
     public let url: String
     public let sha256: String?
+    public let size: Int64
+
+    public init(name: String, url: String, sha256: String?, size: Int64 = 0) {
+        self.name = name
+        self.url = url
+        self.sha256 = sha256
+        self.size = size
+    }
 }
 
 public struct ReleaseUpdate: Equatable {
@@ -25,14 +36,113 @@ public struct ReleaseUpdate: Equatable {
     }
 }
 
+public struct HttpFetchResult {
+    public let statusCode: Int
+    public let data: Data
+    public let finalURL: String
+    public let headers: [String: String]
+    public let notModified: Bool
+
+    public init(statusCode: Int, data: Data, finalURL: String, headers: [String: String] = [:], notModified: Bool = false) {
+        self.statusCode = statusCode
+        self.data = data
+        self.finalURL = finalURL
+        self.headers = headers
+        self.notModified = notModified
+    }
+}
+
+public struct UpdateCheckResult {
+    public let update: ReleaseUpdate?
+    public let notModified: Bool
+    public let etag: String
+    public let rateLimited: Bool
+    public let retryAfterSec: Int
+    public let rateLimitResetUTC: String
+    public let error: String
+
+    public init(
+        update: ReleaseUpdate? = nil,
+        notModified: Bool = false,
+        etag: String = "",
+        rateLimited: Bool = false,
+        retryAfterSec: Int = 0,
+        rateLimitResetUTC: String = "",
+        error: String = ""
+    ) {
+        self.update = update
+        self.notModified = notModified
+        self.etag = etag
+        self.rateLimited = rateLimited
+        self.retryAfterSec = retryAfterSec
+        self.rateLimitResetUTC = rateLimitResetUTC
+        self.error = error
+    }
+}
+
+public struct UpdateCanceledError: Error, LocalizedError {
+    public let message: String
+
+    public init(_ message: String = "Update canceled.") {
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+}
+
+public final class UpdateCancelToken {
+    private let lock = NSLock()
+    private var cancelled = false
+    private weak var activeTask: URLSessionTask?
+
+    public init() {}
+
+    public var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    public func attach(_ task: URLSessionTask) {
+        var shouldCancel = false
+        lock.lock()
+        activeTask = task
+        shouldCancel = cancelled
+        lock.unlock()
+        if shouldCancel {
+            task.cancel()
+        }
+    }
+
+    public func cancel() {
+        var taskToCancel: URLSessionTask?
+        lock.lock()
+        cancelled = true
+        taskToCancel = activeTask
+        lock.unlock()
+        taskToCancel?.cancel()
+    }
+}
+
 public struct InstallMode: Equatable {
     public let canSelfInstall: Bool
     public let mode: String
     public let reason: String
 }
 
-private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate {
+private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate {
+    let maxBytes: Int64
+    let sem: DispatchSemaphore
     var blockedError: Error? = nil
+    var statusCode: Int = 200
+    var headers: [String: String] = [:]
+    var finalURL: String = ""
+    var buffer = Data()
+
+    init(maxBytes: Int64, sem: DispatchSemaphore) {
+        self.maxBytes = maxBytes
+        self.sem = sem
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -54,9 +164,188 @@ private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate {
         }
         completionHandler(request)
     }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse {
+            statusCode = http.statusCode
+            var map: [String: String] = [:]
+            for (k, v) in http.allHeaderFields {
+                map[String(describing: k).lowercased()] = String(describing: v)
+            }
+            headers = map
+        }
+        finalURL = response.url?.absoluteString ?? ""
+        if response.expectedContentLength > 0 && response.expectedContentLength > maxBytes {
+            blockedError = ManifestError("Response exceeds maximum allowed size (\(maxBytes) bytes).")
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if Int64(buffer.count) + Int64(data.count) > maxBytes {
+            blockedError = ManifestError("Response exceeds maximum allowed size (\(maxBytes) bytes).")
+            dataTask.cancel()
+            return
+        }
+        buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if finalURL.isEmpty {
+            finalURL = task.response?.url?.absoluteString ?? ""
+        }
+        if blockedError == nil, let error {
+            blockedError = error
+        }
+        sem.signal()
+    }
+}
+
+private final class StreamingDownloadDelegate: NSObject, URLSessionDataDelegate {
+    let fileHandle: FileHandle
+    let maxBytes: Int64
+    let expectedSize: Int64
+    let cancelToken: UpdateCancelToken?
+    let onProgress: ((Int64, Int64) -> Void)?
+    let sem: DispatchSemaphore
+
+    var hasher = SHA256()
+    var bytesWritten: Int64 = 0
+    var totalBytes: Int64 = 0
+    var finalURL: String = ""
+    var streamError: Error? = nil
+
+    init(
+        fileHandle: FileHandle,
+        maxBytes: Int64,
+        expectedSize: Int64,
+        cancelToken: UpdateCancelToken?,
+        onProgress: ((Int64, Int64) -> Void)?,
+        sem: DispatchSemaphore
+    ) {
+        self.fileHandle = fileHandle
+        self.maxBytes = maxBytes
+        self.expectedSize = expectedSize
+        self.totalBytes = expectedSize > 0 ? expectedSize : 0
+        self.cancelToken = cancelToken
+        self.onProgress = onProgress
+        self.sem = sem
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if cancelToken?.isCancelled == true {
+            streamError = UpdateCanceledError()
+            completionHandler(nil)
+            return
+        }
+        guard let nextURL = request.url?.absoluteString, SelfUpdater.isTrustedGitHubURL(nextURL) else {
+            streamError = ManifestError("Blocked untrusted redirect URL: \(request.url?.absoluteString ?? "")")
+            completionHandler(nil)
+            return
+        }
+        if !SelfUpdater.isGitHubAPIURL(nextURL) {
+            var sanitized = request
+            sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+            completionHandler(sanitized)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if cancelToken?.isCancelled == true {
+            streamError = UpdateCanceledError()
+            completionHandler(.cancel)
+            return
+        }
+        finalURL = response.url?.absoluteString ?? ""
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            streamError = ManifestError("Download failed with HTTP \(http.statusCode).")
+            completionHandler(.cancel)
+            return
+        }
+        if response.expectedContentLength > 0 {
+            if response.expectedContentLength > maxBytes {
+                streamError = ManifestError("Update asset exceeds maximum allowed size (\(maxBytes) bytes).")
+                completionHandler(.cancel)
+                return
+            }
+            totalBytes = response.expectedContentLength
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if streamError != nil {
+            dataTask.cancel()
+            return
+        }
+        if cancelToken?.isCancelled == true {
+            streamError = UpdateCanceledError()
+            dataTask.cancel()
+            return
+        }
+        if bytesWritten + Int64(data.count) > maxBytes {
+            streamError = ManifestError("Update asset exceeds maximum allowed size (\(maxBytes) bytes).")
+            dataTask.cancel()
+            return
+        }
+        if expectedSize > 0 && bytesWritten + Int64(data.count) > expectedSize {
+            streamError = ManifestError("Update asset exceeds expected size (\(expectedSize) bytes).")
+            dataTask.cancel()
+            return
+        }
+        do {
+            try fileHandle.write(contentsOf: data)
+        } catch {
+            streamError = error
+            dataTask.cancel()
+            return
+        }
+        hasher.update(data: data)
+        bytesWritten += Int64(data.count)
+        onProgress?(bytesWritten, totalBytes)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if finalURL.isEmpty {
+            finalURL = task.response?.url?.absoluteString ?? ""
+        }
+        if streamError == nil {
+            if cancelToken?.isCancelled == true {
+                streamError = UpdateCanceledError()
+            } else if let error {
+                streamError = error
+            }
+        }
+        sem.signal()
+    }
 }
 
 public enum SelfUpdater {
+    public static let defaultApiMaxBytes: Int64 = 4 * 1024 * 1024
+    public static let defaultMaxAssetBytes: Int64 = 256 * 1024 * 1024
+    public static let defaultStreamTimeout: TimeInterval = 60
+    public static let watchdogStartedEnv = "PSYLAUNCH_UPDATE_STARTED"
+
     public static let allowedUpdateHosts: Set<String> = [
         "github.com",
         "api.github.com",
@@ -175,7 +464,8 @@ public enum SelfUpdater {
                     let r = NSRange(location: 0, length: cand.utf16.count)
                     if hex64Regex.firstMatch(in: cand, range: r) != nil { sha = cand }
                 }
-                assets.append(ReleaseAsset(name: name, url: dl, sha256: sha))
+                let assetSize = Int64(JsonValues.asInt(a["size"]) ?? 0)
+                assets.append(ReleaseAsset(name: name, url: dl, sha256: sha, size: max(0, assetSize)))
             }
 
             let html = (rel["html_url"] as? String) ?? ""
@@ -236,6 +526,59 @@ public enum SelfUpdater {
         return neutral
     }
 
+    public static func fetchTrustedHTTP(
+        url urlString: String,
+        headers: [String: String] = ["User-Agent": "Psylaunch-Updater/1.0"],
+        maxBytes: Int64 = defaultApiMaxBytes,
+        timeout: TimeInterval = 20,
+        fetcher: ((String, [String: String]) throws -> HttpFetchResult)? = nil
+    ) throws -> HttpFetchResult {
+        guard isTrustedGitHubURL(urlString) else {
+            throw ManifestError("Blocked untrusted update URL: \(urlString)")
+        }
+        if let fetcher {
+            let res = try fetcher(urlString, headers)
+            guard isTrustedGitHubURL(res.finalURL) else {
+                throw ManifestError("Blocked untrusted redirect destination: \(res.finalURL)")
+            }
+            if Int64(res.data.count) > maxBytes {
+                throw ManifestError("Response exceeds maximum allowed size (\(maxBytes) bytes).")
+            }
+            return res
+        }
+        guard let url = URL(string: urlString) else {
+            throw ManifestError("Invalid update URL: \(urlString)")
+        }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+
+        let sem = DispatchSemaphore(value: 0)
+        let delegate = BoundedDataDelegate(maxBytes: maxBytes, sem: sem)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = max(timeout, 60)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let task = session.dataTask(with: req)
+        task.resume()
+        sem.wait()
+
+        if let err = delegate.blockedError {
+            throw err
+        }
+        guard isTrustedGitHubURL(delegate.finalURL) else {
+            throw ManifestError("Blocked untrusted final URL: \(delegate.finalURL)")
+        }
+        return HttpFetchResult(
+            statusCode: delegate.statusCode,
+            data: delegate.buffer,
+            finalURL: delegate.finalURL,
+            headers: delegate.headers,
+            notModified: delegate.statusCode == 304
+        )
+    }
+
     public static func fetchTrustedData(
         url urlString: String,
         headers: [String: String] = ["User-Agent": "Psylaunch-Updater/1.0"],
@@ -251,34 +594,11 @@ public enum SelfUpdater {
             }
             return data
         }
-        guard let url = URL(string: urlString) else {
-            throw ManifestError("Invalid update URL: \(urlString)")
+        let res = try fetchTrustedHTTP(url: urlString, headers: headers, maxBytes: defaultApiMaxBytes)
+        guard (200...299).contains(res.statusCode) else {
+            throw ManifestError("Request failed with HTTP \(res.statusCode).")
         }
-        var req = URLRequest(url: url, timeoutInterval: 20)
-        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-
-        let delegate = TrustedRedirectDelegate()
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        let sem = DispatchSemaphore(value: 0)
-        var outData: Data? = nil
-        var outURL: String = ""
-        var outError: Error? = nil
-
-        session.dataTask(with: req) { data, resp, err in
-            outData = data
-            outURL = resp?.url?.absoluteString ?? ""
-            outError = delegate.blockedError ?? err
-            sem.signal()
-        }.resume()
-        sem.wait()
-
-        if let outError { throw outError }
-        guard isTrustedGitHubURL(outURL) else {
-            throw ManifestError("Blocked untrusted final URL: \(outURL)")
-        }
-        return outData ?? Data()
+        return res.data
     }
 
     public static func isGitHubAPIURL(_ urlString: String) -> Bool {
@@ -347,6 +667,112 @@ public enum SelfUpdater {
         return raw
     }
 
+    private static func loadReleasesCache(at cacheURL: URL?, repository: String) -> [[String: Any]]? {
+        guard let cacheURL, FileManager.default.fileExists(atPath: cacheURL.path),
+              let data = try? Data(contentsOf: cacheURL),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["repository"] as? String) == repository,
+              let list = obj["releases"] as? [[String: Any]] else {
+            return nil
+        }
+        return list
+    }
+
+    private static func saveReleasesCache(at cacheURL: URL?, repository: String, releases: [[String: Any]]) {
+        guard let cacheURL else { return }
+        let doc: [String: Any] = ["repository": repository, "releases": releases]
+        guard let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) else {
+            return
+        }
+        try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: cacheURL, options: .atomic)
+    }
+
+    public static func checkForUpdatesDetailed(
+        repository: String,
+        currentTag: String,
+        assetPrefix: String = "",
+        includePrereleases: Bool = false,
+        etag: String = "",
+        rateLimitResetUTC: String = "",
+        cacheURL: URL? = nil,
+        nowUTC: Date = Date(),
+        fetcher: ((String, [String: String]) throws -> HttpFetchResult)? = nil,
+        env: [String: String]? = nil,
+        ghTokenRunner: (() -> String?)? = nil
+    ) throws -> UpdateCheckResult {
+        if !rateLimitResetUTC.isEmpty {
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime]
+            if let resetDate = fmt.date(from: rateLimitResetUTC), resetDate > nowUTC {
+                return UpdateCheckResult(
+                    etag: etag,
+                    rateLimited: true,
+                    retryAfterSec: max(1, Int(resetDate.timeIntervalSince(nowUTC))),
+                    rateLimitResetUTC: rateLimitResetUTC,
+                    error: "GitHub API rate limit exceeded."
+                )
+            }
+        }
+
+        let url = "https://api.github.com/repos/\(repository)/releases?per_page=15"
+        var headers = ["User-Agent": "Psylaunch-Updater/1.0", "Accept": "application/vnd.github+json"]
+        let cached = loadReleasesCache(at: cacheURL, repository: repository)
+        if !etag.isEmpty && cached != nil {
+            headers["If-None-Match"] = etag
+        }
+        if let token = resolveGitHubToken(env: env, ghTokenRunner: ghTokenRunner), isGitHubAPIURL(url) {
+            headers["Authorization"] = "Bearer \(token)"
+        }
+        let res = try fetchTrustedHTTP(url: url, headers: headers, maxBytes: defaultApiMaxBytes, fetcher: fetcher)
+        let lowerHeaders = Dictionary(uniqueKeysWithValues: res.headers.map { ($0.key.lowercased(), $0.value) })
+        let respEtag = (lowerHeaders["etag"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if res.notModified || res.statusCode == 304 {
+            let cachedUpdate = cached.flatMap {
+                selectLatestRelease($0, currentTag: currentTag, assetPrefix: assetPrefix, includePrereleases: includePrereleases, repository: repository)
+            }
+            return UpdateCheckResult(
+                update: cachedUpdate,
+                notModified: true,
+                etag: respEtag.isEmpty ? etag : respEtag
+            )
+        }
+
+        let remaining = lowerHeaders["x-ratelimit-remaining"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let retryAfterHeader = lowerHeaders["retry-after"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if res.statusCode == 429 || (res.statusCode == 403 && (remaining == "0" || !retryAfterHeader.isEmpty)) {
+            var waitSec = 300
+            if let sec = Int(retryAfterHeader), sec > 0 {
+                waitSec = min(3600, max(60, sec))
+            } else if let resetRaw = lowerHeaders["x-ratelimit-reset"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let epoch = TimeInterval(resetRaw), epoch > 0 {
+                let delta = Int(epoch - nowUTC.timeIntervalSince1970)
+                waitSec = min(3600, max(60, delta))
+            }
+            let resetDate = nowUTC.addingTimeInterval(TimeInterval(waitSec))
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime]
+            return UpdateCheckResult(
+                etag: etag,
+                rateLimited: true,
+                retryAfterSec: waitSec,
+                rateLimitResetUTC: fmt.string(from: resetDate),
+                error: "GitHub API rate limit exceeded."
+            )
+        }
+
+        guard (200...299).contains(res.statusCode) else {
+            throw ManifestError("GitHub release check failed with HTTP \(res.statusCode).")
+        }
+        guard let list = (try JSONSerialization.jsonObject(with: res.data)) as? [[String: Any]] else {
+            return UpdateCheckResult(etag: respEtag.isEmpty ? etag : respEtag)
+        }
+        saveReleasesCache(at: cacheURL, repository: repository, releases: list)
+        let update = selectLatestRelease(list, currentTag: currentTag, assetPrefix: assetPrefix, includePrereleases: includePrereleases, repository: repository)
+        return UpdateCheckResult(update: update, etag: respEtag.isEmpty ? etag : respEtag)
+    }
+
     public static func checkForUpdates(
         repository: String,
         currentTag: String,
@@ -368,11 +794,140 @@ public enum SelfUpdater {
         return selectLatestRelease(list, currentTag: currentTag, assetPrefix: assetPrefix, includePrereleases: includePrereleases, repository: repository)
     }
 
+    public static func streamTrustedFile(
+        url urlString: String,
+        destURL: URL,
+        headers: [String: String] = ["User-Agent": "Psylaunch-Updater/1.0"],
+        expectedSize: Int64 = 0,
+        maxBytes: Int64 = defaultMaxAssetBytes,
+        timeout: TimeInterval = defaultStreamTimeout,
+        cancelToken: UpdateCancelToken? = nil,
+        onProgress: ((Int64, Int64) -> Void)? = nil,
+        fetcher: ((String, [String: String]) throws -> (Data, String))? = nil
+    ) throws -> (sha256: String, bytesWritten: Int64, finalURL: String) {
+        guard isTrustedGitHubURL(urlString) else {
+            throw ManifestError("Blocked untrusted update URL: \(urlString)")
+        }
+        if expectedSize > 0 && expectedSize > maxBytes {
+            throw ManifestError("Update asset exceeds maximum allowed size (\(maxBytes) bytes).")
+        }
+        if cancelToken?.isCancelled == true {
+            throw UpdateCanceledError()
+        }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        fm.createFile(atPath: destURL.path, contents: nil)
+
+        if let fetcher {
+            let (data, finalURL) = try fetcher(urlString, headers)
+            guard isTrustedGitHubURL(finalURL) else {
+                try? fm.removeItem(at: destURL)
+                throw ManifestError("Blocked untrusted redirect destination: \(finalURL)")
+            }
+            if Int64(data.count) > maxBytes {
+                try? fm.removeItem(at: destURL)
+                throw ManifestError("Update asset exceeds maximum allowed size (\(maxBytes) bytes).")
+            }
+            let handle = try FileHandle(forWritingTo: destURL)
+            defer { handle.closeFile() }
+            var hasher = SHA256()
+            let chunkSize = 65536
+            var offset = 0
+            let total = expectedSize > 0 ? expectedSize : Int64(data.count)
+            while offset < data.count {
+                if cancelToken?.isCancelled == true {
+                    try? fm.removeItem(at: destURL)
+                    throw UpdateCanceledError()
+                }
+                let end = min(offset + chunkSize, data.count)
+                if expectedSize > 0 && Int64(end) > expectedSize {
+                    try? fm.removeItem(at: destURL)
+                    throw ManifestError("Update asset exceeds expected size (\(expectedSize) bytes).")
+                }
+                let slice = data.subdata(in: offset..<end)
+                hasher.update(data: slice)
+                try handle.write(contentsOf: slice)
+                offset = end
+                onProgress?(Int64(offset), total)
+            }
+            if data.isEmpty {
+                onProgress?(0, total)
+            }
+            if expectedSize > 0 && Int64(data.count) != expectedSize {
+                try? fm.removeItem(at: destURL)
+                throw ManifestError("Asset size mismatch: expected \(expectedSize), got \(data.count).")
+            }
+            let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            return (digest, Int64(data.count), finalURL)
+        }
+
+        guard let url = URL(string: urlString) else {
+            try? fm.removeItem(at: destURL)
+            throw ManifestError("Invalid update URL: \(urlString)")
+        }
+        let handle = try FileHandle(forWritingTo: destURL)
+        var closeHandle = true
+        defer { if closeHandle { handle.closeFile() } }
+
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+
+        let sem = DispatchSemaphore(value: 0)
+        let delegate = StreamingDownloadDelegate(
+            fileHandle: handle,
+            maxBytes: maxBytes,
+            expectedSize: expectedSize,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+            sem: sem
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = 1800
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let task = session.dataTask(with: req)
+        cancelToken?.attach(task)
+        if cancelToken?.isCancelled == true {
+            task.cancel()
+            closeHandle = false
+            handle.closeFile()
+            try? fm.removeItem(at: destURL)
+            throw UpdateCanceledError()
+        }
+        task.resume()
+        sem.wait()
+
+        closeHandle = false
+        handle.closeFile()
+
+        if let err = delegate.streamError {
+            try? fm.removeItem(at: destURL)
+            throw err
+        }
+        guard isTrustedGitHubURL(delegate.finalURL) else {
+            try? fm.removeItem(at: destURL)
+            throw ManifestError("Blocked untrusted final URL: \(delegate.finalURL)")
+        }
+        if expectedSize > 0 && delegate.bytesWritten != expectedSize {
+            try? fm.removeItem(at: destURL)
+            throw ManifestError("Asset size mismatch: expected \(expectedSize), got \(delegate.bytesWritten).")
+        }
+        let digest = delegate.hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest, delegate.bytesWritten, delegate.finalURL)
+    }
+
     public static func verifyAndDownloadAsset(
         update: ReleaseUpdate,
         asset: ReleaseAsset,
         destURL: URL,
         expectedSha256: String? = nil,
+        maxBytes: Int64 = defaultMaxAssetBytes,
+        timeout: TimeInterval = defaultStreamTimeout,
+        cancelToken: UpdateCancelToken? = nil,
+        onProgress: ((Int64, Int64) -> Void)? = nil,
         fetcher: ((String, [String: String]) throws -> (Data, String))? = nil
     ) throws -> String {
         var expected = (expectedSha256 ?? asset.sha256 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -393,19 +948,36 @@ public enum SelfUpdater {
         try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let partURL = destURL.deletingLastPathComponent().appendingPathComponent(destURL.lastPathComponent + ".part")
         do {
-            let data = try fetchTrustedData(url: asset.url, fetcher: fetcher)
-            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard actual == expected else {
-                throw ManifestError("SHA-256 mismatch for \(asset.name): expected \(expected), got \(actual)")
+            let result = try streamTrustedFile(
+                url: asset.url,
+                destURL: partURL,
+                expectedSize: asset.size,
+                maxBytes: maxBytes,
+                timeout: timeout,
+                cancelToken: cancelToken,
+                onProgress: onProgress,
+                fetcher: fetcher
+            )
+            guard result.sha256 == expected else {
+                throw ManifestError("SHA-256 mismatch for \(asset.name): expected \(expected), got \(result.sha256)")
             }
-            try data.write(to: partURL, options: .atomic)
             if fm.fileExists(atPath: destURL.path) { try fm.removeItem(at: destURL) }
             try fm.moveItem(at: partURL, to: destURL)
-            return actual
+            return result.sha256
         } catch {
             try? fm.removeItem(at: partURL)
             throw error
         }
+    }
+
+    private static func isReadOnlyMount(at path: String) -> Bool {
+        #if canImport(Darwin)
+        var fs = statfs()
+        if statfs(path, &fs) == 0 {
+            return (fs.f_flags & UInt32(MNT_RDONLY)) != 0
+        }
+        #endif
+        return false
     }
 
     public static func detectInstallMode(
@@ -417,16 +989,124 @@ public enum SelfUpdater {
         if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") || path.hasPrefix(downloads + "/") {
             return InstallMode(canSelfInstall: false, mode: "open_release_page", reason: "Move the app to /Applications before installing updates.")
         }
-        if !FileManager.default.isWritableFile(atPath: installURL.deletingLastPathComponent().path) {
+        let fm = FileManager.default
+        let parentURL = installURL.deletingLastPathComponent()
+        if isReadOnlyMount(at: parentURL.path) || (fm.fileExists(atPath: path) && isReadOnlyMount(at: path)) {
+            return InstallMode(canSelfInstall: false, mode: "open_release_page", reason: "Install volume is read-only.")
+        }
+        if !fm.isWritableFile(atPath: parentURL.path) {
             return InstallMode(canSelfInstall: false, mode: "open_release_page", reason: "Application directory is not writable.")
         }
+        if fm.fileExists(atPath: path) && !fm.isWritableFile(atPath: path) {
+            return InstallMode(canSelfInstall: false, mode: "open_release_page", reason: "Application bundle is not writable.")
+        }
         return InstallMode(canSelfInstall: true, mode: "app_swap", reason: "")
+    }
+
+    public static func clearQuarantine(at url: URL) {
+        #if canImport(Darwin)
+        let fm = FileManager.default
+        _ = removexattr(url.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: nil) {
+            for case let child as URL in enumerator {
+                _ = removexattr(child.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+            }
+        }
+        #endif
+    }
+
+    public static func atomicSwap(newURL: URL, targetURL: URL, backupURL: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: backupURL.path) {
+            try? fm.removeItem(at: backupURL)
+        }
+        #if os(macOS)
+        if fm.fileExists(atPath: targetURL.path) {
+            let swapRC = renamex_np(targetURL.path, newURL.path, UInt32(RENAME_SWAP))
+            if swapRC == 0 {
+                do {
+                    try fm.moveItem(at: newURL, to: backupURL)
+                    return
+                } catch {
+                    _ = renamex_np(targetURL.path, newURL.path, UInt32(RENAME_SWAP))
+                    throw error
+                }
+            }
+        }
+        #endif
+        var movedExisting = false
+        do {
+            if fm.fileExists(atPath: targetURL.path) {
+                try fm.moveItem(at: targetURL, to: backupURL)
+                movedExisting = true
+            }
+            try fm.moveItem(at: newURL, to: targetURL)
+        } catch {
+            if movedExisting && fm.fileExists(atPath: backupURL.path) && !fm.fileExists(atPath: targetURL.path) {
+                try? fm.moveItem(at: backupURL, to: targetURL)
+            }
+            throw error
+        }
+    }
+
+    public static func verifyStagedAppBundle(
+        stagedAppURL: URL,
+        expectedBundleId: String = "",
+        expectedVersion: String = "",
+        codesignRunner: ((URL) -> (Int32, String))? = nil
+    ) throws {
+        let plistURL = stagedAppURL.appendingPathComponent("Contents/Info.plist")
+        guard FileManager.default.fileExists(atPath: plistURL.path) else {
+            throw ManifestError("Staged app bundle is missing Contents/Info.plist: \(stagedAppURL.lastPathComponent)")
+        }
+        let plistData = try Data(contentsOf: plistURL)
+        guard let plist = (try PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] else {
+            throw ManifestError("Staged app bundle has an invalid Info.plist.")
+        }
+        if !expectedBundleId.isEmpty {
+            let actualId = (plist["CFBundleIdentifier"] as? String) ?? ""
+            guard actualId == expectedBundleId else {
+                throw ManifestError("Bundle identifier mismatch: expected \(expectedBundleId), got \(actualId).")
+            }
+        }
+        if !expectedVersion.isEmpty {
+            let normExpected = expectedVersion.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
+            let actualRaw = ((plist["CFBundleShortVersionString"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let normActual = actualRaw.replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
+            guard !normActual.isEmpty && normActual == normExpected else {
+                throw ManifestError("Bundle version mismatch: expected \(normExpected), got \(actualRaw).")
+            }
+        }
+        let verifyFn: (URL) -> (Int32, String) = codesignRunner ?? { bundle in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            proc.arguments = ["--verify", "--deep", "--strict", bundle.path]
+            let errPipe = Pipe()
+            proc.standardOutput = Pipe()
+            proc.standardError = errPipe
+            do {
+                try proc.run()
+                let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                proc.waitUntilExit()
+                return (proc.terminationStatus, err)
+            } catch {
+                return (1, error.localizedDescription)
+            }
+        }
+        let (rc, errText) = verifyFn(stagedAppURL)
+        guard rc == 0 else {
+            throw ManifestError("Code signature verification failed (\(rc)): \(errText.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        clearQuarantine(at: stagedAppURL)
     }
 }
 
 public final class UpdateTransactionManager {
     public let dataDir: URL
     public let stateURL: URL
+    public var failedNoteURL: URL {
+        dataDir.appendingPathComponent("updates/last-failed-update.txt")
+    }
 
     public init(dataDir: URL) {
         self.dataDir = dataDir
@@ -535,7 +1215,16 @@ public final class UpdateTransactionManager {
     }
 
     @discardableResult
-    public func applyAppBundleSwap(stagedAppURL: URL, targetAppURL: URL, newVersion: String) throws -> URL {
+    public func applyAppBundleSwap(
+        stagedAppURL: URL,
+        targetAppURL: URL,
+        newVersion: String,
+        expectedBundleId: String = "",
+        expectedVersion: String = "",
+        verifyBundle: Bool = false,
+        dittoRunner: ((URL, URL) -> (Int32, String))? = nil,
+        codesignRunner: ((URL) -> (Int32, String))? = nil
+    ) throws -> URL {
         let fm = FileManager.default
         let plistURL = stagedAppURL.appendingPathComponent("Contents/Info.plist")
         guard fm.fileExists(atPath: plistURL.path) else {
@@ -548,29 +1237,63 @@ public final class UpdateTransactionManager {
         try? fm.removeItem(at: newURL)
         try? fm.removeItem(at: bakURL)
 
-        try fm.copyItem(at: stagedAppURL, to: newURL)
+        let copyFn: (URL, URL) -> (Int32, String) = dittoRunner ?? { src, dst in
+            let proc = Process()
+            let dittoPath = "/usr/bin/ditto"
+            if fm.isExecutableFile(atPath: dittoPath) {
+                proc.executableURL = URL(fileURLWithPath: dittoPath)
+                proc.arguments = [src.path, dst.path]
+                let errPipe = Pipe()
+                proc.standardOutput = Pipe()
+                proc.standardError = errPipe
+                do {
+                    try proc.run()
+                    let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    proc.waitUntilExit()
+                    return (proc.terminationStatus, err)
+                } catch {
+                    return (1, error.localizedDescription)
+                }
+            }
+            do {
+                try fm.copyItem(at: src, to: dst)
+                return (0, "")
+            } catch {
+                return (1, error.localizedDescription)
+            }
+        }
+        let (copyRC, copyErr) = copyFn(stagedAppURL, newURL)
+        guard copyRC == 0 else {
+            try? fm.removeItem(at: newURL)
+            throw ManifestError("Failed to stage app bundle (\(copyRC)): \(copyErr)")
+        }
+
+        if verifyBundle || !expectedBundleId.isEmpty || !expectedVersion.isEmpty || codesignRunner != nil {
+            do {
+                try SelfUpdater.verifyStagedAppBundle(
+                    stagedAppURL: newURL,
+                    expectedBundleId: expectedBundleId,
+                    expectedVersion: expectedVersion,
+                    codesignRunner: codesignRunner
+                )
+            } catch {
+                try? fm.removeItem(at: newURL)
+                throw error
+            }
+        } else {
+            SelfUpdater.clearQuarantine(at: newURL)
+        }
+
         do {
             try recordPendingBootVerify(version: newVersion, installPath: targetAppURL, backupPath: bakURL)
         } catch {
             try? fm.removeItem(at: newURL)
             throw error
         }
-        var movedExisting = false
         do {
-            if fm.fileExists(atPath: targetAppURL.path) {
-                try fm.moveItem(at: targetAppURL, to: bakURL)
-                movedExisting = true
-            }
-            try fm.moveItem(at: newURL, to: targetAppURL)
+            try SelfUpdater.atomicSwap(newURL: newURL, targetURL: targetAppURL, backupURL: bakURL)
         } catch {
-            var rollbackOk = true
-            if movedExisting && fm.fileExists(atPath: bakURL.path) && !fm.fileExists(atPath: targetAppURL.path) {
-                do {
-                    try fm.moveItem(at: bakURL, to: targetAppURL)
-                } catch {
-                    rollbackOk = false
-                }
-            }
+            let rollbackOk = fm.fileExists(atPath: targetAppURL.path)
             try? fm.removeItem(at: newURL)
             try? save([
                 "status": rollbackOk ? "failed" : "rollback_failed",
@@ -589,8 +1312,12 @@ public final class UpdateTransactionManager {
         dmgURL: URL,
         targetAppURL: URL,
         newVersion: String,
+        expectedBundleId: String = "",
+        expectedVersion: String = "",
         mountRunner: ((URL, URL) -> (Int32, String))? = nil,
-        detachRunner: ((URL) -> Void)? = nil
+        detachRunner: ((URL) -> Void)? = nil,
+        dittoRunner: ((URL, URL) -> (Int32, String))? = nil,
+        codesignRunner: ((URL) -> (Int32, String))? = nil
     ) throws -> URL {
         let mode = SelfUpdater.detectInstallMode(installURL: targetAppURL)
         guard mode.canSelfInstall else {
@@ -600,20 +1327,29 @@ public final class UpdateTransactionManager {
         let mountPoint = fm.temporaryDirectory.appendingPathComponent("psylaunch-dmg-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try fm.createDirectory(at: mountPoint, withIntermediateDirectories: true)
         let attachFn: (URL, URL) -> (Int32, String) = mountRunner ?? { dmg, mp in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-            proc.arguments = ["attach", "-nobrowse", "-readonly", "-mountpoint", mp.path, dmg.path]
-            let errPipe = Pipe()
-            proc.standardOutput = Pipe()
-            proc.standardError = errPipe
-            do {
-                try proc.run()
-                let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                proc.waitUntilExit()
-                return (proc.terminationStatus, err)
-            } catch {
-                return (1, error.localizedDescription)
+            var lastRC: Int32 = 1
+            var lastErr = ""
+            for attempt in 0..<3 {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                proc.arguments = ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mp.path, dmg.path]
+                let errPipe = Pipe()
+                proc.standardOutput = Pipe()
+                proc.standardError = errPipe
+                do {
+                    try proc.run()
+                    lastErr = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    proc.waitUntilExit()
+                    lastRC = proc.terminationStatus
+                    if lastRC == 0 { return (0, "") }
+                } catch {
+                    lastErr = error.localizedDescription
+                }
+                if attempt < 2 {
+                    Thread.sleep(forTimeInterval: 0.4)
+                }
             }
+            return (lastRC, lastErr)
         }
         let detachFn: (URL) -> Void = detachRunner ?? { mp in
             let proc = Process()
@@ -623,6 +1359,15 @@ public final class UpdateTransactionManager {
             proc.standardError = Pipe()
             try? proc.run()
             proc.waitUntilExit()
+            if proc.terminationStatus != 0 {
+                let forceProc = Process()
+                forceProc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                forceProc.arguments = ["detach", "-force", "-quiet", mp.path]
+                forceProc.standardOutput = Pipe()
+                forceProc.standardError = Pipe()
+                try? forceProc.run()
+                forceProc.waitUntilExit()
+            }
         }
 
         let (rc, errText) = attachFn(dmgURL, mountPoint)
@@ -639,6 +1384,127 @@ public final class UpdateTransactionManager {
         guard let stagedApp = entries.first(where: { $0.pathExtension.lowercased() == "app" }) else {
             throw ManifestError("Update DMG does not contain an .app bundle")
         }
-        return try applyAppBundleSwap(stagedAppURL: stagedApp, targetAppURL: targetAppURL, newVersion: newVersion)
+        return try applyAppBundleSwap(
+            stagedAppURL: stagedApp,
+            targetAppURL: targetAppURL,
+            newVersion: newVersion,
+            expectedBundleId: expectedBundleId,
+            expectedVersion: expectedVersion.isEmpty ? newVersion : expectedVersion,
+            verifyBundle: true,
+            dittoRunner: dittoRunner,
+            codesignRunner: codesignRunner
+        )
+    }
+
+    private static let watchdogScript = """
+    pid="$1"; started="$2"; inst="$3"; bak="$4"; note="$5"; oldver="$6"; wait_tenths="$7"; app="$8"
+    i=0
+    while [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do
+      i=$((i + 1)); sleep 0.1
+    done
+    /usr/bin/open --env "PSYLAUNCH_UPDATE_STARTED=$started" "$app" >/dev/null 2>&1 || true
+    i=0
+    while [ ! -e "$started" ] && [ "$i" -lt "$wait_tenths" ]; do
+      i=$((i + 1)); sleep 0.1
+    done
+    if [ -e "$started" ]; then
+      rm -f "$started"
+      if [ -n "$bak" ] && [ -e "$bak" ]; then rm -rf "$bak"; fi
+      exit 0
+    fi
+    failed="${inst}.failed"
+    rm -rf "$failed" 2>/dev/null || true
+    if [ -e "$bak" ]; then
+      if [ -e "$inst" ]; then mv "$inst" "$failed" || exit 1; fi
+      if mv "$bak" "$inst"; then
+        rm -rf "$failed" 2>/dev/null || true
+        mkdir -p "$(dirname "$note")"
+        printf "%s" "$oldver" > "$note"
+        /usr/bin/open "$app" >/dev/null 2>&1 || true
+      elif [ -e "$failed" ] && [ ! -e "$inst" ]; then
+        mv "$failed" "$inst" 2>/dev/null || true
+      fi
+    fi
+    """
+
+    @discardableResult
+    public func launchWatchdogRelaunch(
+        pid: Int32,
+        appURL: URL,
+        backupURL: URL,
+        oldVersion: String,
+        waitSeconds: Int = 120,
+        launcher: ((URL, [String]) throws -> Void)? = nil
+    ) throws -> URL {
+        let updatesDir = dataDir.appendingPathComponent("updates", isDirectory: true)
+        try FileManager.default.createDirectory(at: updatesDir, withIntermediateDirectories: true)
+        let startedURL = updatesDir.appendingPathComponent("watchdog-started-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())")
+        let waitTenths = max(1, waitSeconds * 10)
+        let shURL = URL(fileURLWithPath: "/bin/sh")
+        let args = [
+            "-c",
+            Self.watchdogScript,
+            "sh",
+            String(max(0, Int(pid))),
+            startedURL.path,
+            appURL.path,
+            backupURL.path,
+            failedNoteURL.path,
+            oldVersion,
+            String(waitTenths),
+            appURL.path,
+        ]
+        if let launcher {
+            try launcher(shURL, args)
+        } else {
+            let proc = Process()
+            proc.executableURL = shURL
+            proc.arguments = args
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try proc.run()
+        }
+        return startedURL
+    }
+
+    @discardableResult
+    public func confirmWatchdogStarted(env: [String: String]? = nil) -> Bool {
+        let raw = (env ?? ProcessInfo.processInfo.environment)[SelfUpdater.watchdogStartedEnv] ?? ""
+        if env == nil {
+            #if canImport(Darwin)
+            unsetenv(SelfUpdater.watchdogStartedEnv)
+            #endif
+        }
+        guard !raw.isEmpty else { return false }
+        let updatesDir = dataDir.appendingPathComponent("updates", isDirectory: true).resolvingSymlinksInPath()
+        let candidate = URL(fileURLWithPath: raw)
+        let fm = FileManager.default
+        if let attrs = try? fm.attributesOfItem(atPath: candidate.path),
+           (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+            return false
+        }
+        let resolvedParent = candidate.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard resolvedParent.path == updatesDir.path,
+              candidate.lastPathComponent.hasPrefix("watchdog-started-") else {
+            return false
+        }
+        do {
+            try fm.createDirectory(at: updatesDir, withIntermediateDirectories: true)
+            try Data().write(to: candidate, options: .atomic)
+        } catch {
+            return false
+        }
+        markStartupHealthy()
+        return true
+    }
+
+    public func takeFailedUpdateNote() -> String? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: failedNoteURL.path) else { return nil }
+        guard let text = try? String(contentsOf: failedNoteURL, encoding: .utf8) else { return nil }
+        try? fm.removeItem(at: failedNoteURL)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : String(trimmed.prefix(32))
     }
 }

@@ -194,6 +194,7 @@ namespace Psylaunch.Shell
         public event Action<Control> MenuClicked;
         public event Action UpdateNotesClicked;
         public event Action UpdateActionClicked;
+        public event Action UpdateDismissClicked;
         public event Action<string> FileDropped;
 
         public HomePanel(ResolvedManifest manifest)
@@ -233,6 +234,7 @@ namespace Psylaunch.Shell
             _updateBar = new InfoBar { Visible = false };
             _updateBar.NotesClicked += () => { if (UpdateNotesClicked != null) UpdateNotesClicked(); };
             _updateBar.ActionClicked += () => { if (UpdateActionClicked != null) UpdateActionClicked(); };
+            _updateBar.DismissClicked += () => { if (UpdateDismissClicked != null) UpdateDismissClicked(); };
 
             LaunchBtn = new LaunchButton(manifest.Home.LaunchTitle, manifest.Home.LaunchSubtitle)
             {
@@ -272,15 +274,21 @@ namespace Psylaunch.Shell
             Controls.Add(BtnChooseGame);
         }
 
-        public void ConfigureUpdateActions(bool showButtons, string notesText, string actionText)
+        public void ConfigureUpdateActions(bool showButtons, string notesText, string actionText, string dismissText = null)
         {
-            _updateBar.ConfigureButtons(showButtons, notesText, actionText);
+            _updateBar.ConfigureButtons(showButtons, notesText, actionText, dismissText);
             LayoutChildren();
         }
 
-        public void SetUpdateBusy(bool busy)
+        public void SetUpdateBusy(bool busy, string dismissOrCancelText = null)
         {
             _updateBar.BtnAction.Enabled = !busy;
+            if (!string.IsNullOrEmpty(dismissOrCancelText))
+            {
+                _updateBar.BtnDismiss.Text = dismissOrCancelText;
+                LayoutChildren();
+                _updateBar.Invalidate();
+            }
         }
 
         public void UpdateStatus(string statusTitle, string statusSubtitle, string launchState, bool updateVisible, string updateMessage, Func<IDictionary<string, object>, bool> isVisible)

@@ -391,6 +391,14 @@ struct MainLauncherView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(vm.updateInProgress)
+                        Button(
+                            vm.updateInProgress
+                                ? vm.ui("ui.update.cancel")
+                                : vm.ui("ui.update.dismiss")
+                        ) {
+                            vm.dismissOrCancelUpdate()
+                        }
+                        .buttonStyle(.bordered)
                     }
                     .padding(12)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))

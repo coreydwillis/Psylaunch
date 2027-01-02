@@ -1094,8 +1094,10 @@ namespace Psylaunch.Shell
         public string Message { get; set; }
         public readonly FluentButton BtnNotes;
         public readonly FluentButton BtnAction;
+        public readonly FluentButton BtnDismiss;
         public event Action NotesClicked;
         public event Action ActionClicked;
+        public event Action DismissClicked;
 
         public InfoBar()
         {
@@ -1104,54 +1106,68 @@ namespace Psylaunch.Shell
             BackColor = Theme.InfoBack;
             BtnNotes = new FluentButton { Text = "", Visible = false };
             BtnAction = new FluentButton { Text = "", Visible = false, Accent = true };
+            BtnDismiss = new FluentButton { Text = "", Visible = false };
             BtnNotes.Click += (s, e) => { if (NotesClicked != null) NotesClicked(); };
             BtnAction.Click += (s, e) => { if (ActionClicked != null) ActionClicked(); };
+            BtnDismiss.Click += (s, e) => { if (DismissClicked != null) DismissClicked(); };
             Controls.Add(BtnNotes);
             Controls.Add(BtnAction);
+            Controls.Add(BtnDismiss);
             Resize += (s, e) => LayoutButtons();
         }
 
-        public void ConfigureButtons(bool showButtons, string notesText, string actionText)
+        public void ConfigureButtons(bool showButtons, string notesText, string actionText, string dismissText = null)
         {
             BtnNotes.Visible = showButtons;
             BtnAction.Visible = showButtons;
+            BtnDismiss.Visible = showButtons && !string.IsNullOrEmpty(dismissText);
             if (!string.IsNullOrEmpty(notesText)) BtnNotes.Text = notesText;
             if (!string.IsNullOrEmpty(actionText)) BtnAction.Text = actionText;
+            if (!string.IsNullOrEmpty(dismissText)) BtnDismiss.Text = dismissText;
             LayoutButtons();
             Invalidate();
         }
 
         public int MeasureNeededHeight(int width)
         {
-            if (!BtnNotes.Visible && !BtnAction.Visible) return Theme.S(48);
-            return width < Theme.S(520) ? Theme.S(84) : Theme.S(48);
+            if (!BtnNotes.Visible && !BtnAction.Visible && !BtnDismiss.Visible) return Theme.S(48);
+            int wrapThreshold = BtnDismiss.Visible ? Theme.S(600) : Theme.S(520);
+            return width < wrapThreshold ? Theme.S(84) : Theme.S(48);
         }
 
         void LayoutButtons()
         {
-            if (!BtnNotes.Visible && !BtnAction.Visible) return;
+            if (!BtnNotes.Visible && !BtnAction.Visible && !BtnDismiss.Visible) return;
             int bh = Theme.S(28);
+            int gap = Theme.S(6);
             int nw = Math.Min(BtnNotes.IdealWidth(90), Math.Max(Theme.S(70), Width / 3));
             int aw = Math.Min(BtnAction.IdealWidth(120), Math.Max(Theme.S(90), Width / 2));
-            if (Width < Theme.S(520))
+            int dw = BtnDismiss.Visible ? Math.Min(BtnDismiss.IdealWidth(76), Math.Max(Theme.S(60), Width / 4)) : 0;
+            int wrapThreshold = BtnDismiss.Visible ? Theme.S(600) : Theme.S(520);
+            int by = Width < wrapThreshold ? Height - Theme.S(8) - bh : (Height - bh) / 2;
+            int right = Width - Theme.S(10);
+            if (BtnDismiss.Visible)
             {
-                int by = Height - Theme.S(8) - bh;
-                BtnAction.SetBounds(Width - Theme.S(10) - aw, by, aw, bh);
-                BtnNotes.SetBounds(BtnAction.Left - Theme.S(6) - nw, by, nw, bh);
+                BtnDismiss.SetBounds(right - dw, by, dw, bh);
+                right = BtnDismiss.Left - gap;
             }
-            else
-            {
-                int by = (Height - bh) / 2;
-                BtnAction.SetBounds(Width - Theme.S(10) - aw, by, aw, bh);
-                BtnNotes.SetBounds(BtnAction.Left - Theme.S(6) - nw, by, nw, bh);
-            }
+            BtnAction.SetBounds(right - aw, by, aw, bh);
+            BtnNotes.SetBounds(BtnAction.Left - gap - nw, by, nw, bh);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Theme.DrawSurface(e.Graphics, ClientRectangle, Theme.OverlayRadius, Theme.InfoBack, Theme.CardStroke);
-            int textH = (BtnNotes.Visible && Width < Theme.S(520)) ? Height - Theme.S(40) : Height;
-            int textRight = (BtnNotes.Visible && Width >= Theme.S(520)) ? BtnNotes.Left - Theme.S(8) : Width - Theme.S(12);
+            int wrapThreshold = BtnDismiss.Visible ? Theme.S(600) : Theme.S(520);
+            bool stacked = (BtnNotes.Visible || BtnAction.Visible || BtnDismiss.Visible) && Width < wrapThreshold;
+            int textH = stacked ? Height - Theme.S(40) : Height;
+            int textRight = Width - Theme.S(12);
+            if (!stacked)
+            {
+                if (BtnNotes.Visible) textRight = Math.Min(textRight, BtnNotes.Left - Theme.S(8));
+                if (BtnAction.Visible) textRight = Math.Min(textRight, BtnAction.Left - Theme.S(8));
+                if (BtnDismiss.Visible) textRight = Math.Min(textRight, BtnDismiss.Left - Theme.S(8));
+            }
             Theme.DrawGlyph(e.Graphics, Theme.GlyphInfo, Theme.Icon16, new Rectangle(Theme.S(12), 0, Theme.S(22), textH), Theme.AccentText);
             TextRenderer.DrawText(e.Graphics, Message ?? "", Theme.Body,
                 new Rectangle(Theme.S(40), 0, Math.Max(10, textRight - Theme.S(40)), textH),

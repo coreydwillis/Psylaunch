@@ -386,6 +386,9 @@ class LauncherState:
         self.update_channel: str = default_update_channel if default_update_channel in ("stable", "prerelease") else "stable"
         self.check_updates_on_start: bool = True
         self.last_update_check_utc: str = ""
+        self.dismissed_update_tag: str = ""
+        self.update_etag: str = ""
+        self.update_rate_limit_reset_utc: str = ""
         self.load()
 
     def load(self) -> None:
@@ -415,6 +418,15 @@ class LauncherState:
         lu = raw.get("lastUpdateCheckUtc")
         if isinstance(lu, str):
             self.last_update_check_utc = lu
+        du = raw.get("dismissedUpdateTag")
+        if isinstance(du, str):
+            self.dismissed_update_tag = du.strip()
+        ue = raw.get("updateEtag")
+        if isinstance(ue, str):
+            self.update_etag = ue.strip()
+        ur = raw.get("updateRateLimitResetUtc")
+        if isinstance(ur, str):
+            self.update_rate_limit_reset_utc = ur.strip()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -426,6 +438,9 @@ class LauncherState:
             "updateChannel": self.update_channel,
             "checkUpdatesOnStart": self.check_updates_on_start,
             "lastUpdateCheckUtc": self.last_update_check_utc,
+            "dismissedUpdateTag": self.dismissed_update_tag,
+            "updateEtag": self.update_etag,
+            "updateRateLimitResetUtc": self.update_rate_limit_reset_utc,
         }
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -463,6 +478,34 @@ class LauncherState:
         self.last_update_check_utc = iso_utc
         if save:
             self.save()
+
+    def set_dismissed_update_tag(self, tag: str, *, save: bool = True) -> None:
+        self.dismissed_update_tag = str(tag or "").strip()[:64]
+        if save:
+            self.save()
+
+    def set_update_etag(self, etag: str, *, save: bool = True) -> None:
+        self.update_etag = str(etag or "").strip()[:256]
+        if save:
+            self.save()
+
+    def set_update_rate_limit_reset_utc(self, iso_utc: str, *, save: bool = True) -> None:
+        self.update_rate_limit_reset_utc = str(iso_utc or "").strip()[:64]
+        if save:
+            self.save()
+
+    def is_update_rate_limited(self, now_utc: datetime | None = None) -> bool:
+        if not self.update_rate_limit_reset_utc:
+            return False
+        try:
+            raw = self.update_rate_limit_reset_utc.replace("Z", "+00:00")
+            reset_dt = datetime.fromisoformat(raw)
+            if reset_dt.tzinfo is None:
+                reset_dt = reset_dt.replace(tzinfo=timezone.utc)
+            now = now_utc or datetime.now(timezone.utc)
+            return reset_dt > now
+        except ValueError:
+            return False
 
     def should_auto_check_updates(self, now_utc: datetime | None = None) -> bool:
         if not self.check_updates_on_start:

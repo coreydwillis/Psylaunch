@@ -83,6 +83,16 @@ namespace Psylaunch.Shell
 #if !NET8_0_OR_GREATER
             System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072;
 #endif
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--apply-update-plan")
+                {
+                    string planPath = (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        ? args[i + 1]
+                        : Environment.GetEnvironmentVariable("PSYLAUNCH_UPDATE_PLAN");
+                    return UpdateTransactionManager.ExecuteUpdatePlan(planPath) ? 0 : 1;
+                }
+            }
             string manifestArg = null;
             bool isDemo = false;
             string dataDirArg = null;
@@ -286,6 +296,7 @@ namespace Psylaunch.Shell
                 var txManager = new UpdateTransactionManager(dataDir);
                 if (!isDemo)
                 {
+                    txManager.CleanupStaleHelpers();
                     string txStatus = txManager.OnStartupCheck();
                     if (txStatus == "rolled_back")
                         Console.Error.WriteLine(ManifestLoader.UiText(manifest.UiStrings, "ui.update.rolled_back"));

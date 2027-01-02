@@ -347,8 +347,10 @@ class Phase3LifecycleTests(unittest.TestCase):
             self.assertFalse(dest.exists())
             self.assertFalse(dest.with_name(dest.name + ".part").exists())
 
-        # Flatpak / /usr fallback vs ~/.local swap
-        self.assertFalse(detect_install_mode(Path("/home/u/.local/share/app"), platform_name="linux", flatpak_marker_exists=True).can_self_install)
+        # Flatpak portal / /usr fallback vs ~/.local swap
+        fp_mode = detect_install_mode(Path("/home/u/.local/share/app"), platform_name="linux", flatpak_marker_exists=True)
+        self.assertTrue(fp_mode.can_self_install)
+        self.assertEqual(fp_mode.mode, "flatpak_portal")
         self.assertFalse(detect_install_mode(Path("/usr/lib/app"), platform_name="linux", flatpak_marker_exists=False).can_self_install)
         self.assertTrue(detect_install_mode(Path("/home/u/.local/share/app"), platform_name="linux", flatpak_marker_exists=False, home_dir=Path("/home/u")).can_self_install)
         self.assertFalse(detect_install_mode(Path("/Volumes/App/Starlight.app"), platform_name="macos").can_self_install)
@@ -463,6 +465,225 @@ class Phase3LifecycleTests(unittest.TestCase):
                 reloaded.assemble_launch_plan = orig_assemble  # type: ignore[method-assign]
             self.assertEqual(rc, 3)
             self.assertEqual(mgr.on_startup_check(), "none")
+
+    def test_flatpak_streaming_etag_and_watchdog(self) -> None:
+        import os
+        import time
+        from datetime import datetime, timedelta, timezone
+        from psylaunch_core import (
+            FlatpakNoUpdateError,
+            HttpFetchResult,
+            LauncherState,
+            UpdateCanceledError,
+            check_for_updates_detailed,
+            flatpak_app_id,
+            flatpak_branch,
+            flatpak_error_ui_key,
+            flatpak_progress_percent,
+            install_flatpak_update,
+            is_flatpak,
+            restart_flatpak,
+            stream_trusted_file,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Flatpak helpers
+            fake_root = root / "fp_root"
+            fake_root.mkdir()
+            self.assertFalse(is_flatpak(fake_root))
+            (fake_root / ".flatpak-info").write_text(
+                "[Application]\nname=io.example.Launcher\n[Instance]\nbranch=beta\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(is_flatpak(fake_root))
+            self.assertEqual(flatpak_branch(fake_root), "beta")
+            self.assertEqual(flatpak_app_id(fake_root), "io.example.Launcher")
+            self.assertEqual(flatpak_progress_percent({"n_ops": 2, "op": 1, "progress": 50}), 75)
+            self.assertEqual(flatpak_error_ui_key("org.freedesktop.portal.Error.NotSupported"), "ui.update.flatpak_not_supported")
+            self.assertEqual(flatpak_error_ui_key("org.freedesktop.portal.Error.AccessDenied"), "ui.update.flatpak_access_denied")
+            self.assertIsNone(flatpak_error_ui_key("org.example.Other"))
+
+            seen_fp_pct: list[int] = []
+            ev = threading.Event()
+            install_flatpak_update(
+                on_progress=seen_fp_pct.append,
+                cancel_event=ev,
+                portal_runner=lambda cb, _ev: cb(42) if cb else None,
+            )
+            self.assertEqual(seen_fp_pct, [42])
+            with self.assertRaises(FlatpakNoUpdateError):
+                install_flatpak_update(portal_runner=lambda _cb, _ev: (_ for _ in ()).throw(FlatpakNoUpdateError("empty")))
+            spawned: list[list[str]] = []
+            restart_flatpak(["/app/bin/psylaunch"], spawn_runner=spawned.append)
+            self.assertEqual(spawned, [["/app/bin/psylaunch"]])
+
+            # 2. LauncherState persistence for dismissed tag, ETag, rate-limit backoff
+            state_dir = root / "state"
+            st = LauncherState(state_dir)
+            future_utc = (datetime.now(timezone.utc) + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            st.set_dismissed_update_tag("v3.2.1")
+            st.set_update_etag('"etag-py"')
+            st.set_update_rate_limit_reset_utc(future_utc)
+            self.assertTrue(st.is_update_rate_limited())
+            st2 = LauncherState(state_dir)
+            self.assertEqual(st2.dismissed_update_tag, "v3.2.1")
+            self.assertEqual(st2.update_etag, '"etag-py"')
+            self.assertEqual(st2.update_rate_limit_reset_utc, future_utc)
+
+            # 3. Streaming download progress, cancel cleanup, max_bytes, size mismatch
+            big = b"A" * 150_000
+            cancel_ev = threading.Event()
+            cancel_dest = root / "cancel.tar.xz"
+            hits: list[int] = []
+
+            def _on_prog(w: int, _t: int) -> None:
+                hits.append(w)
+                cancel_ev.set()
+
+            with self.assertRaises(UpdateCanceledError):
+                stream_trusted_file(
+                    "https://objects.githubusercontent.com/a/big.tar.xz",
+                    cancel_dest,
+                    expected_size=len(big),
+                    max_bytes=1_000_000,
+                    cancel_event=cancel_ev,
+                    on_progress=_on_prog,
+                    fetcher=lambda u, _h: (big, u),
+                )
+            self.assertGreaterEqual(len(hits), 1)
+            self.assertFalse(cancel_dest.exists())
+            with self.assertRaises(ValueError):
+                stream_trusted_file(
+                    "https://objects.githubusercontent.com/a/big.tar.xz",
+                    root / "over.tar.xz",
+                    expected_size=1024,
+                    max_bytes=100,
+                    fetcher=lambda u, _h: (b"x" * 1024, u),
+                )
+            with self.assertRaises(ValueError):
+                stream_trusted_file(
+                    "https://objects.githubusercontent.com/a/sm.tar.xz",
+                    root / "mm.tar.xz",
+                    expected_size=10,
+                    max_bytes=100_000,
+                    fetcher=lambda u, _h: (b"x" * 20, u),
+                )
+
+            # 4. ETag 304 cache reuse & 429 rate-limit backoff
+            cache_path = root / "updates" / "releases-cache.json"
+            rel_body = json.dumps([
+                {
+                    "tag_name": "v2.0.0",
+                    "name": "Rel 2",
+                    "body": "notes",
+                    "html_url": "https://github.com/coreydwillis/Psylaunch/releases/tag/v2.0.0",
+                    "draft": False,
+                    "prerelease": False,
+                    "assets": [
+                        {
+                            "name": "Psylaunch-linux-x64.tar.xz",
+                            "browser_download_url": "https://objects.githubusercontent.com/a/p.tar.xz",
+                            "size": 5,
+                            "digest": "sha256:" + "a" * 64,
+                        }
+                    ],
+                }
+            ]).encode("utf-8")
+            now_fixed = datetime(2027, 1, 2, 0, 0, 0, tzinfo=timezone.utc)
+            r200 = check_for_updates_detailed(
+                "coreydwillis/Psylaunch",
+                "v0.1.0",
+                cache_path=cache_path,
+                now_utc=now_fixed,
+                http_fetcher=lambda u, _h: HttpFetchResult(200, rel_body, u, etag='"e1"'),
+            )
+            self.assertEqual(r200.status, "ok")
+            self.assertIsNotNone(r200.update)
+            self.assertEqual(r200.update.tag, "v2.0.0")
+            self.assertEqual(r200.update.assets[0].size, 5)
+
+            seen_inm: list[str | None] = []
+            r304 = check_for_updates_detailed(
+                "coreydwillis/Psylaunch",
+                "v0.1.0",
+                etag='"e1"',
+                cache_path=cache_path,
+                now_utc=now_fixed,
+                http_fetcher=lambda u, h: (seen_inm.append(h.get("If-None-Match")), HttpFetchResult(304, b"", u, etag='"e1"'))[1],
+            )
+            self.assertEqual(seen_inm, ['"e1"'])
+            self.assertEqual(r304.status, "not_modified")
+            self.assertEqual(r304.update.tag, "v2.0.0")
+
+            r429 = check_for_updates_detailed(
+                "coreydwillis/Psylaunch",
+                "v0.1.0",
+                cache_path=cache_path,
+                now_utc=now_fixed,
+                http_fetcher=lambda u, _h: HttpFetchResult(429, b"", u, retry_after=120),
+            )
+            self.assertEqual(r429.status, "rate_limited")
+            self.assertTrue(bool(r429.rate_limit_reset_utc))
+            r_skip = check_for_updates_detailed(
+                "coreydwillis/Psylaunch",
+                "v0.1.0",
+                rate_limit_reset_utc=r429.rate_limit_reset_utc,
+                cache_path=cache_path,
+                now_utc=now_fixed,
+                http_fetcher=lambda _u, _h: (_ for _ in ()).throw(AssertionError("should not fetch while rate limited")),
+            )
+            self.assertEqual(r_skip.status, "rate_limited")
+
+            # 5. Real /bin/sh watchdog success confirmation removes backup
+            tx_ok = UpdateTransactionManager(root / "wd_ok")
+            inst_ok = root / "inst_ok"
+            bak_ok = root / "bak_ok"
+            inst_ok.mkdir()
+            bak_ok.mkdir()
+            (inst_ok / "v.txt").write_text("v2", encoding="utf-8")
+            (bak_ok / "v.txt").write_text("v1", encoding="utf-8")
+            ok_cmd = [sys.executable, "-c", "import os, pathlib; pathlib.Path(os.environ['PSYLAUNCH_UPDATE_STARTED']).write_text('', encoding='utf-8')"]
+            tx_ok.launch_watchdog_relaunch(pid=0, launch_argv=ok_cmd, install_dir=inst_ok, backup_dir=bak_ok, old_version="v1.0.0", wait_seconds=3)
+            deadline = time.time() + 4.0
+            while bak_ok.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(bak_ok.exists(), "Watchdog did not remove backup after startup confirmation")
+            self.assertEqual((inst_ok / "v.txt").read_text(encoding="utf-8"), "v2")
+            self.assertIsNone(tx_ok.take_failed_update_note())
+
+            # confirm_watchdog_started rejects invalid path and marks healthy for valid path
+            prev_env = os.environ.get("PSYLAUNCH_UPDATE_STARTED")
+            try:
+                os.environ["PSYLAUNCH_UPDATE_STARTED"] = str(root / "watchdog-started-outside")
+                self.assertFalse(tx_ok.confirm_watchdog_started())
+                valid_marker = tx_ok.data_dir / "updates" / "watchdog-started-valid"
+                tx_ok.record_pending_boot_verify(version="v2.0.0", install_path=inst_ok, backup_path=bak_ok)
+                os.environ["PSYLAUNCH_UPDATE_STARTED"] = str(valid_marker)
+                self.assertTrue(tx_ok.confirm_watchdog_started())
+                self.assertTrue(valid_marker.is_file())
+                self.assertEqual(tx_ok.on_startup_check(), "none")
+            finally:
+                if prev_env is not None:
+                    os.environ["PSYLAUNCH_UPDATE_STARTED"] = prev_env
+                else:
+                    os.environ.pop("PSYLAUNCH_UPDATE_STARTED", None)
+
+            # 6. Real /bin/sh watchdog timeout rolls back and writes failed note
+            tx_rb = UpdateTransactionManager(root / "wd_rb")
+            inst_rb = root / "inst_rb"
+            bak_rb = root / "bak_rb"
+            inst_rb.mkdir()
+            bak_rb.mkdir()
+            (inst_rb / "v.txt").write_text("bad-v2", encoding="utf-8")
+            (bak_rb / "v.txt").write_text("good-v1", encoding="utf-8")
+            tx_rb.launch_watchdog_relaunch(pid=0, launch_argv=["/bin/true"], install_dir=inst_rb, backup_dir=bak_rb, old_version="v1.0.0", wait_seconds=1)
+            deadline = time.time() + 4.0
+            while not tx_rb.failed_note_path.is_file() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertEqual((inst_rb / "v.txt").read_text(encoding="utf-8"), "good-v1")
+            self.assertEqual(tx_rb.take_failed_update_note(), "v1.0.0")
+            self.assertIsNone(tx_rb.take_failed_update_note())
 
 
 if __name__ == "__main__":

@@ -166,7 +166,7 @@ namespace Psylaunch
             return names;
         }
 
-        static string ResolveContainedNoReparse(string rootDir, string relPath)
+        internal static string ResolveContainedNoReparse(string rootDir, string relPath)
         {
             if (string.IsNullOrEmpty(rootDir) || IsUnsafeRelative(relPath)) return null;
             try

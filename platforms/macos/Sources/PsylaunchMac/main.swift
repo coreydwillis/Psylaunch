@@ -295,8 +295,10 @@ func runCLI() -> Int32 {
         }
         let txManager = UpdateTransactionManager(dataDir: dataDir)
         if !opts.isDemo {
+            txManager.confirmWatchdogStarted()
             let txStatus = txManager.onStartupCheck()
-            if txStatus == "rolled_back" {
+            let failedNote = txManager.takeFailedUpdateNote()
+            if txStatus == "rolled_back" || failedNote != nil {
                 FileHandle.standardError.write(Data((ManifestLoader.uiText(manifest.uiStrings, "ui.update.rolled_back") + "\n").utf8))
             } else if txStatus == "rollback_failed" {
                 let repo = (manifest.product["repository"] as? String) ?? "coreydwillis/Psylaunch"

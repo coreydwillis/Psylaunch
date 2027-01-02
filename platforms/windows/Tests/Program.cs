@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using Psylaunch;
 
@@ -797,14 +798,21 @@ namespace PsylaunchTests
                 File.WriteAllBytes(fakeInst, new byte[] { 1 });
                 var mgr6 = new UpdateTransactionManager(dataDir6);
                 string capturedPlanEnv = null;
+                string capturedFile = null;
+                string capturedArgs = null;
                 mgr6.ScheduleOutOfProcessInstallerUpdate(fakeInst, instDir6, Path.Combine(instDir6, "Psylaunch.exe"), new[] { "--dark" }, "v2.0.0", 4242, psi =>
                 {
                     capturedPlanEnv = psi.EnvironmentVariables["PSYLAUNCH_UPDATE_PLAN"];
+                    capturedFile = psi.FileName;
+                    capturedArgs = psi.Arguments;
                     return true;
                 });
                 Assert(Directory.Exists(instDir6 + ".bak"), "Out-of-process handoff did not create .bak");
                 Assert(!string.IsNullOrEmpty(capturedPlanEnv) && File.Exists(capturedPlanEnv), "Missing pending-apply.json plan");
-                Assert(File.Exists(Path.Combine(dataDir6, "updates", "apply-update.ps1")), "Missing apply-update.ps1 helper");
+                Assert(!File.Exists(Path.Combine(dataDir6, "updates", "apply-update.ps1")), "apply-update.ps1 must not be created");
+                Assert(!string.IsNullOrEmpty(capturedFile) && capturedFile.IndexOf("powershell", StringComparison.OrdinalIgnoreCase) < 0, "Updater helper must not use PowerShell");
+                Assert(!string.IsNullOrEmpty(capturedArgs) && capturedArgs.IndexOf("powershell", StringComparison.OrdinalIgnoreCase) < 0 && capturedArgs.IndexOf("Bypass", StringComparison.OrdinalIgnoreCase) < 0, "Updater helper args must not reference PowerShell or Bypass");
+                Assert(capturedArgs.IndexOf("--apply-update-plan", StringComparison.Ordinal) >= 0, "Updater helper must receive --apply-update-plan");
 
                 // LauncherState + launch_plan + appearance/update_channel persistence (#21, #22)
                 string dataDir8 = Path.Combine(td, "data8");
@@ -838,7 +846,9 @@ namespace PsylaunchTests
                     mgr7.ScheduleOutOfProcessInstallerUpdate(fakeInst, instDir7, "", null, "v2.0.0", 4242, psi => false);
                 }
                 catch { helperFailedThrown = true; }
-                Assert(helperFailedThrown && !Directory.Exists(instDir7 + ".bak") && !File.Exists(Path.Combine(dataDir7, "updates", "pending-apply.json")), "Failed helper launch did not clean up");
+                Assert(helperFailedThrown && !Directory.Exists(instDir7 + ".bak") && !File.Exists(Path.Combine(dataDir7, "updates", "pending-apply.json")) && !File.Exists(Path.Combine(dataDir7, "updates", "apply-update.ps1")), "Failed helper launch did not clean up");
+                string updates7 = Path.Combine(dataDir7, "updates");
+                Assert(!Directory.Exists(updates7) || Directory.GetFiles(updates7, "psylaunch-updater-*.exe*").Length == 0, "Failed helper launch left copied helper exe behind");
 
                 // Preparation cancel & cleanup
                 string prepData = Path.Combine(td, "pdata");
@@ -2420,6 +2430,317 @@ namespace PsylaunchTests
             finally { try { Directory.Delete(td, true); } catch { } }
         }
 
+        static void WriteU16(BinaryWriter w, ushort v) { w.Write(v); }
+        static void WriteU32(BinaryWriter w, uint v) { w.Write(v); }
+
+        static void BuildTestZip(string zipPath, IList<Tuple<string, byte[], bool>> entries)
+        {
+            using (var fs = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var bw = new BinaryWriter(fs))
+            {
+                var cdRecords = new List<byte[]>();
+                foreach (var e in entries)
+                {
+                    byte[] nameBytes = Encoding.UTF8.GetBytes(e.Item1);
+                    byte[] raw = e.Item2 ?? new byte[0];
+                    byte[] payload = raw;
+                    ushort method = 0;
+                    if (e.Item3)
+                    {
+                        method = 8;
+                        using (var ms = new MemoryStream())
+                        {
+                            using (var ds = new DeflateStream(ms, CompressionMode.Compress, true))
+                                ds.Write(raw, 0, raw.Length);
+                            payload = ms.ToArray();
+                        }
+                    }
+                    uint localOffset = (uint)fs.Position;
+                    WriteU32(bw, 0x04034b50u);
+                    WriteU16(bw, 20);
+                    WriteU16(bw, 0x0800);
+                    WriteU16(bw, method);
+                    WriteU16(bw, 0);
+                    WriteU16(bw, 0);
+                    WriteU32(bw, 0);
+                    WriteU32(bw, (uint)payload.Length);
+                    WriteU32(bw, (uint)raw.Length);
+                    WriteU16(bw, (ushort)nameBytes.Length);
+                    WriteU16(bw, 0);
+                    bw.Write(nameBytes);
+                    bw.Write(payload);
+
+                    using (var cdMs = new MemoryStream())
+                    using (var cbw = new BinaryWriter(cdMs))
+                    {
+                        WriteU32(cbw, 0x02014b50u);
+                        WriteU16(cbw, 20);
+                        WriteU16(cbw, 20);
+                        WriteU16(cbw, 0x0800);
+                        WriteU16(cbw, method);
+                        WriteU16(cbw, 0);
+                        WriteU16(cbw, 0);
+                        WriteU32(cbw, 0);
+                        WriteU32(cbw, (uint)payload.Length);
+                        WriteU32(cbw, (uint)raw.Length);
+                        WriteU16(cbw, (ushort)nameBytes.Length);
+                        WriteU16(cbw, 0);
+                        WriteU16(cbw, 0);
+                        WriteU16(cbw, 0);
+                        WriteU16(cbw, 0);
+                        WriteU32(cbw, 0);
+                        WriteU32(cbw, localOffset);
+                        cbw.Write(nameBytes);
+                        cdRecords.Add(cdMs.ToArray());
+                    }
+                }
+                uint cdOffset = (uint)fs.Position;
+                foreach (var rec in cdRecords) bw.Write(rec);
+                uint cdSize = (uint)fs.Position - cdOffset;
+                WriteU32(bw, 0x06054b50u);
+                WriteU16(bw, 0);
+                WriteU16(bw, 0);
+                WriteU16(bw, (ushort)cdRecords.Count);
+                WriteU16(bw, (ushort)cdRecords.Count);
+                WriteU32(bw, cdSize);
+                WriteU32(bw, cdOffset);
+                WriteU16(bw, 0);
+            }
+        }
+
+        static void TestStreamingUpdaterAndMultiFormatWindows()
+        {
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-upd-win-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(td);
+            try
+            {
+                // 1. LauncherState persistence
+                var st = new LauncherState(td);
+                st.SetDismissedUpdateTag("v4.5.6");
+                st.SetUpdateEtag("\"etag-win\"");
+                string futureUtc = DateTime.UtcNow.AddMinutes(10).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+                st.SetUpdateRateLimitResetUtc(futureUtc);
+                Assert(st.IsUpdateRateLimited(), "Expected rate limited");
+                var st2 = new LauncherState(td);
+                Assert(st2.DismissedUpdateTag == "v4.5.6", "Dismissed tag did not persist");
+                Assert(st2.UpdateEtag == "\"etag-win\"", "ETag did not persist");
+                Assert(st2.UpdateRateLimitResetUtc == futureUtc, "Rate limit reset UTC did not persist");
+
+                // 2. Streaming download progress, cancel, size cap, mismatch
+                byte[] big = new byte[150000];
+                for (int i = 0; i < big.Length; i++) big[i] = (byte)'A';
+                string cancelDest = Path.Combine(td, "cancel.bin");
+                bool canceled = true;
+                int progressHits = 0;
+                bool cancelThrown = false;
+                try
+                {
+                    SelfUpdater.StreamTrustedFile(
+                        "https://objects.githubusercontent.com/a/big.bin",
+                        cancelDest,
+                        null,
+                        big.LongLength,
+                        1000000,
+                        60000,
+                        () => progressHits > 0 && canceled,
+                        (w, t) => { progressHits++; },
+                        (u, h) => new FetchResponse { Body = big, FinalUrl = u });
+                }
+                catch (OperationCanceledException) { cancelThrown = true; }
+                Assert(cancelThrown && progressHits >= 1 && !File.Exists(cancelDest), "Streaming cancel did not abort and clean up");
+
+                bool capThrown = false;
+                try
+                {
+                    SelfUpdater.StreamTrustedFile(
+                        "https://objects.githubusercontent.com/a/big.bin",
+                        Path.Combine(td, "over.bin"),
+                        null,
+                        1024,
+                        100,
+                        60000,
+                        null,
+                        null,
+                        (u, h) => new FetchResponse { Body = new byte[1024], FinalUrl = u });
+                }
+                catch (InvalidOperationException) { capThrown = true; }
+                Assert(capThrown, "Expected maxBytes cap rejection");
+
+                bool mismatchThrown = false;
+                try
+                {
+                    SelfUpdater.StreamTrustedFile(
+                        "https://objects.githubusercontent.com/a/sm.bin",
+                        Path.Combine(td, "mm.bin"),
+                        null,
+                        10,
+                        100000,
+                        60000,
+                        null,
+                        null,
+                        (u, h) => new FetchResponse { Body = new byte[20], FinalUrl = u });
+                }
+                catch (InvalidOperationException) { mismatchThrown = true; }
+                Assert(mismatchThrown, "Expected size mismatch rejection");
+
+                // 3. CheckForUpdatesDetailed: ETag 304 cache & 429 rate-limit backoff
+                string cachePath = Path.Combine(td, "updates", "releases-cache.json");
+                string relJson = "[{\"tag_name\":\"v2.0.0\",\"name\":\"Rel 2\",\"body\":\"notes\",\"html_url\":\"https://github.com/coreydwillis/Psylaunch/releases/tag/v2.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"Psylaunch-windows-x64.zip\",\"browser_download_url\":\"https://objects.githubusercontent.com/a/p.zip\",\"size\":12,\"digest\":\"sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\"}]}]";
+                DateTime fixedNow = new DateTime(2027, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+                var r200 = SelfUpdater.CheckForUpdatesDetailed(
+                    "coreydwillis/Psylaunch", "v0.1.0", "", false, "", "", cachePath, fixedNow,
+                    (u, h) => new FetchHttpResult { StatusCode = 200, Body = Encoding.UTF8.GetBytes(relJson), FinalUrl = u, ETag = "\"e1\"" });
+                Assert(r200.Status == "ok" && r200.Update != null && r200.Update.Tag == "v2.0.0" && r200.ETag == "\"e1\"", "Expected 200 update + ETag");
+                Assert(r200.Update.Assets[0].Size == 12, "Expected asset size parsed");
+
+                string sentIfNoneMatch = null;
+                var r304 = SelfUpdater.CheckForUpdatesDetailed(
+                    "coreydwillis/Psylaunch", "v0.1.0", "", false, "\"e1\"", "", cachePath, fixedNow,
+                    (u, h) =>
+                    {
+                        h.TryGetValue("If-None-Match", out sentIfNoneMatch);
+                        return new FetchHttpResult { StatusCode = 304, FinalUrl = u, ETag = "\"e1\"" };
+                    });
+                Assert(sentIfNoneMatch == "\"e1\"" && r304.Status == "not_modified" && r304.Update != null && r304.Update.Tag == "v2.0.0", "Expected 304 cache reuse");
+
+                var r429 = SelfUpdater.CheckForUpdatesDetailed(
+                    "coreydwillis/Psylaunch", "v0.1.0", "", false, "", "", cachePath, fixedNow,
+                    (u, h) => new FetchHttpResult { StatusCode = 429, FinalUrl = u, RetryAfter = 180 });
+                Assert(r429.Status == "rate_limited" && !string.IsNullOrEmpty(r429.RateLimitResetUtc), "Expected 429 rate_limited");
+                var rSkip = SelfUpdater.CheckForUpdatesDetailed(
+                    "coreydwillis/Psylaunch", "v0.1.0", "", false, "", r429.RateLimitResetUtc, cachePath, fixedNow,
+                    (u, h) => { throw new Exception("Should not call fetcher during rate limit backoff"); });
+                Assert(rSkip.Status == "rate_limited", "Expected rate limit short-circuit");
+
+                // 4. Package kind detection and installer args
+                Assert(SelfUpdater.DetectWindowsPackageKind("app-windows-x64.zip", "auto") == "portable_zip", "Expected portable_zip");
+                Assert(SelfUpdater.DetectWindowsPackageKind("app-inno-setup.exe", "auto") == "inno", "Expected inno");
+                Assert(SelfUpdater.DetectWindowsPackageKind("app-setup.exe", "auto") == "psylaunch_setup", "Expected psylaunch_setup");
+                Assert(SelfUpdater.DetectWindowsPackageKind("app-portable.exe", "auto") == "portable_exe", "Expected portable_exe");
+                Assert(SelfUpdater.DetectWindowsPackageKind("whatever.exe", "psylaunch_setup") == "psylaunch_setup", "Expected explicit override");
+                string[] psArgs = SelfUpdater.BuildWindowsInstallerArgs("psylaunch_setup", @"C:\Apps\Game", 99, true);
+                Assert(Array.IndexOf(psArgs, "/install") >= 0 && Array.IndexOf(psArgs, "/silent") >= 0 && Array.IndexOf(psArgs, "/waitpid=99") >= 0 && Array.IndexOf(psArgs, "/open") >= 0, "Unexpected psylaunch_setup args");
+                string[] innoArgs = SelfUpdater.BuildWindowsInstallerArgs("inno", @"C:\Apps\Game");
+                Assert(Array.IndexOf(innoArgs, "/VERYSILENT") >= 0 && Array.IndexOf(innoArgs, "/NORESTART") >= 0, "Unexpected inno args");
+
+                // 5. SafeExtractZipArchive: Stored + Deflate, traversal rejection, zip-bomb rejection
+                string goodZip = Path.Combine(td, "good.zip");
+                BuildTestZip(goodZip, new[]
+                {
+                    Tuple.Create("pkg/stored.txt", Encoding.UTF8.GetBytes("stored-hello"), false),
+                    Tuple.Create("pkg/deflated.txt", Encoding.UTF8.GetBytes("deflated-world-deflated-world"), true),
+                });
+                string outGood = Path.Combine(td, "out_good");
+                SelfUpdater.SafeExtractZipArchive(goodZip, outGood);
+                Assert(File.ReadAllText(Path.Combine(outGood, "pkg", "stored.txt"), Encoding.UTF8) == "stored-hello", "Stored zip entry mismatch");
+                Assert(File.ReadAllText(Path.Combine(outGood, "pkg", "deflated.txt"), Encoding.UTF8) == "deflated-world-deflated-world", "Deflated zip entry mismatch");
+
+                string badZip = Path.Combine(td, "bad.zip");
+                BuildTestZip(badZip, new[] { Tuple.Create("../escape.txt", Encoding.UTF8.GetBytes("evil"), false) });
+                bool badThrown = false;
+                try { SelfUpdater.SafeExtractZipArchive(badZip, Path.Combine(td, "out_bad")); }
+                catch { badThrown = true; }
+                Assert(badThrown, "Traversal zip entry must be rejected");
+
+                bool bombThrown = false;
+                try { SelfUpdater.SafeExtractZipArchive(goodZip, Path.Combine(td, "out_bomb"), 10); }
+                catch (InvalidOperationException) { bombThrown = true; }
+                Assert(bombThrown, "Zip bomb exceeding maxExtractedBytes must be rejected");
+
+                // 6. ExecuteUpdatePlan for all 4 formats + rollback + CleanupStaleHelpers
+                foreach (string fmt in new[] { "inno", "psylaunch_setup", "portable_zip", "portable_exe" })
+                {
+                    string appDir = Path.Combine(td, "plan_" + fmt);
+                    string bakDir = appDir + ".bak";
+                    Directory.CreateDirectory(appDir);
+                    File.WriteAllText(Path.Combine(appDir, "ver.txt"), "v1", Encoding.UTF8);
+                    Directory.CreateDirectory(bakDir);
+                    File.WriteAllText(Path.Combine(bakDir, "ver.txt"), "v1", Encoding.UTF8);
+                    string pkgPath = Path.Combine(td, "pkg_" + fmt + (fmt == "portable_zip" ? ".zip" : ".exe"));
+                    if (fmt == "portable_zip")
+                        BuildTestZip(pkgPath, new[] { Tuple.Create("sub/ver.txt", Encoding.UTF8.GetBytes("v2"), true) });
+                    else
+                        File.WriteAllText(pkgPath, "v2-exe", Encoding.UTF8);
+
+                    string planPath = Path.Combine(td, "plan_" + fmt + ".json");
+                    string statePath = Path.Combine(td, "state_" + fmt + ".json");
+                    string relaunchExe = Path.Combine(appDir, "Psylaunch.exe");
+                    var plan = new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "pid", 1234L },
+                        { "installerExe", pkgPath },
+                        { "packageKind", fmt },
+                        { "installDir", appDir },
+                        { "backupDir", bakDir },
+                        { "statePath", statePath },
+                        { "relaunchExe", relaunchExe },
+                        { "relaunchArguments", "--dark" },
+                        { "version", "v2.0.0" },
+                    };
+                    AtomicFiles.WriteText(planPath, MiniJson.Write(plan, true));
+
+                    bool sawWait = false;
+                    bool sawRelaunch = false;
+                    string[] capturedInstArgs = null;
+                    bool ok = UpdateTransactionManager.ExecuteUpdatePlan(
+                        planPath,
+                        (exe, a) => { capturedInstArgs = a; return 0; },
+                        psi => { sawRelaunch = true; },
+                        pid => { sawWait = pid == 1234; });
+                    Assert(ok && sawWait && sawRelaunch, "ExecuteUpdatePlan failed for " + fmt);
+                    Assert(!File.Exists(planPath) && !File.Exists(pkgPath), "ExecuteUpdatePlan did not clean up plan/package for " + fmt);
+                    if (fmt == "inno")
+                        Assert(capturedInstArgs != null && Array.IndexOf(capturedInstArgs, "/VERYSILENT") >= 0, "inno args missing");
+                    else if (fmt == "psylaunch_setup")
+                        Assert(capturedInstArgs != null && Array.IndexOf(capturedInstArgs, "/install") >= 0, "psylaunch_setup args missing");
+                    else if (fmt == "portable_zip")
+                        Assert(File.ReadAllText(Path.Combine(appDir, "ver.txt"), Encoding.UTF8) == "v2", "portable_zip did not swap v2");
+                    else if (fmt == "portable_exe")
+                        Assert(File.ReadAllText(relaunchExe, Encoding.UTF8) == "v2-exe", "portable_exe did not replace target exe");
+                }
+
+                // Rollback on installer exit code != 0
+                string rbApp = Path.Combine(td, "rb_app");
+                string rbBak = rbApp + ".bak";
+                Directory.CreateDirectory(rbApp);
+                Directory.CreateDirectory(rbBak);
+                File.WriteAllText(Path.Combine(rbApp, "ver.txt"), "broken-v2", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(rbBak, "ver.txt"), "good-v1", Encoding.UTF8);
+                string rbPkg = Path.Combine(td, "rb_setup.exe");
+                File.WriteAllBytes(rbPkg, new byte[] { 1 });
+                string rbPlan = Path.Combine(td, "rb_plan.json");
+                string rbState = Path.Combine(td, "rb_state.json");
+                AtomicFiles.WriteText(rbPlan, MiniJson.Write(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "pid", 0L },
+                    { "installerExe", rbPkg },
+                    { "packageKind", "inno" },
+                    { "installDir", rbApp },
+                    { "backupDir", rbBak },
+                    { "statePath", rbState },
+                    { "relaunchExe", Path.Combine(rbApp, "Psylaunch.exe") },
+                    { "relaunchArguments", "" },
+                    { "version", "v2.0.0" },
+                }, true));
+                bool rbOk = UpdateTransactionManager.ExecuteUpdatePlan(rbPlan, (exe, a) => 5, psi => { }, pid => { });
+                Assert(!rbOk && File.ReadAllText(Path.Combine(rbApp, "ver.txt"), Encoding.UTF8) == "good-v1", "Failed update plan did not roll back");
+                Assert(File.Exists(rbState) && File.ReadAllText(rbState, Encoding.UTF8).Contains("rolled_back"), "Expected rolled_back status in state");
+
+                // CleanupStaleHelpers removes old psylaunch-updater-*.exe*
+                string staleData = Path.Combine(td, "stale_data");
+                string staleUpdates = Path.Combine(staleData, "updates");
+                Directory.CreateDirectory(staleUpdates);
+                string staleExe = Path.Combine(staleUpdates, "psylaunch-updater-deadbeef.exe");
+                string staleCfg = staleExe + ".config";
+                File.WriteAllBytes(staleExe, new byte[] { 1 });
+                File.WriteAllBytes(staleCfg, new byte[] { 2 });
+                new UpdateTransactionManager(staleData).CleanupStaleHelpers();
+                Assert(!File.Exists(staleExe) && !File.Exists(staleCfg), "CleanupStaleHelpers did not remove stale helper files");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
+            Console.WriteLine("PASS streaming_updater_and_multiformat_windows");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -2469,6 +2790,7 @@ namespace PsylaunchTests
                 TestWave1ContractsAndSharedLogRead(demoDir, stdPath);
                 TestJoinBrowserAndPrepCompletion(root, demoDir, stdPath);
                 TestLoggingPrereleaseAndGitHubAuth(root, demoDir, stdPath);
+                TestStreamingUpdaterAndMultiFormatWindows();
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

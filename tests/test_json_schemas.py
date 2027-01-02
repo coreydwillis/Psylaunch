@@ -326,6 +326,48 @@ class JsonSchemaTests(unittest.TestCase):
         self.assertIn("open_logs_folder", enum_vals)
         self.assertIn("open_data_folder", enum_vals)
 
+    def test_updater_streaming_and_package_schema(self) -> None:
+        schema = json.loads((SCHEMAS_DIR / "launcher.schema.json").read_text(encoding="utf-8"))
+        up_props = schema["$defs"]["capabilities"]["properties"]["updater"]["properties"]
+        self.assertEqual(
+            up_props["windowsInstallerKind"]["enum"],
+            ["auto", "inno", "psylaunch_setup", "portable_zip", "portable_exe"],
+        )
+        self.assertEqual(up_props["maxAssetBytes"]["minimum"], 1048576)
+        self.assertEqual(up_props["maxAssetBytes"]["maximum"], 2147483648)
+        self.assertEqual(up_props["bundleId"]["type"], "string")
+        self.assertEqual(up_props["bundleId"]["minLength"], 1)
+
+        try:
+            from jsonschema import Draft202012Validator  # type: ignore[import-not-found]
+        except ImportError:
+            return
+        validator = Draft202012Validator(schema)
+        base = json.loads((DEMO_DIR / "launcher.json").read_text(encoding="utf-8"))
+        base.setdefault("capabilities", {}).setdefault("updater", {})
+        for kind in ("auto", "inno", "psylaunch_setup", "portable_zip", "portable_exe"):
+            cand = json.loads(json.dumps(base))
+            cand["capabilities"]["updater"]["windowsInstallerKind"] = kind
+            cand["capabilities"]["updater"]["maxAssetBytes"] = 256 * 1024 * 1024
+            cand["capabilities"]["updater"]["bundleId"] = "io.github.example.Launcher"
+            validator.validate(cand)
+
+        bad_kind = json.loads(json.dumps(base))
+        bad_kind["capabilities"]["updater"]["windowsInstallerKind"] = "msi_bogus"
+        self.assertFalse(validator.is_valid(bad_kind))
+
+        bad_max_low = json.loads(json.dumps(base))
+        bad_max_low["capabilities"]["updater"]["maxAssetBytes"] = 100
+        self.assertFalse(validator.is_valid(bad_max_low))
+
+        bad_max_high = json.loads(json.dumps(base))
+        bad_max_high["capabilities"]["updater"]["maxAssetBytes"] = 3 * 1024 * 1024 * 1024
+        self.assertFalse(validator.is_valid(bad_max_high))
+
+        bad_bundle = json.loads(json.dumps(base))
+        bad_bundle["capabilities"]["updater"]["bundleId"] = ""
+        self.assertFalse(validator.is_valid(bad_bundle))
+
 
 if __name__ == "__main__":
     unittest.main()

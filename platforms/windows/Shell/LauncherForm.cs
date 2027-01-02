@@ -88,6 +88,7 @@ namespace Psylaunch.Shell
         string _updateMessage = "";
         ReleaseUpdate _availableUpdate;
         bool _updateInProgress;
+        volatile bool _updateCancelRequested;
         string _lastPsyNetStatus = "";
         string _editionCacheDir;
         EditionVerification _editionCacheVal;
@@ -101,7 +102,10 @@ namespace Psylaunch.Shell
             var upCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("updater", out upObj) ? upObj as IDictionary<string, object> : null;
             string prefix = upCap != null && upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
             var cand = SelfUpdater.SelectPlatformAsset(_availableUpdate, "windows", prefix);
-            if (cand == null || !cand.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            if (cand == null) return false;
+            bool okExt = cand.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                || cand.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+            if (!okExt) return false;
             asset = cand;
             return true;
         }
@@ -115,7 +119,8 @@ namespace Psylaunch.Shell
             string actionLabel = canSelfInstall
                 ? Ui("ui.update.install_restart")
                 : Ui("ui.update.open_release");
-            _homePanel.ConfigureUpdateActions(visible && _availableUpdate != null, Ui("ui.update.whats_new"), actionLabel);
+            string dismissLabel = Ui(_updateInProgress ? "ui.update.cancel" : "ui.update.dismiss");
+            _homePanel.ConfigureUpdateActions(visible && _availableUpdate != null, Ui("ui.update.whats_new"), actionLabel, dismissLabel);
             RefreshAll();
         }
 
@@ -227,6 +232,7 @@ namespace Psylaunch.Shell
             _homePanel.MenuClicked += ShowOverflowMenu;
             _homePanel.UpdateNotesClicked += OpenGuide;
             _homePanel.UpdateActionClicked += OpenUpdateAction;
+            _homePanel.UpdateDismissClicked += OnUpdateDismissOrCancel;
             _homePanel.FileDropped += HandleSelectedSource;
             _contentHost.Controls.Add(_homePanel);
 
@@ -1798,6 +1804,20 @@ namespace Psylaunch.Shell
                 CheckForUpdates(true);
         }
 
+        void OnUpdateDismissOrCancel()
+        {
+            if (_updateInProgress)
+            {
+                _updateCancelRequested = true;
+                return;
+            }
+            if (_availableUpdate != null)
+            {
+                try { _session.State.SetDismissedUpdateTag(_availableUpdate.Tag); } catch { }
+                SetAvailableUpdate(null);
+            }
+        }
+
         void CheckForUpdates(bool quiet = false)
         {
             object repoObj, upObj;
@@ -1813,23 +1833,41 @@ namespace Psylaunch.Shell
             string prefix = upCap.TryGetValue("assetPrefix", out prefObj) && prefObj is string ? (string)prefObj : "";
             bool includePre = string.Equals(_session.GetValue("update_channel") as string, "prerelease", StringComparison.Ordinal);
             string currentTag = "v" + _manifest.ProductVersion;
+            string etag = _session.State.UpdateEtag;
+            string resetUtc = _session.State.UpdateRateLimitResetUtc;
+            string cachePath = Path.Combine(_session.DataDir, "updates", "releases-cache.json");
             var t = new System.Threading.Thread(() =>
             {
                 try
                 {
-                    var found = SelfUpdater.CheckForUpdates(repo, currentTag, prefix, includePre, null);
+                    var res = SelfUpdater.CheckForUpdatesDetailed(repo, currentTag, prefix, includePre, etag, resetUtc, cachePath);
                     if (IsDisposed || !IsHandleCreated) return;
                     BeginInvoke((Action)(() =>
                     {
-                        try { _session.State.SetLastUpdateCheckUtc(); } catch { }
-                        if (found == null)
+                        try
+                        {
+                            _session.State.SetLastUpdateCheckUtc();
+                            _session.State.SetUpdateEtag(res.ETag);
+                            _session.State.SetUpdateRateLimitResetUtc(res.RateLimitResetUtc);
+                        }
+                        catch { }
+                        if (string.Equals(res.Status, "rate_limited", StringComparison.Ordinal))
+                        {
+                            if (!quiet) SetStatus(Ui("ui.update.rate_limited"));
+                            return;
+                        }
+                        if (res.Update == null)
                         {
                             SetAvailableUpdate(null);
                             if (!quiet) SetStatus(Ui("ui.update.up_to_date"));
                         }
+                        else if (quiet && string.Equals(res.Update.Tag, _session.State.DismissedUpdateTag, StringComparison.Ordinal))
+                        {
+                            SetAvailableUpdate(null);
+                        }
                         else
                         {
-                            SetAvailableUpdate(found);
+                            SetAvailableUpdate(res.Update);
                         }
                     }));
                 }
@@ -1856,8 +1894,22 @@ namespace Psylaunch.Shell
             ReleaseAsset asset;
             if (CanSelfInstallUpdate(out asset))
             {
+                if (_launchState != "idle")
+                {
+                    SetStatus(Ui("ui.update.game_running"));
+                    return;
+                }
+                object upObj, maxObj, kindObj;
+                var upCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("updater", out upObj) ? upObj as IDictionary<string, object> : null;
+                long maxBytes = upCap != null && upCap.TryGetValue("maxAssetBytes", out maxObj) && MiniJson.IsNumber(maxObj)
+                    ? Convert.ToInt64(maxObj, CultureInfo.InvariantCulture)
+                    : SelfUpdater.DefaultMaxAssetBytes;
+                string installerKind = upCap != null && upCap.TryGetValue("windowsInstallerKind", out kindObj) && kindObj is string
+                    ? (string)kindObj
+                    : "auto";
+                _updateCancelRequested = false;
                 _updateInProgress = true;
-                _homePanel.SetUpdateBusy(true);
+                _homePanel.SetUpdateBusy(true, Ui("ui.update.cancel"));
                 string dlPath = Path.Combine(_session.DataDir, "updates", asset.Name);
                 string installDir = AppDomain.CurrentDomain.BaseDirectory;
                 string dataDir = _session.DataDir;
@@ -1866,18 +1918,76 @@ namespace Psylaunch.Shell
                 string[] rawArgs = Environment.GetCommandLineArgs();
                 var forwardArgs = new List<string>();
                 for (int i = 1; i < rawArgs.Length; i++) forwardArgs.Add(rawArgs[i]);
-                SetStatus(Ui("ui.update.available") + ": " + upd.Tag);
+                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.update.downloading", new KeyValuePair<string, string>("tag", upd.Tag)));
+                int lastPct = -1;
                 var t = new System.Threading.Thread(() =>
                 {
                     bool handoffScheduled = false;
                     try
                     {
-                        SelfUpdater.VerifyAndDownloadAsset(upd, asset, dlPath);
+                        SelfUpdater.VerifyAndDownloadAsset(
+                            upd,
+                            asset,
+                            dlPath,
+                            null,
+                            null,
+                            maxBytes,
+                            SelfUpdater.DefaultStreamTimeoutMs,
+                            () => _updateCancelRequested,
+                            (written, total) =>
+                            {
+                                if (total <= 0) return;
+                                int pct = (int)Math.Min(100L, (written * 100L) / total);
+                                if (pct == lastPct) return;
+                                lastPct = pct;
+                                if (IsDisposed || !IsHandleCreated) return;
+                                string msg = ManifestLoader.UiText(
+                                    _manifest.UiStrings,
+                                    "ui.update.downloading_progress",
+                                    new KeyValuePair<string, string>("tag", upd.Tag),
+                                    new KeyValuePair<string, string>("percent", pct.ToString(CultureInfo.InvariantCulture)));
+                                BeginInvoke((Action)(() => SetStatus(msg)));
+                            });
+                        if (_updateCancelRequested)
+                            throw new OperationCanceledException("Update canceled");
+                        bool isIdle = true;
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            Invoke((Action)(() =>
+                            {
+                                isIdle = _launchState == "idle";
+                                if (isIdle)
+                                    SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.update.installing", new KeyValuePair<string, string>("tag", upd.Tag)));
+                            }));
+                        }
+                        if (!isIdle)
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke((Action)(() =>
+                                {
+                                    _updateInProgress = false;
+                                    _homePanel.SetUpdateBusy(false, Ui("ui.update.dismiss"));
+                                    SetStatus(Ui("ui.update.game_running"));
+                                }));
+                            }
+                            return;
+                        }
                         new UpdateTransactionManager(dataDir).ScheduleOutOfProcessInstallerUpdate(
-                            dlPath, installDir, exePath, forwardArgs, upd.Tag, currentPid);
+                            dlPath, installDir, exePath, forwardArgs, upd.Tag, currentPid, null, installerKind);
                         handoffScheduled = true;
                         if (IsDisposed || !IsHandleCreated) return;
                         BeginInvoke((Action)(() => Application.Exit()));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            _updateInProgress = false;
+                            _homePanel.SetUpdateBusy(false, Ui("ui.update.dismiss"));
+                            SetStatus(Ui("ui.update.canceled"));
+                        }));
                     }
                     catch (Exception ex)
                     {
@@ -1885,7 +1995,7 @@ namespace Psylaunch.Shell
                         BeginInvoke((Action)(() =>
                         {
                             _updateInProgress = false;
-                            _homePanel.SetUpdateBusy(false);
+                            _homePanel.SetUpdateBusy(false, Ui("ui.update.dismiss"));
                             SetStatus(ex.Message);
                         }));
                     }

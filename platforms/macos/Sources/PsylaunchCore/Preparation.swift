@@ -58,7 +58,9 @@ public final class PreparationCoordinator {
                 invalid = true
             } else {
                 let cand = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cand.isEmpty {
+                if cand.isEmpty {
+                    invalid = true
+                } else {
                     var isDir: ObjCBool = false
                     if !FileManager.default.fileExists(atPath: cand, isDirectory: &isDir) || !isDir.boolValue {
                         invalid = true

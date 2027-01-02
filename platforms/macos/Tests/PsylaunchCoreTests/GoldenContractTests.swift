@@ -1798,6 +1798,12 @@ final class GoldenContractTests: XCTestCase {
             )
             XCTAssertNil(cCtrl.validatedGameDir)
             XCTAssertTrue(cCtrl.invalidGameDir)
+            let cWs = PreparationCoordinator.resolveCompletion(
+                PreparationResult(ok: true, canceled: false, errorMessage: "", result: ["gameDir": "   "], logText: ""),
+                manifest: manifest
+            )
+            XCTAssertNil(cWs.validatedGameDir)
+            XCTAssertTrue(cWs.invalidGameDir)
         }
     }
 }

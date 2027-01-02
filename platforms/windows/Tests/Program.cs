@@ -2316,6 +2316,14 @@ namespace PsylaunchTests
                     },
                     manifest);
                 Assert(cCtrl.ValidatedGameDir == "" && cCtrl.InvalidGameDir, "control char dir should flag InvalidGameDir");
+                var cWs = PreparationCoordinator.ResolveCompletion(
+                    new PreparationResult
+                    {
+                        Ok = true,
+                        Result = new Dictionary<string, object>(StringComparer.Ordinal) { { "gameDir", "   " } }
+                    },
+                    manifest);
+                Assert(cWs.ValidatedGameDir == "" && cWs.InvalidGameDir, "whitespace-only dir should flag InvalidGameDir");
             });
             Console.WriteLine("PASS join_browser_and_prep_completion");
         }

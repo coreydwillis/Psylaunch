@@ -130,20 +130,21 @@ namespace Psylaunch
                 else
                 {
                     string cand = rawDir.Trim();
-                    if (cand.Length > 0)
+                    if (cand.Length == 0)
                     {
-                        if (!Directory.Exists(cand))
-                        {
-                            comp.InvalidGameDir = true;
-                        }
+                        comp.InvalidGameDir = true;
+                    }
+                    else if (!Directory.Exists(cand))
+                    {
+                        comp.InvalidGameDir = true;
+                    }
+                    else
+                    {
+                        string resolved = GameInstaller.ResolveChosenGameDir(cand, manifest);
+                        if (!string.IsNullOrEmpty(resolved))
+                            comp.ValidatedGameDir = resolved;
                         else
-                        {
-                            string resolved = GameInstaller.ResolveChosenGameDir(cand, manifest);
-                            if (!string.IsNullOrEmpty(resolved))
-                                comp.ValidatedGameDir = resolved;
-                            else
-                                comp.InvalidGameDir = true;
-                        }
+                            comp.InvalidGameDir = true;
                     }
                 }
             }

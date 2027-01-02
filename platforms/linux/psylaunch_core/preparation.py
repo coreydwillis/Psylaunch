@@ -63,7 +63,9 @@ def resolve_preparation_completion(res: PreparationResult | Mapping[str, Any], m
             invalid = True
         else:
             cand = raw_dir.strip()
-            if cand:
+            if not cand:
+                invalid = True
+            else:
                 cand_path = Path(cand)
                 if not cand_path.is_dir():
                     invalid = True

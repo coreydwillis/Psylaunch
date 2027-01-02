@@ -1736,6 +1736,12 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             )
             self.assertEqual(c_ctrl.validated_game_dir, "")
             self.assertTrue(c_ctrl.invalid_game_dir)
+            c_ws = resolve_preparation_completion(
+                PreparationResult(ok=True, result={"gameDir": "   "}),
+                manifest,
+            )
+            self.assertEqual(c_ws.validated_game_dir, "")
+            self.assertTrue(c_ws.invalid_game_dir)
 
 
 if __name__ == "__main__":

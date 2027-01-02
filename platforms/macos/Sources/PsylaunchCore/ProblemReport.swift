@@ -142,7 +142,16 @@ public enum ProblemReportGenerator {
         }
         if shown == 0 { lines.append("None") }
 
-        for rel in logFiles {
+        var seenLogs = Set(logFiles.map { $0.lowercased() })
+        var effectiveLogs = logFiles
+        for builtinLog in ["launcher.log", "crash.log"] {
+            if !seenLogs.contains(builtinLog) && FileManager.default.fileExists(atPath: dataDir.appendingPathComponent(builtinLog).path) {
+                seenLogs.insert(builtinLog)
+                effectiveLogs.append(builtinLog)
+            }
+        }
+
+        for rel in effectiveLogs {
             guard let url = try? ManifestLoader.resolveSafePath(baseDir: dataDir, relPath: rel, fieldName: "problemReport.logFiles"),
                   let content = tailFile(url, maxLines: maxLines) else { continue }
             lines.append("")
@@ -164,5 +173,99 @@ public enum ProblemReportGenerator {
     public static func write(_ text: String, to destURL: URL) throws {
         try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try text.write(to: destURL, atomically: true, encoding: .utf8)
+    }
+}
+
+public final class LauncherLogger {
+    public static let defaultMaxBytes: UInt64 = 512 * 1024
+    private let lock = NSLock()
+    public let dataDir: URL
+    private let homeDir: URL
+    private let maxBytes: UInt64
+    private let customPatterns: [String]
+    private var gameDir: URL?
+    private var extraSecrets: [String]
+
+    public var logURL: URL { dataDir.appendingPathComponent("launcher.log") }
+    public var crashLogURL: URL { dataDir.appendingPathComponent("crash.log") }
+
+    public init(
+        dataDir: URL,
+        gameDir: URL? = nil,
+        homeDir: URL = FileManager.default.homeDirectoryForCurrentUser,
+        extraSecrets: [String] = [],
+        customPatterns: [String] = [],
+        maxBytes: UInt64 = defaultMaxBytes
+    ) {
+        self.dataDir = dataDir.standardizedFileURL.resolvingSymlinksInPath()
+        self.gameDir = gameDir
+        self.homeDir = homeDir
+        self.extraSecrets = extraSecrets
+        self.customPatterns = customPatterns
+        self.maxBytes = max(1024, maxBytes)
+    }
+
+    public func setContext(gameDir: URL?, extraSecrets: [String]? = nil) {
+        lock.lock()
+        self.gameDir = gameDir
+        if let extraSecrets { self.extraSecrets = extraSecrets }
+        lock.unlock()
+    }
+
+    public func info(_ message: String) { log("INFO", message) }
+    public func warn(_ message: String) { log("WARN", message) }
+    public func error(_ message: String) { log("ERROR", message) }
+
+    public func log(_ level: String, _ message: String) {
+        writeEntry(to: logURL, level: level, message: message)
+    }
+
+    public func logCrash(context: String, detail: String) {
+        let body = context.isEmpty ? detail : "\(context)\n\(detail)"
+        writeEntry(to: crashLogURL, level: "FATAL", message: body)
+        let first = detail.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first.map(String.init) ?? ""
+        writeEntry(to: logURL, level: "ERROR", message: "Unhandled crash (\(context.isEmpty ? "unknown" : context)): \(first)")
+    }
+
+    private func writeEntry(to url: URL, level: String, message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        rotateIfNeeded(url)
+        let mergedSecrets = extraSecrets + ProblemReportGenerator.collectEnvSecrets()
+        let redacted = ProblemReportGenerator.redact(
+            message,
+            home: homeDir.path,
+            gameDir: gameDir?.path ?? "",
+            dataDir: dataDir.path,
+            extraSecrets: mergedSecrets,
+            customPatterns: customPatterns
+        )
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        let ts = fmt.string(from: Date())
+        let trimmed = redacted.trimmingCharacters(in: .newlines)
+        let line = "\(ts) [\(level.uppercased())] \(trimmed)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if fm.fileExists(atPath: url.path), let fh = try? FileHandle(forWritingTo: url) {
+            defer { try? fh.close() }
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: data)
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func rotateIfNeeded(_ url: URL) {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.uint64Value,
+              size >= maxBytes else {
+            return
+        }
+        let backup = URL(fileURLWithPath: url.path + ".1")
+        if fm.fileExists(atPath: backup.path) { try? fm.removeItem(at: backup) }
+        try? fm.moveItem(at: url, to: backup)
     }
 }

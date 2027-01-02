@@ -6,12 +6,13 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tarfile
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 ALLOWED_UPDATE_HOSTS = frozenset(
     {
@@ -44,12 +45,58 @@ def is_trusted_github_url(url: str) -> bool:
     return host in ALLOWED_UPDATE_HOSTS
 
 
+def is_github_api_url(url: str) -> bool:
+    if not url or not isinstance(url, str):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    if parsed.username or parsed.password:
+        return False
+    return (parsed.hostname or "").lower() == "api.github.com"
+
+
+def resolve_github_token(
+    env: Mapping[str, str] | None = None,
+    gh_token_runner: Callable[[], str | None] | None = None,
+) -> str | None:
+    source = os.environ if env is None else env
+    for key in ("PSYLAUNCH_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
+        val = str(source.get(key) or "").strip()
+        if val and "\n" not in val and "\r" not in val:
+            return val
+    if gh_token_runner is not None:
+        try:
+            tok = str(gh_token_runner() or "").strip()
+            return tok if tok and "\n" not in tok and "\r" not in tok else None
+        except Exception:
+            return None
+    try:
+        proc = subprocess.run(
+            ["gh", "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            tok = (proc.stdout or "").strip()
+            if tok and "\n" not in tok and "\r" not in tok:
+                return tok
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, newurl)
         if not is_trusted_github_url(resolved):
             raise ValueError(f"Blocked untrusted redirect URL: {resolved}")
-        return super().redirect_request(req, fp, code, msg, headers, resolved)
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None and not is_github_api_url(resolved):
+            new_req.remove_header("Authorization")
+        return new_req
 
 
 def parse_semver(tag: str) -> tuple[int, int, int, int, int]:
@@ -256,9 +303,14 @@ def check_for_updates(
     asset_prefix: str = "",
     include_prereleases: bool = False,
     fetcher: Callable[[str, dict[str, str]], tuple[bytes, str]] | None = None,
+    env: Mapping[str, str] | None = None,
+    gh_token_runner: Callable[[], str | None] | None = None,
 ) -> ReleaseUpdate | None:
     url = f"https://api.github.com/repos/{repository}/releases?per_page=15"
     headers = {"User-Agent": "Psylaunch-Updater/1.0", "Accept": "application/vnd.github+json"}
+    token = resolve_github_token(env=env, gh_token_runner=gh_token_runner)
+    if token and is_github_api_url(url):
+        headers["Authorization"] = f"Bearer {token}"
     raw = fetch_trusted_bytes(url, headers=headers, fetcher=fetcher)
     releases = json.loads(raw.decode("utf-8"))
     if not isinstance(releases, list):

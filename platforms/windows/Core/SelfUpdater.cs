@@ -247,19 +247,95 @@ namespace Psylaunch
             return neutral;
         }
 
+        public static bool IsGitHubApiUrl(string url)
+        {
+            Uri uri;
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out uri))
+                return false;
+            if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+                return false;
+            return string.Equals(uri.Host, "api.github.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string ResolveGitHubToken(IDictionary<string, string> env = null, Func<string> ghTokenRunner = null)
+        {
+            string[] keys = { "PSYLAUNCH_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN" };
+            foreach (var key in keys)
+            {
+                string val = null;
+                if (env != null)
+                    env.TryGetValue(key, out val);
+                else
+                    val = Environment.GetEnvironmentVariable(key);
+                val = (val ?? "").Trim();
+                if (!string.IsNullOrEmpty(val) && val.IndexOf('\n') < 0 && val.IndexOf('\r') < 0)
+                    return val;
+            }
+            if (ghTokenRunner != null)
+            {
+                try
+                {
+                    var tok = (ghTokenRunner() ?? "").Trim();
+                    return !string.IsNullOrEmpty(tok) && tok.IndexOf('\n') < 0 && tok.IndexOf('\r') < 0 ? tok : null;
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "gh",
+                    Arguments = "auth token",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                using (var proc = System.Diagnostics.Process.Start(psi))
+                {
+                    if (proc == null) return null;
+                    string output = proc.StandardOutput.ReadToEnd();
+                    if (!proc.WaitForExit(2000))
+                    {
+                        try { proc.Kill(); } catch { }
+                        return null;
+                    }
+                    if (proc.ExitCode == 0)
+                    {
+                        var tok = (output ?? "").Trim();
+                        if (!string.IsNullOrEmpty(tok) && tok.IndexOf('\n') < 0 && tok.IndexOf('\r') < 0)
+                            return tok;
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            return null;
+        }
+
         static FetchResponse DefaultFetch(string url, IDictionary<string, string> headers)
         {
             string current = url;
+            var currentHeaders = new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
             for (int hop = 0; hop < 6; hop++)
             {
                 if (!IsTrustedGitHubUrl(current))
                     throw new InvalidOperationException("Blocked untrusted redirect URL: " + current);
+                if (!IsGitHubApiUrl(current))
+                    currentHeaders.Remove("Authorization");
 #if NET5_0_OR_GREATER || NETCOREAPP
                 using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
                 using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) })
                 using (var req = new HttpRequestMessage(HttpMethod.Get, current))
                 {
-                    foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                    foreach (var kv in currentHeaders) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
                     var resp = client.SendAsync(req).GetAwaiter().GetResult();
                     int code = (int)resp.StatusCode;
                     if (code >= 300 && code < 400 && resp.Headers.Location != null)
@@ -267,6 +343,8 @@ namespace Psylaunch
                         var next = new Uri(new Uri(current), resp.Headers.Location).AbsoluteUri;
                         if (!IsTrustedGitHubUrl(next))
                             throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
+                        if (!IsGitHubApiUrl(next))
+                            currentHeaders.Remove("Authorization");
                         current = next;
                         continue;
                     }
@@ -280,7 +358,7 @@ namespace Psylaunch
                 req.AllowAutoRedirect = false;
                 req.Timeout = 20000;
                 req.ReadWriteTimeout = 20000;
-                foreach (var kv in headers)
+                foreach (var kv in currentHeaders)
                 {
                     if (string.Equals(kv.Key, "User-Agent", StringComparison.OrdinalIgnoreCase)) req.UserAgent = kv.Value;
                     else if (string.Equals(kv.Key, "Accept", StringComparison.OrdinalIgnoreCase)) req.Accept = kv.Value;
@@ -296,6 +374,8 @@ namespace Psylaunch
                         string next = new Uri(new Uri(current), loc).AbsoluteUri;
                         if (!IsTrustedGitHubUrl(next))
                             throw new InvalidOperationException("Blocked untrusted redirect URL: " + next);
+                        if (!IsGitHubApiUrl(next))
+                            currentHeaders.Remove("Authorization");
                         current = next;
                         continue;
                     }
@@ -329,7 +409,9 @@ namespace Psylaunch
             string currentTag,
             string assetPrefix = "",
             bool includePrereleases = false,
-            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null)
+            Func<string, IDictionary<string, string>, FetchResponse> fetcher = null,
+            IDictionary<string, string> env = null,
+            Func<string> ghTokenRunner = null)
         {
             string url = "https://api.github.com/repos/" + repository + "/releases?per_page=15";
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -337,6 +419,9 @@ namespace Psylaunch
                 { "User-Agent", "Psylaunch-Updater/1.0" },
                 { "Accept", "application/vnd.github+json" },
             };
+            string token = ResolveGitHubToken(env, ghTokenRunner);
+            if (!string.IsNullOrEmpty(token) && IsGitHubApiUrl(url))
+                headers["Authorization"] = "Bearer " + token;
             byte[] raw = FetchTrustedBytes(url, headers, fetcher);
             var list = MiniJson.Parse(Encoding.UTF8.GetString(raw)) as IList<object>;
             if (list == null) return null;

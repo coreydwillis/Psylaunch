@@ -1731,7 +1731,11 @@ namespace Psylaunch.Shell
         void OnControlAction(ShellControlBinding binding)
         {
             if (binding.BuiltinAction == "open_game_folder") OpenFolder(EffectiveGameDir());
-            else if (binding.BuiltinAction == "open_saves_folder") OpenFolder(_session.DataDir);
+            else if (binding.BuiltinAction == "open_saves_folder" || binding.BuiltinAction == "open_logs_folder" || binding.BuiltinAction == "open_data_folder")
+            {
+                Directory.CreateDirectory(_session.DataDir);
+                OpenFolder(_session.DataDir);
+            }
             else if (binding.BuiltinAction == "generate_problem_report") GenerateProblemReport();
             else if (binding.BuiltinAction == "check_for_updates") CheckForUpdates();
             else if (binding.BuiltinAction == "open_link")

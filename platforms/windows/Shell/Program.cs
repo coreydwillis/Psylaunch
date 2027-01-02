@@ -267,6 +267,17 @@ namespace Psylaunch.Shell
                 Theme.SetThemeOverride(effectiveTheme);
 
                 var session = new RuntimeSession(manifest, dataDir, gameDir, runner);
+                var logger = new LauncherLogger(dataDir, gameDir, extraSecrets: session.CollectSecretValues());
+                logger.Info("launcher.startup platform=windows version=" + manifest.ProductVersion + " demo=" + isDemo);
+                AppDomain.CurrentDomain.UnhandledException += (s, ev) =>
+                {
+                    var ex = ev.ExceptionObject as Exception;
+                    logger.LogCrash("UnhandledException", ex != null ? ex.ToString() : (ev.ExceptionObject != null ? ev.ExceptionObject.ToString() : "unknown"));
+                };
+                Application.ThreadException += (s, ev) =>
+                {
+                    if (ev.Exception != null) logger.LogCrash("ThreadException", ev.Exception.ToString());
+                };
                 var txManager = new UpdateTransactionManager(dataDir);
                 if (!isDemo)
                 {

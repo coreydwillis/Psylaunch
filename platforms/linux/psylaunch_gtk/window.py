@@ -1459,9 +1459,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def _on_control_action(self, binding: ControlBinding) -> None:
         if binding.builtin_action == "open_game_folder":
             self._on_open_game_folder()
-        elif binding.builtin_action == "open_saves_folder":
-            if self.session.data_dir.exists():
-                Gio.AppInfo.launch_default_for_uri(self.session.data_dir.as_uri(), None)
+        elif binding.builtin_action in ("open_saves_folder", "open_logs_folder", "open_data_folder"):
+            self.session.data_dir.mkdir(parents=True, exist_ok=True)
+            Gio.AppInfo.launch_default_for_uri(self.session.data_dir.as_uri(), None)
         elif binding.builtin_action == "generate_problem_report":
             self._on_generate_problem_report()
         elif binding.builtin_action == "check_for_updates":

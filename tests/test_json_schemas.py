@@ -320,6 +320,12 @@ class JsonSchemaTests(unittest.TestCase):
             )
         )
 
+    def test_open_logs_and_data_folder_builtin_actions(self) -> None:
+        schema = json.loads((SCHEMAS_DIR / "launcher.schema.json").read_text(encoding="utf-8"))
+        enum_vals = schema["$defs"]["control"]["properties"]["builtinAction"]["enum"]
+        self.assertIn("open_logs_folder", enum_vals)
+        self.assertIn("open_data_folder", enum_vals)
+
 
 if __name__ == "__main__":
     unittest.main()

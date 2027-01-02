@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import PsylaunchCore
 
+private var activeLauncherLogger: LauncherLogger? = nil
+
 struct CliOptions {
     var manifestPath: String?
     var isDemo = false
@@ -278,6 +280,13 @@ func runCLI() -> Int32 {
 
         let effectiveTheme = opts.theme ?? LauncherState(dataDir: dataDir).appearance
         let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
+        let logger = LauncherLogger(dataDir: dataDir, extraSecrets: session.collectSecretValues())
+        activeLauncherLogger = logger
+        logger.info("launcher.startup platform=macos version=\(manifest.productVersion) demo=\(opts.isDemo)")
+        NSSetUncaughtExceptionHandler { exception in
+            let msg = "\(exception.name.rawValue): \(exception.reason ?? "")\n\(exception.callStackSymbols.joined(separator: "\n"))"
+            activeLauncherLogger?.logCrash(context: "NSException", detail: msg)
+        }
         let txManager = UpdateTransactionManager(dataDir: dataDir)
         if !opts.isDemo {
             let txStatus = txManager.onStartupCheck()

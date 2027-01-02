@@ -218,7 +218,16 @@ namespace Psylaunch
             }
             if (shown == 0) lines.Add("None");
 
-            foreach (string rel in logFiles)
+            var seenLogs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var effectiveLogs = new List<string>(logFiles);
+            foreach (string rel in logFiles) seenLogs.Add(rel);
+            foreach (string builtinLog in new[] { "launcher.log", "crash.log" })
+            {
+                if (!seenLogs.Contains(builtinLog) && File.Exists(Path.Combine(dataDir, builtinLog)))
+                    effectiveLogs.Add(builtinLog);
+            }
+
+            foreach (string rel in effectiveLogs)
             {
                 try
                 {
@@ -241,6 +250,105 @@ namespace Psylaunch
         public static void Write(string destPath, string reportText)
         {
             AtomicFiles.WriteText(destPath, reportText);
+        }
+    }
+
+    public sealed class LauncherLogger
+    {
+        public const long DefaultMaxBytes = 512 * 1024;
+        readonly object _lock = new object();
+        readonly string _dataDir;
+        readonly string _homeDir;
+        readonly long _maxBytes;
+        readonly List<string> _customPatterns;
+        string _gameDir;
+        List<string> _extraSecrets;
+
+        public string LogPath { get { return Path.Combine(_dataDir, "launcher.log"); } }
+        public string CrashLogPath { get { return Path.Combine(_dataDir, "crash.log"); } }
+
+        public LauncherLogger(
+            string dataDir,
+            string gameDir = "",
+            string homeDir = null,
+            IEnumerable<string> extraSecrets = null,
+            IEnumerable<string> customPatterns = null,
+            long maxBytes = DefaultMaxBytes)
+        {
+            _dataDir = Path.GetFullPath(dataDir);
+            _gameDir = gameDir ?? "";
+            _homeDir = !string.IsNullOrEmpty(homeDir) ? homeDir : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            _extraSecrets = extraSecrets != null ? new List<string>(extraSecrets) : new List<string>();
+            _customPatterns = customPatterns != null ? new List<string>(customPatterns) : new List<string>();
+            _maxBytes = Math.Max(1024L, maxBytes);
+        }
+
+        public void SetContext(string gameDir, IEnumerable<string> extraSecrets = null)
+        {
+            lock (_lock)
+            {
+                _gameDir = gameDir ?? "";
+                if (extraSecrets != null)
+                    _extraSecrets = new List<string>(extraSecrets);
+            }
+        }
+
+        public void Info(string message) { Log("INFO", message); }
+        public void Warn(string message) { Log("WARN", message); }
+        public void Error(string message) { Log("ERROR", message); }
+
+        public void Log(string level, string message)
+        {
+            WriteEntry(LogPath, level, message);
+        }
+
+        public void LogCrash(string context, string detail)
+        {
+            string body = string.IsNullOrEmpty(context) ? (detail ?? "") : (context + "\n" + (detail ?? ""));
+            WriteEntry(CrashLogPath, "FATAL", body);
+            WriteEntry(LogPath, "ERROR", "Unhandled crash (" + (context ?? "unknown") + "): " + FirstLine(detail));
+        }
+
+        static string FirstLine(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            int idx = text.IndexOfAny(new[] { '\r', '\n' });
+            return idx >= 0 ? text.Substring(0, idx) : text;
+        }
+
+        void WriteEntry(string path, string level, string message)
+        {
+            lock (_lock)
+            {
+                try
+                {
+                    Directory.CreateDirectory(_dataDir);
+                    RotateIfNeeded(path);
+                    var secrets = new List<string>(_extraSecrets);
+                    secrets.AddRange(ProblemReportGenerator.CollectEnvSecrets());
+                    string redacted = ProblemReportGenerator.Redact(
+                        message ?? "",
+                        _homeDir,
+                        _gameDir,
+                        _dataDir,
+                        secrets,
+                        _customPatterns);
+                    string ts = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                    string line = ts + " [" + (level ?? "INFO").ToUpperInvariant() + "] " + redacted.TrimEnd() + "\n";
+                    File.AppendAllText(path, line, Encoding.UTF8);
+                }
+                catch { }
+            }
+        }
+
+        void RotateIfNeeded(string path)
+        {
+            if (!File.Exists(path)) return;
+            var info = new FileInfo(path);
+            if (info.Length < _maxBytes) return;
+            string backup = path + ".1";
+            if (File.Exists(backup)) File.Delete(backup);
+            File.Move(path, backup);
         }
     }
 }

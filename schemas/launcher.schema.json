@@ -1239,6 +1239,8 @@
         "builtinAction": {
           "enum": [
             "open_saves_folder",
+            "open_logs_folder",
+            "open_data_folder",
             "open_game_folder",
             "choose_game_folder",
             "generate_problem_report",

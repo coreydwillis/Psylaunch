@@ -1743,6 +1743,129 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(c_ws.validated_game_dir, "")
             self.assertTrue(c_ws.invalid_game_dir)
 
+    def test_logging_prerelease_default_and_github_auth(self) -> None:
+        from psylaunch_core import (
+            LauncherLogger,
+            ReleaseAsset,
+            ReleaseUpdate,
+            check_for_updates,
+            default_update_channel,
+            generate_problem_report,
+            is_github_api_url,
+            resolve_github_token,
+            verify_and_download_asset,
+        )
+        from psylaunch_core.updater import _TrustedRedirectHandler
+        import hashlib
+        import shutil
+        import urllib.request
+
+        std_path = ROOT / "core" / "std_controls.json"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            data_dir.mkdir()
+
+            logger = LauncherLogger(data_dir, max_bytes=1024, extra_secrets=["ghp_supersecret123"])
+            for idx in range(25):
+                logger.info(f"tick {idx}: " + ("x" * 60))
+            logger.info("startup token=ghp_supersecret123")
+            self.assertTrue((data_dir / "launcher.log").is_file())
+            self.assertTrue((data_dir / "launcher.log.1").is_file())
+            combined = (data_dir / "launcher.log").read_text(encoding="utf-8") + (data_dir / "launcher.log.1").read_text(encoding="utf-8")
+            self.assertNotIn("ghp_supersecret123", combined)
+            self.assertIn("startup ", combined)
+
+            logger.log_crash("unhandled", "RuntimeError: boom ghp_supersecret123")
+            crash_text = (data_dir / "crash.log").read_text(encoding="utf-8")
+            self.assertIn("unhandled", crash_text)
+            self.assertNotIn("ghp_supersecret123", crash_text)
+
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native", std_catalog_path=std_path)
+            session = RuntimeSession(manifest, data_dir=data_dir, game_dir=root / "game")
+            report = generate_problem_report(
+                manifest,
+                data_dir=data_dir,
+                game_dir=root / "game",
+                edition_status="supported",
+                edition_label="Supported",
+                settings=session.all_settings_snapshot(include_secrets=False),
+            )
+            self.assertIn("launcher.log", report)
+            self.assertIn("crash.log", report)
+            self.assertNotIn("ghp_supersecret123", report)
+
+            self.assertEqual(default_update_channel("0.1.0-alpha.1"), "prerelease")
+            self.assertEqual(default_update_channel("0.2.0-beta.2"), "prerelease")
+            self.assertEqual(default_update_channel("1.0.0-rc.1"), "prerelease")
+            self.assertEqual(default_update_channel("1.0.0"), "stable")
+
+            pre_dir = root / "pre_manifest"
+            shutil.copytree(DEMO_DIR, pre_dir)
+            m_path = pre_dir / "launcher.json"
+            m_obj = json.loads(m_path.read_text(encoding="utf-8"))
+            m_obj["product"]["version"] = "0.1.0-alpha.1"
+            for tab in m_obj.get("tabs", []):
+                if tab.get("id") == "launcher":
+                    tab["restoreDefaults"] = True
+            m_path.write_text(json.dumps(m_obj, indent=2), encoding="utf-8")
+            pre_manifest = load_manifest(pre_dir, platform="linux", environment="native", std_catalog_path=std_path)
+            pre_data = root / "pre_data"
+            pre_session = RuntimeSession(pre_manifest, data_dir=pre_data, game_dir=root / "pre_game")
+            self.assertEqual(pre_session.launcher_state.update_channel, "prerelease")
+            pre_session.set_value("update_channel", "stable")
+            reloaded = RuntimeSession(pre_manifest, data_dir=pre_data, game_dir=root / "pre_game")
+            self.assertEqual(reloaded.launcher_state.update_channel, "stable")
+            reloaded.restore_tab_defaults("launcher")
+            self.assertEqual(reloaded.launcher_state.update_channel, "prerelease")
+
+            self.assertTrue(is_github_api_url("https://api.github.com/repos/a/b/releases"))
+            self.assertFalse(is_github_api_url("https://objects.githubusercontent.com/file"))
+            self.assertEqual(
+                resolve_github_token(env={"PSYLAUNCH_GITHUB_TOKEN": "tok_psy", "GH_TOKEN": "tok_gh"}, gh_token_runner=lambda: "tok_cli"),
+                "tok_psy",
+            )
+            self.assertEqual(
+                resolve_github_token(env={"GITHUB_TOKEN": "tok_ghb"}, gh_token_runner=lambda: "tok_cli"),
+                "tok_ghb",
+            )
+            self.assertEqual(resolve_github_token(env={}, gh_token_runner=lambda: "tok_cli"), "tok_cli")
+            self.assertIsNone(resolve_github_token(env={}, gh_token_runner=lambda: (_ for _ in ()).throw(RuntimeError("no gh"))))
+
+            seen_headers: list[dict[str, str]] = []
+
+            def fake_api_fetch(url: str, headers: dict[str, str]) -> tuple[bytes, str]:
+                seen_headers.append(dict(headers))
+                return (b"[]", url)
+
+            check_for_updates("coreydwillis/Psylaunch", "v0.1.0", fetcher=fake_api_fetch, env={"GH_TOKEN": "tok_test"})
+            self.assertEqual(seen_headers[0].get("Authorization"), "Bearer tok_test")
+
+            seen_dl_headers: list[dict[str, str]] = []
+
+            def fake_dl_fetch(url: str, headers: dict[str, str]) -> tuple[bytes, str]:
+                seen_dl_headers.append(dict(headers))
+                return (b"hello", url)
+
+            dl_out = root / "dl.bin"
+            digest = hashlib.sha256(b"hello").hexdigest()
+            verify_and_download_asset(
+                ReleaseUpdate(tag="v0.2.0", title="0.2.0", notes="", html_url="https://github.com/coreydwillis/Psylaunch/releases/tag/v0.2.0"),
+                ReleaseAsset(name="app.bin", url="https://objects.githubusercontent.com/a/app.bin", sha256=digest),
+                dl_out,
+                fetcher=fake_dl_fetch,
+            )
+            self.assertNotIn("Authorization", seen_dl_headers[0])
+
+            handler = _TrustedRedirectHandler()
+            req = urllib.request.Request(
+                "https://api.github.com/repos/a/b/releases/assets/1",
+                headers={"Authorization": "Bearer tok_test"},
+            )
+            redir = handler.redirect_request(req, None, 302, "Found", {}, "https://objects.githubusercontent.com/asset.zip")
+            self.assertIsNotNone(redir)
+            self.assertFalse(redir.has_header("Authorization"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2328,6 +2328,97 @@ namespace PsylaunchTests
             Console.WriteLine("PASS join_browser_and_prep_completion");
         }
 
+        static void TestLoggingPrereleaseAndGitHubAuth(string root, string demoDir, string stdPath)
+        {
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch_log_auth_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(td);
+            try
+            {
+                string dataDir = Path.Combine(td, "data");
+                Directory.CreateDirectory(dataDir);
+                var logger = new LauncherLogger(dataDir, extraSecrets: new[] { "ghp_supersecret123" }, maxBytes: 1024);
+                for (int idx = 0; idx < 25; idx++)
+                    logger.Info("tick " + idx + ": " + new string('x', 60));
+                logger.Info("startup token=ghp_supersecret123");
+                Assert(File.Exists(Path.Combine(dataDir, "launcher.log")), "launcher.log should exist");
+                Assert(File.Exists(Path.Combine(dataDir, "launcher.log.1")), "launcher.log.1 should exist");
+                string combined = File.ReadAllText(Path.Combine(dataDir, "launcher.log")) + File.ReadAllText(Path.Combine(dataDir, "launcher.log.1"));
+                Assert(!combined.Contains("ghp_supersecret123"), "launcher.log must redact secret");
+                Assert(combined.Contains("startup "), "launcher.log must include startup entry");
+
+                logger.LogCrash("unhandled", "InvalidOperationException: boom ghp_supersecret123");
+                string crashText = File.ReadAllText(Path.Combine(dataDir, "crash.log"));
+                Assert(crashText.Contains("unhandled"), "crash.log should include source");
+                Assert(!crashText.Contains("ghp_supersecret123"), "crash.log must redact secret");
+
+                var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+                var session = new RuntimeSession(manifest, dataDir, Path.Combine(td, "game"));
+                string report = ProblemReportGenerator.Generate(manifest, dataDir, Path.Combine(td, "game"), "supported", "Supported", session.AllSettingsSnapshot(false));
+                Assert(report.Contains("launcher.log"), "problem report should include launcher.log");
+                Assert(report.Contains("crash.log"), "problem report should include crash.log");
+                Assert(!report.Contains("ghp_supersecret123"), "problem report must redact secret");
+
+                Assert(LauncherState.DefaultUpdateChannel("0.1.0-alpha.1") == "prerelease", "alpha -> prerelease");
+                Assert(LauncherState.DefaultUpdateChannel("0.2.0-beta.2") == "prerelease", "beta -> prerelease");
+                Assert(LauncherState.DefaultUpdateChannel("1.0.0-rc.1") == "prerelease", "rc -> prerelease");
+                Assert(LauncherState.DefaultUpdateChannel("1.0.0") == "stable", "stable -> stable");
+
+                string preDir = Path.Combine(td, "pre_manifest");
+                CopyDirectory(demoDir, preDir);
+                string mPath = Path.Combine(preDir, "launcher.json");
+                var mObj = (Dictionary<string, object>)MiniJson.Parse(File.ReadAllText(mPath));
+                ((Dictionary<string, object>)mObj["product"])["version"] = "0.1.0-alpha.1";
+                foreach (var t in (IList<object>)mObj["tabs"])
+                {
+                    var tdTab = t as Dictionary<string, object>;
+                    if (tdTab != null && (tdTab["id"] as string) == "launcher") tdTab["restoreDefaults"] = true;
+                }
+                File.WriteAllText(mPath, MiniJson.Write(mObj, true));
+                var preManifest = ManifestLoader.Load(preDir, "windows", "native", stdPath);
+                string preData = Path.Combine(td, "pre_data");
+                var preSession = new RuntimeSession(preManifest, preData, Path.Combine(td, "pre_game"));
+                Assert(preSession.State.UpdateChannel == "prerelease", "prerelease manifest defaults update_channel to prerelease");
+                preSession.SetValue("update_channel", "stable");
+                var reloaded = new RuntimeSession(preManifest, preData, Path.Combine(td, "pre_game"));
+                Assert(reloaded.State.UpdateChannel == "stable", "explicit stable override persists");
+                reloaded.RestoreTabDefaults("launcher");
+                Assert(reloaded.State.UpdateChannel == "prerelease", "RestoreTabDefaults resets prerelease channel");
+
+                Assert(SelfUpdater.IsGitHubApiUrl("https://api.github.com/repos/a/b/releases"), "api.github.com accepted");
+                Assert(!SelfUpdater.IsGitHubApiUrl("https://objects.githubusercontent.com/file"), "objects host rejected for API auth");
+                Assert(SelfUpdater.ResolveGitHubToken(new Dictionary<string, string> { { "PSYLAUNCH_GITHUB_TOKEN", "tok_psy" }, { "GH_TOKEN", "tok_gh" } }, () => "tok_cli") == "tok_psy", "PSYLAUNCH_GITHUB_TOKEN precedence");
+                Assert(SelfUpdater.ResolveGitHubToken(new Dictionary<string, string> { { "GITHUB_TOKEN", "tok_ghb" } }, () => "tok_cli") == "tok_ghb", "GITHUB_TOKEN precedence");
+                Assert(SelfUpdater.ResolveGitHubToken(new Dictionary<string, string>(), () => "tok_cli") == "tok_cli", "gh runner fallback");
+                Assert(SelfUpdater.ResolveGitHubToken(new Dictionary<string, string>(), () => { throw new Exception("no gh"); }) == null, "gh failure returns null");
+
+                IDictionary<string, string> capturedHeaders = null;
+                SelfUpdater.CheckForUpdates(
+                    "coreydwillis/Psylaunch",
+                    "v0.1.0",
+                    fetcher: (u, h) => { capturedHeaders = new Dictionary<string, string>(h); return new FetchResponse { Body = Encoding.UTF8.GetBytes("[]"), FinalUrl = u }; },
+                    env: new Dictionary<string, string> { { "GH_TOKEN", "tok_test" } });
+                Assert(capturedHeaders != null && capturedHeaders["Authorization"] == "Bearer tok_test", "CheckForUpdates sends Bearer token to api.github.com");
+
+                byte[] payload = Encoding.UTF8.GetBytes("hello");
+                string sha;
+                using (var s = System.Security.Cryptography.SHA256.Create())
+                {
+                    var hash = s.ComputeHash(payload);
+                    var sb = new StringBuilder();
+                    foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                    sha = sb.ToString();
+                }
+                IDictionary<string, string> dlHeaders = null;
+                SelfUpdater.VerifyAndDownloadAsset(
+                    new ReleaseUpdate { Tag = "v0.2.0", Title = "0.2.0", Notes = "", HtmlUrl = "https://github.com/coreydwillis/Psylaunch/releases/tag/v0.2.0" },
+                    new ReleaseAsset { Name = "app.bin", Url = "https://objects.githubusercontent.com/a/app.bin", Sha256 = sha },
+                    Path.Combine(td, "dl.bin"),
+                    fetcher: (u, h) => { dlHeaders = new Dictionary<string, string>(h); return new FetchResponse { Body = payload, FinalUrl = u }; });
+                Assert(dlHeaders != null && !dlHeaders.ContainsKey("Authorization"), "Asset download must not send Authorization header");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -2376,6 +2467,7 @@ namespace PsylaunchTests
                 TestWave1AuditRegressions(demoDir, stdPath);
                 TestWave1ContractsAndSharedLogRead(demoDir, stdPath);
                 TestJoinBrowserAndPrepCompletion(root, demoDir, stdPath);
+                TestLoggingPrereleaseAndGitHubAuth(root, demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

@@ -1806,4 +1806,115 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertTrue(cWs.invalidGameDir)
         }
     }
+
+    func testLoggingPrereleaseAndGitHubAuth() throws {
+        let root = Self.repoRoot()
+        let demoDir = root.appendingPathComponent("demo-game")
+        let stdPath = root.appendingPathComponent("core/std_controls.json")
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+            let logger = LauncherLogger(dataDir: dataDir, extraSecrets: ["ghp_supersecret123"], maxBytes: 1024)
+            for idx in 0..<25 {
+                logger.info("tick \(idx): " + String(repeating: "x", count: 60))
+            }
+            logger.info("startup token=ghp_supersecret123")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("launcher.log").path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("launcher.log.1").path))
+            let combined = (try String(contentsOf: dataDir.appendingPathComponent("launcher.log"), encoding: .utf8))
+                + (try String(contentsOf: dataDir.appendingPathComponent("launcher.log.1"), encoding: .utf8))
+            XCTAssertFalse(combined.contains("ghp_supersecret123"))
+            XCTAssertTrue(combined.contains("startup "))
+
+            logger.logCrash(context: "unhandled", detail: "boom ghp_supersecret123")
+            let crashText = try String(contentsOf: dataDir.appendingPathComponent("crash.log"), encoding: .utf8)
+            XCTAssertTrue(crashText.contains("unhandled"))
+            XCTAssertFalse(crashText.contains("ghp_supersecret123"))
+
+            let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdPath)
+            let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: td.appendingPathComponent("game"))
+            let report = ProblemReportGenerator.generate(
+                manifest: manifest,
+                dataDir: dataDir,
+                gameDir: td.appendingPathComponent("game"),
+                editionStatus: "supported",
+                editionLabel: "Supported",
+                settings: session.allSettingsSnapshot(includeSecrets: false)
+            )
+            XCTAssertTrue(report.contains("launcher.log"))
+            XCTAssertTrue(report.contains("crash.log"))
+            XCTAssertFalse(report.contains("ghp_supersecret123"))
+
+            XCTAssertEqual(LauncherState.defaultUpdateChannel(productVersion: "0.1.0-alpha.1"), "prerelease")
+            XCTAssertEqual(LauncherState.defaultUpdateChannel(productVersion: "0.2.0-beta.2"), "prerelease")
+            XCTAssertEqual(LauncherState.defaultUpdateChannel(productVersion: "1.0.0-rc.1"), "prerelease")
+            XCTAssertEqual(LauncherState.defaultUpdateChannel(productVersion: "1.0.0"), "stable")
+
+            let preDir = td.appendingPathComponent("pre_manifest")
+            try FileManager.default.copyItem(at: demoDir, to: preDir)
+            let mPath = preDir.appendingPathComponent("launcher.json")
+            var mObj = (try JSONSerialization.jsonObject(with: Data(contentsOf: mPath))) as! [String: Any]
+            var prod = mObj["product"] as! [String: Any]
+            prod["version"] = "0.1.0-alpha.1"
+            mObj["product"] = prod
+            if var tabs = mObj["tabs"] as? [[String: Any]] {
+                for i in tabs.indices {
+                    if (tabs[i]["id"] as? String) == "launcher" {
+                        tabs[i]["restoreDefaults"] = true
+                    }
+                }
+                mObj["tabs"] = tabs
+            }
+            try JSONSerialization.data(withJSONObject: mObj, options: [.prettyPrinted]).write(to: mPath)
+            let preManifest = try ManifestLoader.load(manifestDir: preDir, platform: "macos", environment: "native", stdCatalogURL: stdPath)
+            let preData = td.appendingPathComponent("pre_data")
+            let preSession = try RuntimeSession(manifest: preManifest, dataDir: preData, gameDir: td.appendingPathComponent("pre_game"))
+            XCTAssertEqual(preSession.launcherState.updateChannel, "prerelease")
+            try preSession.setValue("update_channel", "stable")
+            let reloaded = try RuntimeSession(manifest: preManifest, dataDir: preData, gameDir: td.appendingPathComponent("pre_game"))
+            XCTAssertEqual(reloaded.launcherState.updateChannel, "stable")
+            try reloaded.restoreTabDefaults("launcher")
+            XCTAssertEqual(reloaded.launcherState.updateChannel, "prerelease")
+
+            XCTAssertTrue(SelfUpdater.isGitHubAPIURL("https://api.github.com/repos/a/b/releases"))
+            XCTAssertFalse(SelfUpdater.isGitHubAPIURL("https://objects.githubusercontent.com/file"))
+            XCTAssertEqual(
+                SelfUpdater.resolveGitHubToken(env: ["PSYLAUNCH_GITHUB_TOKEN": "tok_psy", "GH_TOKEN": "tok_gh"], ghTokenRunner: { "tok_cli" }),
+                "tok_psy"
+            )
+            XCTAssertEqual(
+                SelfUpdater.resolveGitHubToken(env: ["GITHUB_TOKEN": "tok_ghb"], ghTokenRunner: { "tok_cli" }),
+                "tok_ghb"
+            )
+            XCTAssertEqual(SelfUpdater.resolveGitHubToken(env: [:], ghTokenRunner: { "tok_cli" }), "tok_cli")
+            XCTAssertNil(SelfUpdater.resolveGitHubToken(env: [:], ghTokenRunner: { nil }))
+
+            var capturedHeaders: [String: String] = [:]
+            _ = try SelfUpdater.checkForUpdates(
+                repository: "coreydwillis/Psylaunch",
+                currentTag: "v0.1.0",
+                fetcher: { url, headers in
+                    capturedHeaders = headers
+                    return (Data("[]".utf8), url)
+                },
+                env: ["GH_TOKEN": "tok_test"]
+            )
+            XCTAssertEqual(capturedHeaders["Authorization"], "Bearer tok_test")
+
+            let payload = Data("hello".utf8)
+            var dlHeaders: [String: String] = [:]
+            let sha = SelfUpdater.sha256Hex(payload)
+            _ = try SelfUpdater.verifyAndDownloadAsset(
+                update: ReleaseUpdate(tag: "v0.2.0", title: "0.2.0", notes: "", htmlUrl: "https://github.com/coreydwillis/Psylaunch/releases/tag/v0.2.0", prerelease: false, assets: []),
+                asset: ReleaseAsset(name: "app.bin", url: "https://objects.githubusercontent.com/a/app.bin", sha256: sha),
+                destURL: td.appendingPathComponent("dl.bin"),
+                fetcher: { url, headers in
+                    dlHeaders = headers
+                    return (payload, url)
+                }
+            )
+            XCTAssertNil(dlHeaders["Authorization"])
+        }
+    }
 }

@@ -1189,6 +1189,14 @@ class RuntimeSession:
         self._detected_controller_name = norm_name
         return changed
 
+    def build_controller_context(self) -> dict[str, Any]:
+        return {
+            "connected": bool(self._detected_controller_connected),
+            "family": self._detected_controller_style,
+            "deviceName": self._detected_controller_name,
+            "activePromptStyle": self.active_prompt_style(),
+        }
+
     def controller_status_text(self) -> str:
         ui = self.manifest.ui_strings
         if not self._detected_controller_connected:
@@ -1433,6 +1441,7 @@ class RuntimeSession:
                             game_dir=str(self.game_dir),
                             data_dir=str(self.data_dir),
                             settings=self.all_settings_snapshot(include_secrets=False),
+                            payload={"controller": self.build_controller_context()},
                         )
                         if res.ok and res.result:
                             for p in res.result.get("packs") or []:
@@ -1649,7 +1658,11 @@ class RuntimeSession:
                         game_dir=str(self.game_dir),
                         data_dir=str(self.data_dir),
                         settings=self.all_settings_snapshot(include_secrets=False),
-                        payload={"settingKey": setting_key, "value": value},
+                        payload={
+                            "settingKey": setting_key,
+                            "value": value,
+                            "controller": self.build_controller_context(),
+                        },
                         secrets=self.collect_secret_values(),
                     )
                 except Exception:
@@ -1911,7 +1924,7 @@ class RuntimeSession:
         tab = self.manifest.tab_by_id(tab_id)
         if tab is None or not tab.restore_defaults:
             return False
-        if tab.kind == "hosting":
+        if tab.kind in ("hosting", "multiplayer"):
             return self.restore_hosting_defaults(save=save)
         touched_json = False
         touched_reg = False
@@ -1959,7 +1972,11 @@ class RuntimeSession:
                             game_dir=str(self.game_dir),
                             data_dir=str(self.data_dir),
                             settings=self.all_settings_snapshot(include_secrets=False),
-                            payload={"settingKey": setting_key, "value": def_val},
+                            payload={
+                                "settingKey": setting_key,
+                                "value": def_val,
+                                "controller": self.build_controller_context(),
+                            },
                             secrets=self.collect_secret_values(),
                         )
                         if not res.ok:
@@ -2184,7 +2201,10 @@ class RuntimeSession:
 
         if adapter_runner is not None:
             secret_map = self.collect_secret_map()
-            payload: dict[str, Any] = {"launchMode": launch_mode or "default"}
+            payload: dict[str, Any] = {
+                "launchMode": launch_mode or "default",
+                "controller": self.build_controller_context(),
+            }
             if self.launcher_state.preferred_runtime:
                 payload["runtime"] = self.launcher_state.preferred_runtime
             hosting_ctx = self.build_hosting_context()
@@ -2305,6 +2325,18 @@ class RuntimeSession:
                         rendered = str(bind["argTemplate"]).replace("{value}", str(value))
                         for tok in _split_arg_template(rendered):
                             args.append(tok)
+
+        ctrl_cap = self.manifest.capabilities.get("controller") if isinstance(self.manifest.capabilities, dict) else None
+        if isinstance(ctrl_cap, dict) and ctrl_cap.get("injectSdlGamecontrollerConfig") is True:
+            from .controller_nav import build_sdl_gamecontroller_config, merge_sdl_gamecontroller_config
+
+            swap_setting = str(ctrl_cap.get("sdlSwapAbxySetting") or "").strip()
+            swap_abxy = bool(self.get_value(swap_setting)) if swap_setting else False
+            existing_sdl = env.get("SDL_GAMECONTROLLERCONFIG") or os.environ.get("SDL_GAMECONTROLLERCONFIG")
+            env["SDL_GAMECONTROLLERCONFIG"] = merge_sdl_gamecontroller_config(
+                existing_sdl,
+                build_sdl_gamecontroller_config(swap_abxy=swap_abxy),
+            )
 
         return LaunchPlan(
             executable=executable,

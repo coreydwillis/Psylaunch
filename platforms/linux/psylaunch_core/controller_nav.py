@@ -51,6 +51,83 @@ def is_steam_gamepad_ui(env: dict[str, str] | None = None) -> bool:
     )
 
 
+def is_steam_virtual_pad(name: str = "", vendor_id: int = 0) -> bool:
+    if vendor_id == 0x28DE:
+        return True
+    low = (name or "").lower()
+    return any(tok in low for tok in ("steam virtual", "steam deck", "valve", "neptune", "virtual gamepad"))
+
+
+def choose_preferred_controller(devices: list[tuple[str, int]] | tuple[tuple[str, int], ...]) -> tuple[str, str]:
+    """Choose the preferred controller family and name, ranking external PS/Switch pads above Steam Deck virtual pads."""
+    if not devices:
+        return "none", ""
+    best_prio = -1
+    best_style = "xbox"
+    best_name = ""
+    for name, vid in devices:
+        virt = is_steam_virtual_pad(name, vid)
+        st = "xbox" if virt else detect_controller_style(name, vid)
+        if not virt and st in ("playstation", "nintendo"):
+            prio = 3
+        elif not virt:
+            prio = 2
+        else:
+            prio = 1
+        if prio > best_prio:
+            best_prio = prio
+            best_style = st
+            best_name = name or ""
+    return best_style, best_name
+
+
+def build_sdl_gamecontroller_config(swap_abxy: bool = False) -> str:
+    """Return curated SDL_GAMECONTROLLERCONFIG entries for DualShock 4, DualSense, Switch Pro, and Xbox."""
+    sw_ab = "b:b1,a:b0" if swap_abxy else "a:b1,b:b0"
+    sw_xy = "y:b3,x:b2" if swap_abxy else "x:b3,y:b2"
+    mappings = (
+        "030000004c050000c405000011010000,PS4 Controller,"
+        "a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,"
+        "leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,"
+        "rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+        "030000004c050000cc09000011010000,PS4 Controller v2,"
+        "a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,"
+        "leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,"
+        "rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+        "030000004c050000e60c000011010000,PS5 DualSense,"
+        "a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,"
+        "leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,"
+        "rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+        f"030000007e0500000920000011010000,Nintendo Switch Pro Controller,"
+        f"{sw_ab},{sw_xy},back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b12,"
+        "leftshoulder:b4,leftstick:b10,lefttrigger:b6,leftx:a0,lefty:a1,"
+        "rightshoulder:b5,rightstick:b11,righttrigger:b7,rightx:a2,righty:a3,start:b9,",
+        "030000005e040000120b000005050000,Xbox Series Controller,"
+        "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,"
+        "leftshoulder:b4,leftstick:b9,lefttrigger:a2,leftx:a0,lefty:a1,"
+        "rightshoulder:b5,rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,",
+    )
+    return "\n".join(mappings)
+
+
+def merge_sdl_gamecontroller_config(existing: str | None, extra: str) -> str:
+    """Merge SDL_GAMECONTROLLERCONFIG lines while deduplicating by lowercase GUID prefix."""
+    out: list[str] = []
+    seen_guids: set[str] = set()
+    for block in (existing or "", extra or ""):
+        for raw_line in block.replace("\r\n", "\n").split("\n"):
+            line = raw_line.strip()
+            if not line:
+                continue
+            guid = line.split(",", 1)[0].strip().lower()
+            if guid and guid in seen_guids:
+                continue
+            if guid:
+                seen_guids.add(guid)
+            out.append(line)
+    return "\n".join(out)
+
+
 def _i16_le(buf: bytes | bytearray, off: int) -> int:
     return int(struct.unpack_from("<h", buf, off)[0])
 

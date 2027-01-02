@@ -356,6 +356,26 @@ public enum UITreeBuilder {
                 placeholder: ""
             ))
         }
+        if sf.showLanAddress {
+            sessionControls.append(SynthesizedControl(
+                id: "hosting_lan_ip",
+                ruleKey: nil,
+                type: "info_row",
+                title: ManifestLoader.uiText(ui, "ui.hosting.lan_address"),
+                subtitle: ManifestLoader.uiText(ui, "ui.hosting.lan_address_hint"),
+                visible: true,
+                enabled: true,
+                value: PsyNetClient.detectLanIp(),
+                choices: [],
+                unit: "",
+                buttonLabel: "",
+                builtinAction: nil,
+                minValue: nil,
+                maxValue: nil,
+                step: nil,
+                placeholder: ""
+            ))
+        }
 
         var sections: [SynthesizedSection] = [
             SynthesizedSection(
@@ -462,11 +482,18 @@ public enum UITreeBuilder {
 
             var tabOrder = 0
             var sectionsOut: [[String: Any]] = []
-            if tab.kind == "hosting" {
+            func appendHostingSections() {
                 for sec in synthesizeHostingSections(session: session) {
                     var ctrlsOut: [[String: Any]] = []
                     for c in sec.controls {
-                        let rawVal: Any? = (c.id == "hosting_room_code") ? "" : c.value
+                        let rawVal: Any?
+                        if c.id == "hosting_room_code" {
+                            rawVal = ""
+                        } else if c.id == "hosting_lan_ip" {
+                            rawVal = "<LAN_IP>"
+                        } else {
+                            rawVal = c.value
+                        }
                         let val = normalizeControlValue(
                             type: c.type, raw: rawVal, builtinAction: c.builtinAction,
                             dataDir: session.dataDir, gameDir: session.gameDir, gameReady: ready
@@ -502,9 +529,10 @@ public enum UITreeBuilder {
                         "controls": ctrlsOut,
                     ])
                 }
-            } else if tab.kind == "room_browser" {
+            }
+            func appendBrowserSection() {
                 let mp = session.manifest.capabilities["multiplayer"] as? [String: Any]
-                let mpEnabled = (mp?["enabled"] as? Bool) == true
+                let mpEnabled = JsonValues.asBool(mp?["enabled"]) == true
                 if tabVis && mpEnabled {
                     let btnDefs: [(String, String)] = [
                         ("browser_refresh", ManifestLoader.uiText(ui, "ui.browser.refresh")),
@@ -577,6 +605,16 @@ public enum UITreeBuilder {
                         "defaultCollapsed": false,
                         "controls": ctrlsOut,
                     ])
+                }
+            }
+            if tab.kind == "hosting" {
+                appendHostingSections()
+            } else if tab.kind == "room_browser" {
+                appendBrowserSection()
+            } else if tab.kind == "multiplayer" {
+                appendBrowserSection()
+                if session.manifest.hosting != nil {
+                    appendHostingSections()
                 }
             } else {
                 for sec in tab.sections {

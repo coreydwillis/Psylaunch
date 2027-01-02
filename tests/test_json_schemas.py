@@ -368,6 +368,88 @@ class JsonSchemaTests(unittest.TestCase):
         bad_bundle["capabilities"]["updater"]["bundleId"] = ""
         self.assertFalse(validator.is_valid(bad_bundle))
 
+    def test_wave3d2_networking_and_controller_schemas(self) -> None:
+        launcher_schema = json.loads((SCHEMAS_DIR / "launcher.schema.json").read_text(encoding="utf-8"))
+        hosting_schema = json.loads((SCHEMAS_DIR / "hosting-options.schema.json").read_text(encoding="utf-8"))
+        adapter_schema = json.loads((SCHEMAS_DIR / "game-adapter.schema.json").read_text(encoding="utf-8"))
+
+        mp_props = launcher_schema["$defs"]["capabilities"]["properties"]["multiplayer"]["properties"]
+        self.assertIn("combined", mp_props["uiMode"]["enum"])
+        for key in ("lanDiscovery", "preJoinProbe", "hostProbe", "checkHostPort"):
+            self.assertIn(key, mp_props)
+        ctrl_props = launcher_schema["$defs"]["capabilities"]["properties"]["controller"]["properties"]
+        self.assertIn("injectSdlGamecontrollerConfig", ctrl_props)
+        self.assertIn("sdlSwapAbxySetting", ctrl_props)
+        self.assertIn("multiplayer", launcher_schema["$defs"]["tab"]["properties"]["kind"]["enum"])
+        self.assertIn("showLanAddress", hosting_schema["properties"]["sessionFields"]["properties"])
+        self.assertIn("probe_host", adapter_schema["$defs"]["hookName"]["enum"] if "hookName" in adapter_schema.get("$defs", {}) else adapter_schema["properties"]["hook"]["enum"])
+        self.assertIn("probeHostResult", adapter_schema["$defs"])
+
+        try:
+            from jsonschema import Draft202012Validator  # type: ignore[import-not-found]
+        except ImportError:
+            return
+
+        l_val = Draft202012Validator(launcher_schema)
+        base = json.loads((DEMO_DIR / "launcher.json").read_text(encoding="utf-8"))
+        good = json.loads(json.dumps(base))
+        good["capabilities"]["multiplayer"] = {
+            "enabled": True,
+            "uiMode": "combined",
+            "psynetGameId": "demo",
+            "protocolVersion": 1,
+            "lanDiscovery": {
+                "port": 27779,
+                "prefix": "DEMOLAN1",
+                "format": "version_last",
+                "ttlSeconds": 6,
+            },
+            "preJoinProbe": True,
+            "hostProbe": {
+                "requestHex": "deadbeef",
+                "responsePrefixHex": "cafe",
+                "timeoutMs": 1500,
+            },
+            "checkHostPort": True,
+        }
+        good["capabilities"]["controller"] = {
+            "enabled": True,
+            "injectSdlGamecontrollerConfig": True,
+            "sdlSwapAbxySetting": "vsync",
+        }
+        good["adapter"]["hooks"].append("probe_host")
+        for tab in good["tabs"]:
+            if tab.get("kind") == "hosting":
+                tab["kind"] = "multiplayer"
+        l_val.validate(good)
+
+        bad_fmt = json.loads(json.dumps(good))
+        bad_fmt["capabilities"]["multiplayer"]["lanDiscovery"]["format"] = "unknown"
+        self.assertFalse(l_val.is_valid(bad_fmt))
+
+        bad_hex = json.loads(json.dumps(good))
+        bad_hex["capabilities"]["multiplayer"]["hostProbe"]["requestHex"] = "xyz"
+        self.assertFalse(l_val.is_valid(bad_hex))
+
+        h_val = Draft202012Validator(hosting_schema)
+        h_doc = json.loads((DEMO_DIR / "hosting-options.json").read_text(encoding="utf-8"))
+        h_doc.setdefault("sessionFields", {})["showLanAddress"] = True
+        h_val.validate(h_doc)
+        h_bad = json.loads(json.dumps(h_doc))
+        h_bad["sessionFields"]["showLanAddress"] = "yes"
+        self.assertFalse(h_val.is_valid(h_bad))
+
+        probe_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": adapter_schema["$defs"],
+            "$ref": "#/$defs/probeHostResult",
+        }
+        p_val = Draft202012Validator(probe_schema)
+        p_val.validate({"reachable": True, "statusCode": "ok", "latencyMs": 12, "detail": ""})
+        p_val.validate({"reachable": False, "statusCode": "not_found"})
+        self.assertFalse(p_val.is_valid({"reachable": True, "statusCode": "bogus"}))
+        self.assertFalse(p_val.is_valid({"reachable": True}))
+
 
 if __name__ == "__main__":
     unittest.main()

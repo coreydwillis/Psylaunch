@@ -414,7 +414,13 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             sess = RuntimeSession(manifest, data_dir, game_dir)
             rec_runner = GameAdapterRunner([sys.executable, str(rec_script)], root)
             sess.set_value("access_token", secret, adapter_runner=rec_runner)
-            self.assertEqual(json.loads(rec_path.read_text(encoding="utf-8")), {"settingKey": "session.accessToken", "value": secret})
+            recorded = json.loads(rec_path.read_text(encoding="utf-8"))
+            self.assertEqual(recorded["settingKey"], "session.accessToken")
+            self.assertEqual(recorded["value"], secret)
+            self.assertEqual(
+                recorded["controller"],
+                {"connected": False, "family": "none", "deviceName": "", "activePromptStyle": "xbox"},
+            )
             self.assertFalse((data_dir / "settings.json").exists())
 
             # Verify INI int truncation
@@ -2912,6 +2918,321 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             (miss_meta_data / "addons" / "installed" / "orphan-no-manifest").mkdir(parents=True)
             with self.assertRaises(ManifestError):
                 list_installed_addons(miss_meta_data)
+
+    def test_wave3d2_controller_and_networking(self) -> None:
+        import socket
+        import threading
+        from psylaunch_core import (
+            LanBeaconScanner,
+            PSYNET_MAX_ROOMS,
+            PsyNetClient,
+            build_sdl_gamecontroller_config,
+            build_ui_tree,
+            check_udp_port_available,
+            choose_preferred_controller,
+            error_key_for_code,
+            is_steam_virtual_pad,
+            merge_sdl_gamecontroller_config,
+            parse_lan_beacon,
+            parse_server_packet,
+            probe_udp_host,
+        )
+
+        # 1. Controller helpers & SDL_GAMECONTROLLERCONFIG
+        self.assertTrue(is_steam_virtual_pad("Steam Virtual Gamepad", 0x28DE))
+        self.assertTrue(is_steam_virtual_pad("Generic Valve Pad", 0))
+        self.assertFalse(is_steam_virtual_pad("DualSense Wireless Controller", 0x054C))
+        self.assertEqual(choose_preferred_controller([]), ("none", ""))
+        self.assertEqual(
+            choose_preferred_controller([("Steam Virtual Gamepad", 0x28DE)]),
+            ("xbox", "Steam Virtual Gamepad"),
+        )
+        self.assertEqual(
+            choose_preferred_controller([("Steam Virtual Gamepad", 0x28DE), ("DualSense Wireless Controller", 0x054C)]),
+            ("playstation", "DualSense Wireless Controller"),
+        )
+        self.assertEqual(
+            choose_preferred_controller([("Steam Deck", 0x28DE), ("Pro Controller", 0x057E)]),
+            ("nintendo", "Pro Controller"),
+        )
+
+        cfg_norm = build_sdl_gamecontroller_config(swap_abxy=False)
+        cfg_swap = build_sdl_gamecontroller_config(swap_abxy=True)
+        self.assertIn("a:b1,b:b0", cfg_norm)
+        self.assertIn("b:b1,a:b0", cfg_swap)
+        merged = merge_sdl_gamecontroller_config(
+            "030000004C050000E60C000011010000,Custom DualSense,a:b1,b:b0,\n",
+            cfg_norm,
+        )
+        lines = [ln for ln in merged.splitlines() if ln.strip()]
+        ds_lines = [ln for ln in lines if ln.lower().startswith("030000004c050000e60c000011010000,")]
+        self.assertEqual(len(ds_lines), 1)
+        self.assertIn("Custom DualSense", ds_lines[0])
+        self.assertEqual(len(lines), 5)
+
+        # assemble_launch_plan injects & merges SDL_GAMECONTROLLERCONFIG respecting sdlSwapAbxySetting
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            game = root / "game"
+            data = root / "data"
+            m_dir = root / "manifest"
+            for d in (game, data, m_dir):
+                d.mkdir()
+            for fname in ("launcher.json", "strings.json", "hosting-options.json"):
+                (m_dir / fname).write_text((DEMO_DIR / fname).read_text(encoding="utf-8"), encoding="utf-8")
+            m_doc = json.loads((m_dir / "launcher.json").read_text(encoding="utf-8"))
+            m_doc["capabilities"]["controller"] = {
+                "enabled": True,
+                "injectSdlGamecontrollerConfig": True,
+                "sdlSwapAbxySetting": "vsync",
+            }
+            (m_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            manifest = load_manifest(m_dir, platform="linux", environment="native")
+            sess = RuntimeSession(manifest, data, game)
+            sess.set_value("vsync", True, save=False)
+            adapter_script = root / "sdl_adapter.py"
+            adapter_script.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "if req['hook'] == 'build_launch_plan':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {\n"
+                "        'executable': 'game.bin', 'args': [],\n"
+                "        'env': {'SDL_GAMECONTROLLERCONFIG': '030000004c050000e60c000011010000,AdapterPad,a:b0,b:b1,'}\n"
+                "    }}))\n"
+                "else:\n"
+                "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {}}))\n",
+                encoding="utf-8",
+            )
+            runner = GameAdapterRunner([sys.executable, str(adapter_script)], root)
+            plan = sess.assemble_launch_plan(runner)
+            sdl_env = plan.env.get("SDL_GAMECONTROLLERCONFIG", "")
+            self.assertIn("AdapterPad", sdl_env)
+            self.assertIn("b:b1,a:b0", sdl_env)
+            self.assertEqual(
+                len([ln for ln in sdl_env.splitlines() if ln.lower().startswith("030000004c050000e60c000011010000,")]),
+                1,
+            )
+
+            # showLanAddress + tab.kind == "multiplayer" UI tree check
+            m_doc["tabs"][-1]["kind"] = "multiplayer"
+            (m_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            h_doc = json.loads((m_dir / "hosting-options.json").read_text(encoding="utf-8"))
+            h_doc.setdefault("sessionFields", {})["showLanAddress"] = True
+            (m_dir / "hosting-options.json").write_text(json.dumps(h_doc), encoding="utf-8")
+            m_mp = load_manifest(m_dir, platform="linux", environment="native")
+            s_mp = RuntimeSession(m_mp, data, game)
+            tree = build_ui_tree(s_mp, theme="light")
+            mp_tab = tree["tabs"][-1]
+            self.assertEqual(mp_tab["kind"], "multiplayer")
+            self.assertEqual(mp_tab["sections"][0]["id"], "browser")
+            all_ids = [c["id"] for sec in mp_tab["sections"] for c in sec["controls"]]
+            self.assertIn("hosting_save_slot", all_ids)
+            self.assertIn("hosting_lan_ip", all_ids)
+            self.assertGreater(all_ids.index("hosting_lan_ip"), all_ids.index("hosting_save_slot"))
+            lan_ctrl = next(c for sec in mp_tab["sections"] for c in sec["controls"] if c["id"] == "hosting_lan_ip")
+            self.assertEqual(lan_ctrl["type"], "info_row")
+            self.assertEqual(lan_ctrl["value"], "<LAN_IP>")
+            vis_orders = [c["tabOrder"] for sec in mp_tab["sections"] for c in sec["controls"] if c["visible"]]
+            hid_orders = [c["tabOrder"] for sec in mp_tab["sections"] for c in sec["controls"] if not c["visible"]]
+            self.assertEqual(vis_orders, list(range(len(vis_orders))))
+            self.assertTrue(all(o == -1 for o in hid_orders))
+
+        # 2. Packet parsing and error codes
+        self.assertEqual(error_key_for_code("not_found"), "ui.psynet.room_not_found")
+        self.assertEqual(error_key_for_code("wrong_game"), "ui.psynet.wrong_game")
+
+        pong_pkt = parse_server_packet("PSYRELAY1|PONG|3|7|Relay Alpha|Welcome")
+        self.assertEqual(pong_pkt["kind"], "PONG")
+        self.assertEqual(pong_pkt["public_rooms"], 3)
+        self.assertEqual(pong_pkt["total_rooms"], 7)
+        self.assertEqual(pong_pkt["server_name"], "Relay Alpha")
+        self.assertEqual(pong_pkt["motd"], "Welcome")
+        self.assertEqual(parse_server_packet("PSYRELAY1|PONG|1|2")["server_name"], "")
+        self.assertEqual(parse_server_packet("PSYRELAY1|PONG|bad|2")["kind"], "INVALID")
+
+        room_pkt = parse_server_packet("PSYRELAY1|ROOM|ABCD|demo|2|3|8|1|coop|HUB|Alice|My Room|42")
+        self.assertEqual(room_pkt["kind"], "ROOM")
+        self.assertEqual(room_pkt["game"], "demo")
+        self.assertEqual(room_pkt["lobby"].code, "ABCD")
+        self.assertEqual(room_pkt["lobby"].ping_ms, 42)
+        self.assertTrue(room_pkt["lobby"].has_password)
+        self.assertEqual(parse_server_packet("PSYRELAY1|ROOM|ABCD|demo|2|9|8|0|coop|HUB|Alice|My Room")["kind"], "INVALID")
+
+        self.assertEqual(parse_server_packet("PSYRELAY1|NOTFOUND|ZZ-1")["kind"], "NOTFOUND")
+        self.assertEqual(parse_server_packet("PSYRELAY1|UNSUPPORTED_GAME")["kind"], "UNSUPPORTED_GAME")
+
+        # 3. UDP loopback mock for ping_server & lookup_room
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_port = int(srv_sock.getsockname()[1])
+        srv_sock.settimeout(0.1)
+        stop_ev = threading.Event()
+
+        def _relay_loop() -> None:
+            while not stop_ev.is_set():
+                try:
+                    data, addr = srv_sock.recvfrom(1024)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                parts = data.decode("utf-8", errors="replace").split("|")
+                if len(parts) < 3 or parts[0] != "PSYRELAY1":
+                    continue
+                cmd, game_id = parts[1], parts[2]
+                if cmd == "PING":
+                    if game_id == "demo":
+                        srv_sock.sendto(b"PSYRELAY1|PONG|2|5|Mock Relay|Hi", addr)
+                    else:
+                        srv_sock.sendto(f"PSYRELAY1|UNSUPPORTED_GAME|{game_id}".encode("utf-8"), addr)
+                elif cmd == "LOOKUP3" and len(parts) >= 4:
+                    code = parts[3]
+                    if len(parts) == 4:
+                        srv_sock.sendto(b"PSYRELAY1|LIST_CHALLENGE|123-456", addr)
+                    elif code == "GOOD1":
+                        srv_sock.sendto(b"PSYRELAY1|ROOM|GOOD1|demo|1|2|8|0|coop|HUB|Host|Nice|15", addr)
+                    elif code == "WRONG1":
+                        srv_sock.sendto(b"PSYRELAY1|ROOM|WRONG1|other|1|2|8|0|coop|HUB|Host|Other|15", addr)
+                    elif code == "OLDVER":
+                        srv_sock.sendto(b"PSYRELAY1|ROOM|OLDVER|demo|9|2|8|0|coop|HUB|Host|Old|15", addr)
+                    else:
+                        srv_sock.sendto(f"PSYRELAY1|NOTFOUND|{code}".encode("utf-8"), addr)
+
+        srv_thread = threading.Thread(target=_relay_loop, daemon=True)
+        srv_thread.start()
+        try:
+            p_ok = PsyNetClient.ping_server("127.0.0.1", srv_port, "demo", timeout_seconds=1.0)
+            self.assertTrue(p_ok.ok)
+            self.assertEqual(p_ok.public_rooms, 2)
+            self.assertEqual(p_ok.server_name, "Mock Relay")
+
+            p_bad = PsyNetClient.ping_server("127.0.0.1", srv_port, "nope", timeout_seconds=1.0)
+            self.assertFalse(p_bad.ok)
+            self.assertEqual(p_bad.error_code, "unsupported_game")
+
+            l_ok = PsyNetClient.lookup_room("127.0.0.1", srv_port, "demo", "GOOD1", timeout_seconds=1.0, protocol_version=1)
+            self.assertTrue(l_ok.ok)
+            self.assertIsNotNone(l_ok.lobby)
+            assert l_ok.lobby is not None
+            self.assertTrue(l_ok.lobby.is_compatible)
+
+            l_old = PsyNetClient.lookup_room("127.0.0.1", srv_port, "demo", "OLDVER", timeout_seconds=1.0, protocol_version=1)
+            self.assertTrue(l_old.ok)
+            self.assertIsNotNone(l_old.lobby)
+            assert l_old.lobby is not None
+            self.assertFalse(l_old.lobby.is_compatible)
+
+            l_nf = PsyNetClient.lookup_room("127.0.0.1", srv_port, "demo", "MISS1", timeout_seconds=1.0, protocol_version=1)
+            self.assertFalse(l_nf.ok)
+            self.assertEqual(l_nf.error_code, "not_found")
+
+            l_wg = PsyNetClient.lookup_room("127.0.0.1", srv_port, "demo", "WRONG1", timeout_seconds=1.0, protocol_version=1)
+            self.assertFalse(l_wg.ok)
+            self.assertEqual(l_wg.error_code, "wrong_game")
+
+            # check_udp_port_available
+            self.assertEqual(check_udp_port_available(0).error_code, "invalid_port")
+            self.assertEqual(check_udp_port_available(70000).error_code, "invalid_port")
+            busy = check_udp_port_available(srv_port, "127.0.0.1")
+            self.assertFalse(busy.available)
+            self.assertEqual(busy.error_code, "port_in_use")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tmp_s:
+                tmp_s.bind(("127.0.0.1", 0))
+                free_port = int(tmp_s.getsockname()[1])
+            self.assertTrue(check_udp_port_available(free_port, "127.0.0.1").available)
+        finally:
+            stop_ev.set()
+            srv_thread.join(timeout=1.0)
+            srv_sock.close()
+
+        # Timeout on unbound port
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dead_s:
+            dead_s.bind(("127.0.0.1", 0))
+            dead_port = int(dead_s.getsockname()[1])
+        self.assertEqual(PsyNetClient.ping_server("127.0.0.1", dead_port, "demo", timeout_seconds=0.15).error_code, "offline")
+
+        # 4. probe_udp_host
+        self.assertEqual(probe_udp_host("127.0.0.1", 12345, "zz").status_code, "invalid_address")
+        self.assertFalse(probe_udp_host("127.0.0.1", dead_port, "deadbeef", timeout_ms=200).reachable)
+        echo_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        echo_sock.bind(("127.0.0.1", 0))
+        echo_port = int(echo_sock.getsockname()[1])
+        echo_sock.settimeout(0.1)
+        echo_stop = threading.Event()
+
+        def _echo_loop() -> None:
+            while not echo_stop.is_set():
+                try:
+                    data, addr = echo_sock.recvfrom(256)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if data == b"\xde\xad\xbe\xef":
+                    echo_sock.sendto(b"\xca\xfe\x01", addr)
+                else:
+                    echo_sock.sendto(b"\x00\x99", addr)
+
+        echo_thread = threading.Thread(target=_echo_loop, daemon=True)
+        echo_thread.start()
+        try:
+            pr_ok = probe_udp_host("127.0.0.1", echo_port, "deadbeef", "cafe", timeout_ms=500)
+            self.assertTrue(pr_ok.reachable)
+            self.assertEqual(pr_ok.status_code, "ok")
+            pr_ref = probe_udp_host("127.0.0.1", echo_port, "0102", "cafe", timeout_ms=250)
+            self.assertTrue(pr_ref.reachable)
+            self.assertEqual(pr_ref.status_code, "refused")
+        finally:
+            echo_stop.set()
+            echo_thread.join(timeout=1.0)
+            echo_sock.close()
+
+        # 5. parse_lan_beacon & LanBeaconScanner
+        b_vl7 = parse_lan_beacon("BT1|27777|1|4|coop|HUB|Alice", "192.168.1.10", "BT1", "version_last", protocol_version=1)
+        self.assertIsNotNone(b_vl7)
+        assert b_vl7 is not None
+        self.assertEqual(b_vl7.version, 1)
+        self.assertTrue(b_vl7.is_lan)
+        self.assertTrue(b_vl7.is_compatible)
+        b_vl10 = parse_lan_beacon("BT1|27777|2|4|coop|HUB|Alice|1|Room|3", "192.168.1.10", "BT1", "version_last", protocol_version=2)
+        self.assertIsNotNone(b_vl10)
+        assert b_vl10 is not None
+        self.assertEqual(b_vl10.version, 3)
+        self.assertTrue(b_vl10.has_password)
+        self.assertFalse(b_vl10.is_compatible)
+
+        b_vf9 = parse_lan_beacon("DC1|2|27778|1|4|coop|HUB|Bob|0", "10.0.0.5", "DC1", "version_first", protocol_version=2)
+        self.assertIsNotNone(b_vf9)
+        assert b_vf9 is not None
+        self.assertEqual(b_vf9.version, 2)
+        self.assertTrue(b_vf9.is_compatible)
+        b_vf10 = parse_lan_beacon("DC1|2|27778|1|4|coop|HUB|Bob|1|BobRoom", "10.0.0.5", "DC1", "version_first", protocol_version=2)
+        self.assertIsNotNone(b_vf10)
+        assert b_vf10 is not None
+        self.assertEqual(b_vf10.server_name, "BobRoom")
+        self.assertIsNone(parse_lan_beacon("OTHER|27777|1|4|coop|HUB|Alice", "192.168.1.10", "BT1", "version_last"))
+        self.assertIsNone(parse_lan_beacon("DC1|2|27778|1|4|coop\x01|HUB|Bob|0", "10.0.0.5", "DC1", "version_first"))
+        self.assertIsNone(parse_lan_beacon("DC1|2|27778|1|4|coop|HUB|Bob|maybe", "10.0.0.5", "DC1", "version_first"))
+
+        scanner = LanBeaconScanner(27779, "BT1", "version_last", ttl_seconds=5.0, protocol_version=1, local_subnet24="192.168.1")
+        scanner.feed_packet("BT1|27777|1|4|coop|HUB|SameHost", "10.0.0.9", now=10.0)
+        scanner.feed_packet("BT1|27777|1|4|coop|HUB|SameHost", "192.168.1.44", now=10.5)
+        scanner.feed_packet("BT1|27777|2|4|coop|HUB|SameHost", "10.0.0.9", now=11.0)
+        rooms = scanner.poll(now=11.5)
+        self.assertEqual(len(rooms), 1)
+        self.assertEqual(rooms[0].host_ip, "192.168.1.44")
+        self.assertEqual(rooms[0].players, 2)
+        # Off-subnet keep < 3.0s
+        scanner.feed_packet("BT1|27778|1|4|coop|HUB|Other", "172.16.0.2", now=20.0)
+        scanner.feed_packet("BT1|27778|1|4|coop|HUB|Other", "172.17.0.3", now=21.5)
+        r_other = next(r for r in scanner.poll(now=22.0) if r.host_name == "Other")
+        self.assertEqual(r_other.host_ip, "172.16.0.2")
+        # TTL expiry
+        self.assertEqual(len(scanner.poll(now=30.0)), 0)
+        # 64-entry cap
+        for i in range(PSYNET_MAX_ROOMS + 10):
+            scanner.feed_packet(f"BT1|{20000 + i}|1|4|coop|HUB|Host{i}", f"192.168.2.{1 + (i % 200)}", now=40.0 + i * 0.01)
+        self.assertEqual(len(scanner.poll(now=42.0)), PSYNET_MAX_ROOMS)
 
 
 if __name__ == "__main__":

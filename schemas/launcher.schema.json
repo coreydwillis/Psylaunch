@@ -326,7 +326,8 @@
             "uiMode": {
               "enum": [
                 "in_game_lobby",
-                "launcher_room_browser"
+                "launcher_room_browser",
+                "combined"
               ]
             },
             "psynetGameId": {
@@ -352,6 +353,69 @@
             },
             "localRoomsFromAdapter": {
               "type": "boolean"
+            },
+            "lanDiscovery": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "port",
+                "prefix"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "prefix": {
+                  "type": "string",
+                  "pattern": "^[A-Z0-9_-]{2,32}$"
+                },
+                "format": {
+                  "enum": [
+                    "version_last",
+                    "version_first"
+                  ],
+                  "default": "version_last"
+                },
+                "ttlSeconds": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 60,
+                  "default": 6
+                }
+              }
+            },
+            "preJoinProbe": {
+              "type": "boolean",
+              "default": false
+            },
+            "hostProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "requestHex"
+              ],
+              "properties": {
+                "requestHex": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-fA-F]{2}){1,128}$"
+                },
+                "responsePrefixHex": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-fA-F]{2}){1,32}$"
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 10000,
+                  "default": 1500
+                }
+              }
+            },
+            "checkHostPort": {
+              "type": "boolean",
+              "default": false
             }
           },
           "if": {
@@ -417,6 +481,15 @@
               ],
               "default": "east",
               "description": "Launcher navigation confirm button for Nintendo controllers: east uses physical A (Switch default), south uses positional bottom B."
+            },
+            "injectSdlGamecontrollerConfig": {
+              "type": "boolean",
+              "default": false,
+              "description": "Merge curated SDL_GAMECONTROLLERCONFIG mappings into the game launch environment."
+            },
+            "sdlSwapAbxySetting": {
+              "$ref": "#/$defs/identifier",
+              "description": "Optional boolean control ID controlling Nintendo A/B and X/Y swap in generated SDL mappings."
             },
             "recomp": {
               "type": "object",
@@ -1098,6 +1171,7 @@
               "list_prompt_packs",
               "read_settings",
               "list_local_rooms",
+              "probe_host",
               "on_game_launched",
               "on_game_exited",
               "check_game_running",
@@ -2027,7 +2101,8 @@
           "enum": [
             "settings",
             "hosting",
-            "room_browser"
+            "room_browser",
+            "multiplayer"
           ]
         },
         "restoreDefaults": {

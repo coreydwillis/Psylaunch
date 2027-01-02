@@ -1044,6 +1044,15 @@ public final class RuntimeSession {
         return changed
     }
 
+    public func buildControllerContext() -> [String: Any] {
+        return [
+            "connected": detectedControllerConnected,
+            "family": detectedControllerStyle,
+            "deviceName": detectedControllerName,
+            "activePromptStyle": activePromptStyle(),
+        ]
+    }
+
     public func controllerStatusText() -> String {
         let ui = manifest.uiStrings
         guard detectedControllerConnected else {
@@ -1283,7 +1292,8 @@ public final class RuntimeSession {
                         hook: "list_prompt_packs",
                         gameDir: gameDir.path,
                         dataDir: dataDir.path,
-                        settings: allSettingsSnapshot(includeSecrets: false)
+                        settings: allSettingsSnapshot(includeSecrets: false),
+                        payload: ["controller": buildControllerContext()]
                     ), res.ok, let rawPacks = res.result?["packs"] as? [[String: Any]] {
                         for p in rawPacks {
                             if let val = p["value"] as? String, !val.isEmpty {
@@ -1575,7 +1585,11 @@ public final class RuntimeSession {
                         if let prevMemVal { memory[controlId] = prevMemVal } else { memory.removeValue(forKey: controlId) }
                     }
                 }
-                let payload: [String: Any] = ["settingKey": settingKey, "value": value ?? NSNull()]
+                let payload: [String: Any] = [
+                    "settingKey": settingKey,
+                    "value": value ?? NSNull(),
+                    "controller": buildControllerContext(),
+                ]
                 let res: AdapterResult
                 do {
                     res = try runner.invoke(
@@ -1829,7 +1843,7 @@ public final class RuntimeSession {
     @discardableResult
     public func restoreTabDefaults(_ tabId: String, save: Bool = true) throws -> Bool {
         guard let tab = manifest.tab(id: tabId), tab.restoreDefaults else { return false }
-        if tab.kind == "hosting" {
+        if tab.kind == "hosting" || tab.kind == "multiplayer" {
             return try restoreHostingDefaults(save: save)
         }
         var touchedJson = false
@@ -1884,7 +1898,11 @@ public final class RuntimeSession {
                             gameDir: gameDir.path,
                             dataDir: dataDir.path,
                             settings: allSettingsSnapshot(includeSecrets: false),
-                            payload: ["settingKey": settingKey, "value": defVal ?? NSNull()],
+                            payload: [
+                                "settingKey": settingKey,
+                                "value": defVal ?? NSNull(),
+                                "controller": buildControllerContext(),
+                            ],
                             secrets: collectSecretValues()
                         )
                         if !res.ok {
@@ -2148,7 +2166,10 @@ public final class RuntimeSession {
 
         if let adapterRunner {
             let secretMap = collectSecretMap()
-            var payload: [String: Any] = ["launchMode": launchMode.isEmpty ? "default" : launchMode]
+            var payload: [String: Any] = [
+                "launchMode": launchMode.isEmpty ? "default" : launchMode,
+                "controller": buildControllerContext(),
+            ]
             if !launcherState.preferredRuntime.isEmpty { payload["runtime"] = launcherState.preferredRuntime }
             if let hostingCtx = buildHostingContext() { payload["hosting"] = hostingCtx }
             if let invite { payload["invite"] = invite }
@@ -2281,6 +2302,16 @@ public final class RuntimeSession {
                     }
                 }
             }
+        }
+        if let ctrlCap = manifest.capabilities["controller"] as? [String: Any],
+           JsonValues.asBool(ctrlCap["injectSdlGamecontrollerConfig"]) == true {
+            let swapSetting = ((ctrlCap["sdlSwapAbxySetting"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let swapAbxy = !swapSetting.isEmpty && (getValue(swapSetting).flatMap(JsonValues.asBool) == true)
+            let existingSdl = env["SDL_GAMECONTROLLERCONFIG"] ?? ProcessInfo.processInfo.environment["SDL_GAMECONTROLLERCONFIG"]
+            env["SDL_GAMECONTROLLERCONFIG"] = ControllerNavProcessor.mergeSdlGamecontrollerConfig(
+                existing: existingSdl,
+                extra: ControllerNavProcessor.buildSdlGamecontrollerConfig(swapAbxy: swapAbxy)
+            )
         }
         return LaunchPlan(
             executable: executable,

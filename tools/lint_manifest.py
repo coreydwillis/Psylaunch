@@ -785,8 +785,46 @@ def lint_game_dir(
             if max_lines is not None and (isinstance(max_lines, bool) or not isinstance(max_lines, int) or not (20 <= max_lines <= 10000)):
                 errors.append(f"capabilities.problemReport.maxLogLines: must be an integer between 20 and 10000 (got {max_lines!r})")
 
+        mp_cap = capabilities.get("multiplayer") or {}
+        if isinstance(mp_cap, dict):
+            for bkey in ("preJoinProbe", "checkHostPort"):
+                if bkey in mp_cap and not isinstance(mp_cap[bkey], bool):
+                    errors.append(f"capabilities.multiplayer.{bkey}: must be a boolean")
+            lan_cfg = mp_cap.get("lanDiscovery")
+            if lan_cfg is not None:
+                if not isinstance(lan_cfg, dict):
+                    errors.append("capabilities.multiplayer.lanDiscovery: must be an object")
+                else:
+                    lport = lan_cfg.get("port")
+                    if isinstance(lport, bool) or not isinstance(lport, int) or not (1 <= lport <= 65535):
+                        errors.append(f"capabilities.multiplayer.lanDiscovery.port: must be an integer between 1 and 65535 (got {lport!r})")
+                    lprefix = lan_cfg.get("prefix")
+                    if not isinstance(lprefix, str) or not re.match(r"^[A-Z0-9_-]{2,32}$", lprefix):
+                        errors.append(f"capabilities.multiplayer.lanDiscovery.prefix: invalid beacon prefix {lprefix!r}")
+                    lfmt = lan_cfg.get("format")
+                    if lfmt is not None and lfmt not in ("version_last", "version_first"):
+                        errors.append(f"capabilities.multiplayer.lanDiscovery.format: must be 'version_last' or 'version_first' (got {lfmt!r})")
+                    lttl = lan_cfg.get("ttlSeconds")
+                    if lttl is not None and (isinstance(lttl, bool) or not isinstance(lttl, (int, float)) or not (1 <= lttl <= 60)):
+                        errors.append(f"capabilities.multiplayer.lanDiscovery.ttlSeconds: must be between 1 and 60 (got {lttl!r})")
+            hprobe = mp_cap.get("hostProbe")
+            if hprobe is not None:
+                if not isinstance(hprobe, dict):
+                    errors.append("capabilities.multiplayer.hostProbe: must be an object")
+                else:
+                    req_hex = hprobe.get("requestHex")
+                    if not isinstance(req_hex, str) or not re.match(r"^(?:[0-9a-fA-F]{2}){1,128}$", req_hex):
+                        errors.append(f"capabilities.multiplayer.hostProbe.requestHex: must be 2..256 hex characters (got {req_hex!r})")
+                    resp_hex = hprobe.get("responsePrefixHex")
+                    if resp_hex is not None and (not isinstance(resp_hex, str) or not re.match(r"^(?:[0-9a-fA-F]{2}){1,32}$", resp_hex)):
+                        errors.append(f"capabilities.multiplayer.hostProbe.responsePrefixHex: must be 2..64 hex characters (got {resp_hex!r})")
+                    tout = hprobe.get("timeoutMs")
+                    if tout is not None and (isinstance(tout, bool) or not isinstance(tout, int) or not (100 <= tout <= 10000)):
+                        errors.append(f"capabilities.multiplayer.hostProbe.timeoutMs: must be an integer between 100 and 10000 (got {tout!r})")
+
     declared_controller_types: list[str] | None = None
     controller_cap = capabilities.get("controller") if isinstance(capabilities, dict) else None
+    deferred_sdl_swap_ref: str | None = None
     if isinstance(controller_cap, dict):
         raw_st = controller_cap.get("supportedTypes")
         if raw_st is None:
@@ -814,6 +852,14 @@ def lint_game_dir(
         nc_style = controller_cap.get("nintendoConfirmStyle")
         if nc_style is not None and nc_style not in ("east", "south"):
             errors.append(f"capabilities.controller.nintendoConfirmStyle: must be 'east' or 'south', got {nc_style!r}")
+        if "injectSdlGamecontrollerConfig" in controller_cap and not isinstance(controller_cap["injectSdlGamecontrollerConfig"], bool):
+            errors.append("capabilities.controller.injectSdlGamecontrollerConfig: must be a boolean")
+        swap_ref = controller_cap.get("sdlSwapAbxySetting")
+        if swap_ref is not None:
+            if not isinstance(swap_ref, str) or not swap_ref:
+                errors.append("capabilities.controller.sdlSwapAbxySetting: must be a non-empty control id")
+            else:
+                deferred_sdl_swap_ref = swap_ref
         recomp_map = controller_cap.get("recomp")
         if isinstance(recomp_map, dict):
             for ctype_key, backend in recomp_map.items():
@@ -835,6 +881,8 @@ def lint_game_dir(
     control_types: dict[str, str] = {}
     deferred_predicates: list[tuple[Any, str]] = []
     deferred_control_refs: list[tuple[str, str]] = []
+    if deferred_sdl_swap_ref is not None:
+        deferred_control_refs.append((deferred_sdl_swap_ref, "capabilities.controller.sdlSwapAbxySetting"))
     deferred_rebind_refs: list[tuple[str, str]] = []
     deferred_slot_refs: list[tuple[str, str]] = []
     product_links: dict[str, Any] = product.get("links") if isinstance(product, dict) and isinstance(product.get("links"), dict) else {}
@@ -851,6 +899,10 @@ def lint_game_dir(
             errors.append(f"{tloc}: duplicate tab id {tid!r}")
         else:
             tab_ids.add(tid)
+        if tab.get("kind") == "multiplayer":
+            mp_check = capabilities.get("multiplayer") if isinstance(capabilities, dict) else None
+            if not (isinstance(mp_check, dict) and mp_check.get("enabled") is True):
+                errors.append(f"{tloc}: tab kind 'multiplayer' requires capabilities.multiplayer.enabled to be true")
         tab_title = _resolve_string(tab.get("titleKey", ""), f"{tloc}.titleKey", strings, std_strings, False, errors)
         _check_platform_filter(tab, tloc, tab_title, "Tab", errors, diffs)
         _check_envs(tab, tloc, errors)

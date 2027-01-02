@@ -75,6 +75,79 @@ namespace Psylaunch
                 || Environment.GetEnvironmentVariable("SteamTenfoot") == "1";
         }
 
+        public static bool IsSteamVirtualPad(string name = "", int vendorId = 0)
+        {
+            if (vendorId == 0x28DE) return true;
+            string low = (name ?? "").ToLowerInvariant();
+            return low.Contains("steam virtual") || low.Contains("steam deck")
+                || low.Contains("valve") || low.Contains("neptune") || low.Contains("virtual gamepad");
+        }
+
+        public static void ChoosePreferredController(IList<KeyValuePair<string, int>> devices, out string style, out string deviceName)
+        {
+            if (devices == null || devices.Count == 0)
+            {
+                style = "none";
+                deviceName = "";
+                return;
+            }
+            int bestPrio = -1;
+            string bestStyle = "xbox";
+            string bestName = "";
+            for (int i = 0; i < devices.Count; i++)
+            {
+                string nm = devices[i].Key ?? "";
+                int vid = devices[i].Value;
+                bool virt = IsSteamVirtualPad(nm, vid);
+                string st = virt ? "xbox" : DetectControllerStyle(nm, vid);
+                int prio = (!virt && (st == "playstation" || st == "nintendo")) ? 3 : (!virt ? 2 : 1);
+                if (prio > bestPrio)
+                {
+                    bestPrio = prio;
+                    bestStyle = st;
+                    bestName = nm;
+                }
+            }
+            style = bestStyle;
+            deviceName = bestName;
+        }
+
+        public static string BuildSdlGamecontrollerConfig(bool swapAbxy = false)
+        {
+            string swAb = swapAbxy ? "b:b1,a:b0" : "a:b1,b:b0";
+            string swXy = swapAbxy ? "y:b3,x:b2" : "x:b3,y:b2";
+            string[] mappings =
+            {
+                "030000004c050000c405000011010000,PS4 Controller,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+                "030000004c050000cc09000011010000,PS4 Controller v2,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+                "030000004c050000e60c000011010000,PS5 DualSense,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+                "030000007e0500000920000011010000,Nintendo Switch Pro Controller," + swAb + "," + swXy + ",back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b12,leftshoulder:b4,leftstick:b10,lefttrigger:b6,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b11,righttrigger:b7,rightx:a2,righty:a3,start:b9,",
+                "030000005e040000120b000005050000,Xbox Series Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,"
+            };
+            return string.Join("\n", mappings);
+        }
+
+        public static string MergeSdlGamecontrollerConfig(string existing, string extra)
+        {
+            var output = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] blocks = { existing ?? "", extra ?? "" };
+            for (int b = 0; b < blocks.Length; b++)
+            {
+                string[] lines = blocks[b].Replace("\r\n", "\n").Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0) continue;
+                    int comma = line.IndexOf(',');
+                    string guid = (comma >= 0 ? line.Substring(0, comma) : line).Trim();
+                    if (guid.Length > 0 && !seen.Add(guid)) continue;
+                    output.Add(line);
+                }
+            }
+            return string.Join("\n", output.ToArray());
+        }
+
         public void Reset()
         {
             _prevButtons.Clear();

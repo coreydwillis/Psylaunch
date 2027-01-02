@@ -144,6 +144,7 @@ namespace Psylaunch
         public bool ShowPassword { get; set; }
         public bool ShowPort { get; set; }
         public bool ShowSaveSlot { get; set; }
+        public bool ShowLanAddress { get; set; }
         public int DefaultPort { get; set; }
 
         public HostingSessionFields()
@@ -154,6 +155,7 @@ namespace Psylaunch
             ShowPassword = true;
             ShowPort = true;
             ShowSaveSlot = true;
+            ShowLanAddress = false;
             DefaultPort = 27777;
         }
     }
@@ -857,6 +859,8 @@ namespace Psylaunch
                     if (rawSf.TryGetValue(key, out fv) && fv is bool) return (bool)fv;
                     return true;
                 };
+                object lanAddrObj;
+                bool showLanAddress = rawSf.TryGetValue("showLanAddress", out lanAddrObj) && lanAddrObj is bool && (bool)lanAddrObj;
                 var sf = new HostingSessionFields
                 {
                     ShowRoomName = sfBool("showRoomName"),
@@ -865,6 +869,7 @@ namespace Psylaunch
                     ShowPassword = sfBool("showPassword"),
                     ShowPort = sfBool("showPort"),
                     ShowSaveSlot = sfBool("showSaveSlot"),
+                    ShowLanAddress = showLanAddress,
                     DefaultPort = defPort,
                 };
                 var hGroups = new List<HostingGroupSpec>();

@@ -1012,6 +1012,179 @@ class LinuxShellTests(unittest.TestCase):
             for ui_only in ("version", "author", "thumbnailPath", "files"):
                 self.assertNotIn(ui_only, mutated)
 
+    def test_wave3d2_pad_hotplug_modal_nav_multiplayer_and_port_check(self) -> None:
+        import errno
+        import socket
+        import struct
+        from types import SimpleNamespace
+
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk
+            from psylaunch_core import ControllerState, RuntimeSession, load_manifest
+            from psylaunch_gtk.controls import LinuxPadPoller
+            from psylaunch_gtk.window import PsylaunchWindow
+        except (ImportError, ValueError):
+            self.skipTest("GTK 4 bindings not available")
+
+        # 1. LinuxPadPoller hotplug on tick 33 while Steam Deck virtual pad stays open + inode reopen
+        next_fd = [100]
+        closed_fds: list[int] = []
+        opened_devs: list[str] = []
+        devs: dict[str, dict] = {
+            "/dev/input/js0": {"ino": 1, "name": "Steam Virtual Gamepad", "vid": 0x28DE, "events": []},
+        }
+        fd_to_path: dict[int, str] = {}
+
+        def _open(path: str, _flags: int) -> int:
+            if path not in devs:
+                raise OSError(errno.ENOENT, "missing")
+            fd = next_fd[0]
+            next_fd[0] += 1
+            fd_to_path[fd] = path
+            opened_devs.append(path)
+            return fd
+
+        def _stat(path: str):
+            if path not in devs:
+                raise OSError(errno.ENOENT, "missing")
+            return SimpleNamespace(st_dev=1, st_ino=devs[path]["ino"], st_rdev=2)
+
+        def _meta(fd: int, _idx: int):
+            info = devs[fd_to_path[fd]]
+            return info["name"], info["vid"], [], []
+
+        def _read(fd: int, _n: int) -> bytes:
+            info = devs.get(fd_to_path[fd])
+            if info is None or not info["events"]:
+                raise BlockingIOError(errno.EAGAIN, "empty")
+            return info["events"].pop(0)
+
+        def _close(fd: int) -> None:
+            closed_fds.append(fd)
+            fd_to_path.pop(fd, None)
+
+        poller = LinuxPadPoller(
+            open_fn=_open,
+            read_fn=_read,
+            close_fn=_close,
+            stat_fn=_stat,
+            metadata_fn=_meta,
+        )
+        st1 = poller.poll()
+        self.assertTrue(st1.connected)
+        self.assertEqual(st1.style, "xbox")
+        self.assertEqual(st1.device_name, "Steam Virtual Gamepad")
+        fd0_first = next(iter(fd_to_path.keys()))
+
+        # Hotplug external DualSense on js1 while js0 remains open
+        devs["/dev/input/js1"] = {"ino": 2, "name": "DualSense Wireless Controller", "vid": 0x054C, "events": []}
+        # Tick 2..32 do not rescan yet
+        st_mid = None
+        for _ in range(31):
+            st_mid = poller.poll()
+        assert st_mid is not None
+        self.assertEqual(st_mid.style, "xbox")
+        # Tick 33 rescans and selects DualSense over Steam virtual pad
+        st33 = poller.poll()
+        self.assertTrue(st33.connected)
+        self.assertEqual(st33.style, "playstation")
+        self.assertEqual(st33.device_name, "DualSense Wireless Controller")
+
+        # Recycled inode on js0 triggers close + reopen on tick 66
+        devs["/dev/input/js0"]["ino"] = 99
+        devs["/dev/input/js0"]["events"].append(struct.pack("<IhBB", 0, 1, 0x01, 0))
+        for _ in range(32):
+            poller.poll()
+        st66 = poller.poll()
+        self.assertIn(fd0_first, closed_fds)
+        self.assertGreaterEqual(opened_devs.count("/dev/input/js0"), 2)
+        self.assertEqual(st66.style, "playstation")
+        poller.close()
+
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+
+        # 2. Combined multiplayer tab, hosting_lan_ip, modal gamepad nav, and checkHostPort guard
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            m_dir = root / "manifest"
+            data_dir = root / "data"
+            game_dir = root / "game"
+            for d in (m_dir, data_dir, game_dir):
+                d.mkdir()
+            for fname in ("launcher.json", "strings.json", "hosting-options.json"):
+                (m_dir / fname).write_text((DEMO_DIR / fname).read_text(encoding="utf-8"), encoding="utf-8")
+            (game_dir / "skyline_data.pak").write_bytes(b"")
+            m_doc = json.loads((m_dir / "launcher.json").read_text(encoding="utf-8"))
+            m_doc["capabilities"]["multiplayer"] = {
+                "enabled": True,
+                "uiMode": "combined",
+                "psynetGameId": "demo",
+                "protocolVersion": 1,
+                "checkHostPort": True,
+            }
+            for tab in m_doc["tabs"]:
+                if tab.get("kind") == "hosting":
+                    tab["kind"] = "multiplayer"
+            (m_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            h_doc = json.loads((m_dir / "hosting-options.json").read_text(encoding="utf-8"))
+            h_doc.setdefault("sessionFields", {})["showLanAddress"] = True
+            (m_dir / "hosting-options.json").write_text(json.dumps(h_doc), encoding="utf-8")
+
+            manifest = load_manifest(m_dir, platform="linux", environment="native", std_catalog_path=STD_PATH)
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="dev.psylaunch.Wave3D2Test")
+            ran: list[bool] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark")
+                ran.append(True)
+                try:
+                    mp_tab = next(t for t in manifest.tabs if t.kind == "multiplayer")
+                    win.show_page(mp_tab.id)
+                    self.assertIsNotNone(win._multiplayer_stack)
+                    assert win._multiplayer_stack is not None
+                    self.assertEqual(win._multiplayer_stack.get_visible_child_name(), "join")
+                    win._multiplayer_view_btns["host"].set_active(True)
+                    self.assertEqual(win._multiplayer_stack.get_visible_child_name(), "host")
+                    self.assertIn("hosting_lan_ip", win._hosting_controls)
+                    win._multiplayer_view_btns["join"].set_active(True)
+                    self.assertEqual(win._multiplayer_stack.get_visible_child_name(), "join")
+
+                    # Modal gamepad nav blocks page_prev/page_next/launch and back closes modal
+                    modal = Gtk.Window(transient_for=win, modal=True)
+                    modal.present()
+                    cur_page = win.stack.get_visible_child_name()
+                    win.handle_controller_action("page_next")
+                    self.assertEqual(win.stack.get_visible_child_name(), cur_page)
+                    win.handle_controller_action("page_prev")
+                    self.assertEqual(win.stack.get_visible_child_name(), cur_page)
+                    win.handle_controller_action("launch")
+                    self.assertEqual(win._launch_state, "idle")
+                    win.handle_controller_action("back")
+                    self.assertFalse(modal.get_visible())
+
+                    # checkHostPort blocks multiplayer_host when port is bound
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy_sock:
+                        busy_sock.bind(("0.0.0.0", 0))
+                        busy_port = int(busy_sock.getsockname()[1])
+                        session.set_hosting_port(busy_port)
+                        win._start_game(launch_mode="multiplayer_host")
+                        self.assertEqual(win._launch_state, "idle")
+                        assert win._status_bar_label is not None
+                        self.assertIn(str(busy_port), win._status_bar_label.get_label())
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(ran, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1349,7 +1349,7 @@ class _LinuxPadCapture:
 
     def start(self) -> None:
         self.stop()
-        for idx in range(4):
+        for idx in range(16):
             dev = f"/dev/input/js{idx}"
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
@@ -1439,27 +1439,72 @@ class _LinuxPadCapture:
 class LinuxPadPoller:
     """Non-blocking Linux /dev/input/js* state poller for UI controller navigation."""
 
-    def __init__(self) -> None:
-        self._fds: dict[int, tuple[set[str], float, float, float, float, str, int, list[int], list[int]]] = {}
+    def __init__(
+        self,
+        *,
+        open_fn: Callable[[str, int], int] = os.open,
+        read_fn: Callable[[int, int], bytes] = os.read,
+        close_fn: Callable[[int], None] = os.close,
+        stat_fn: Callable[[str], Any] = os.stat,
+        metadata_fn: Callable[[int, int], tuple[str, int, list[int], list[int]]] = _read_js_metadata,
+    ) -> None:
+        self._open_fn = open_fn
+        self._read_fn = read_fn
+        self._close_fn = close_fn
+        self._stat_fn = stat_fn
+        self._metadata_fn = metadata_fn
+        # Map device index -> [fd, stat_id, btns, flx, fly, dx, dy, name, vid, ax_map, btn_map]
+        self._fds: dict[int, list[Any]] = {}
         self._scan_ticks = 0
 
-    def _scan_devices(self) -> None:
-        if self._fds:
+    @staticmethod
+    def _stat_id(st: Any) -> tuple[int, int, int]:
+        return (int(getattr(st, "st_dev", 0)), int(getattr(st, "st_ino", 0)), int(getattr(st, "st_rdev", 0)))
+
+    def _close_idx(self, idx: int) -> None:
+        entry = self._fds.pop(idx, None)
+        if entry is None:
             return
-        for idx in range(4):
+        try:
+            self._close_fn(entry[0])
+        except OSError:
+            pass
+
+    def _scan_devices(self) -> None:
+        for idx in range(16):
             dev = f"/dev/input/js{idx}"
+            if idx in self._fds:
+                try:
+                    cur_id = self._stat_id(self._stat_fn(dev))
+                except OSError:
+                    self._close_idx(idx)
+                    continue
+                if cur_id == self._fds[idx][1]:
+                    continue
+                self._close_idx(idx)
             try:
-                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
-                name, vid, axes, btns = _read_js_metadata(fd, idx)
-                self._fds[fd] = (set(), 0.0, 0.0, 0.0, 0.0, name, vid, axes, btns)
+                fd = self._open_fn(dev, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
                 continue
+            try:
+                st_id = self._stat_id(self._stat_fn(dev))
+            except OSError:
+                st_id = (0, 0, 0)
+            try:
+                name, vid, axes, btns = self._metadata_fn(fd, idx)
+            except OSError:
+                try:
+                    self._close_fn(fd)
+                except OSError:
+                    pass
+                continue
+            self._fds[idx] = [fd, st_id, set(), 0.0, 0.0, 0.0, 0.0, name, vid, axes, btns]
 
     def poll(self):
-        from psylaunch_core.controller_nav import ControllerState, detect_controller_style
+        from psylaunch_core.controller_nav import ControllerState, choose_preferred_controller
 
         self._scan_ticks += 1
-        if not self._fds and (self._scan_ticks == 1 or self._scan_ticks % 33 == 0):
+        if self._scan_ticks == 1 or self._scan_ticks % 33 == 0:
             self._scan_devices()
         if not self._fds:
             return ControllerState(connected=False)
@@ -1468,26 +1513,19 @@ class LinuxPadPoller:
         all_buttons: set[str] = set()
         lx = 0.0
         ly = 0.0
-        first_name = ""
-        first_vid = 0
-        for fd in list(self._fds.keys()):
-            btns, flx, fly, dx, dy, dev_name, dev_vid, ax_map, btn_map = self._fds[fd]
-            if not first_name and dev_name:
-                first_name = dev_name
-            if not first_vid and dev_vid:
-                first_vid = dev_vid
+        devices: list[tuple[str, int]] = []
+        for idx in list(self._fds.keys()):
+            entry = self._fds[idx]
+            fd, _st_id, btns, flx, fly, dx, dy, dev_name, dev_vid, ax_map, btn_map = entry
+            alive = True
             while True:
                 try:
-                    raw = os.read(fd, 8)
+                    raw = self._read_fn(fd, 8)
                 except BlockingIOError:
                     break
                 except OSError:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-                    self._fds.pop(fd, None)
-                    btns = set()
+                    self._close_idx(idx)
+                    alive = False
                     break
                 if len(raw) < 8:
                     break
@@ -1521,8 +1559,13 @@ class LinuxPadPoller:
                             dx = norm
                         elif number == 7:
                             dy = norm
-            if fd in self._fds:
-                self._fds[fd] = (btns, flx, fly, dx, dy, dev_name, dev_vid, ax_map, btn_map)
+            if alive and idx in self._fds:
+                entry[2] = btns
+                entry[3] = flx
+                entry[4] = fly
+                entry[5] = dx
+                entry[6] = dy
+                devices.append((dev_name, dev_vid))
                 all_buttons.update(btns)
                 if dx < -0.5:
                     all_buttons.add("left")
@@ -1537,16 +1580,15 @@ class LinuxPadPoller:
                 if abs(fly) > abs(ly):
                     ly = fly
         connected = bool(self._fds)
-        style = detect_controller_style(first_name, first_vid) if connected else "none"
-        return ControllerState(connected=connected, buttons=frozenset(all_buttons), lx=lx, ly=ly, style=style, device_name=first_name)
+        if connected:
+            style, pref_name = choose_preferred_controller(devices)
+        else:
+            style, pref_name = "none", ""
+        return ControllerState(connected=connected, buttons=frozenset(all_buttons), lx=lx, ly=ly, style=style, device_name=pref_name)
 
     def close(self) -> None:
-        for fd in list(self._fds.keys()):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        self._fds.clear()
+        for idx in list(self._fds.keys()):
+            self._close_idx(idx)
 
 
 def _open_rebind_dialog(

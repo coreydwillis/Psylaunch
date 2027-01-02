@@ -16,6 +16,7 @@ final class LauncherViewModel: ObservableObject {
     let session: RuntimeSession
     let adapterRunner: GameAdapterRunner?
     let requestedTheme: String
+    let isDemo: Bool
 
     @Published var activePage: String = "home"
     @Published var searchQuery: String = ""
@@ -54,6 +55,11 @@ final class LauncherViewModel: ObservableObject {
     private var activeUpdateCancelToken: UpdateCancelToken? = nil
     private var browserLastStatus: String = ""
     private var gameProcess: Process? = nil
+    private var gamePid: Int32 = 0
+    private var gameStartedAt: Date? = nil
+    private var activeLaunchMode: String = "default"
+    private var watchingExternal: Bool = false
+    private var externalWatchTimer: Timer? = nil
     private var activeObserver: NSObjectProtocol? = nil
     private let padNav = ControllerNavProcessor()
     private var padTimer: Timer? = nil
@@ -64,13 +70,14 @@ final class LauncherViewModel: ObservableObject {
     private var psynetPollInFlight = false
     private var browserRelayEndpoint: PsyNetEndpoint? = nil
 
-    init(manifest: ResolvedManifest, session: RuntimeSession, adapterRunner: GameAdapterRunner?, theme: String) {
+    init(manifest: ResolvedManifest, session: RuntimeSession, adapterRunner: GameAdapterRunner?, theme: String, isDemo: Bool = false) {
         self.manifest = manifest
         self.session = session
         self.adapterRunner = adapterRunner
         self.requestedTheme = theme
+        self.isDemo = isDemo
         self.browserServerText = session.getPsyNetServerOverride()
-        if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--snapshot") {
+        if isDemo || CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--snapshot") {
             let mp = manifest.capabilities["multiplayer"] as? [String: Any]
             let pv = (mp?["protocolVersion"] as? Int) ?? 1
             let samples = HostingIO.sampleBrowserLobbies(protocolVersion: pv)
@@ -105,8 +112,75 @@ final class LauncherViewModel: ObservableObject {
     deinit {
         padTimer?.invalidate()
         statusPollTimer?.invalidate()
+        externalWatchTimer?.invalidate()
         if let obs = activeObserver {
             NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    private static func isBundleRunning(_ bundleId: String) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty
+    }
+
+    private var isHeadlessOrDemo: Bool {
+        let args = CommandLine.arguments
+        return isDemo || args.contains("--demo") || args.contains("--snapshot") || args.contains("--dump-ui-tree")
+    }
+
+    private func enterExternalWatchMode() {
+        watchingExternal = true
+        launchState = .running
+        statusMessage = ui("ui.launch.already_running")
+        externalWatchTimer?.invalidate()
+        externalWatchTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let dd = self.session.dataDir
+            let gd = self.effectiveGameDir
+            let m = self.manifest
+            let r = self.adapterRunner
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let running = RunningGameTracker.isGameRunningExternally(
+                    dataDir: dd,
+                    gameDir: gd,
+                    manifest: m,
+                    adapterRunner: r,
+                    isDemo: false,
+                    bundleRunningCheck: LauncherViewModel.isBundleRunning
+                )
+                Task { @MainActor in
+                    guard let self, self.watchingExternal else { return }
+                    if !running {
+                        self.externalWatchTimer?.invalidate()
+                        self.externalWatchTimer = nil
+                        self.watchingExternal = false
+                        self.launchState = .idle
+                        self.bump()
+                    }
+                }
+            }
+        }
+        bump()
+    }
+
+    func checkExternalGameOnStartup() {
+        guard !isHeadlessOrDemo, launchState == .idle else { return }
+        let dd = session.dataDir
+        let gd = effectiveGameDir
+        let m = manifest
+        let r = adapterRunner
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let running = RunningGameTracker.isGameRunningExternally(
+                dataDir: dd,
+                gameDir: gd,
+                manifest: m,
+                adapterRunner: r,
+                isDemo: false,
+                bundleRunningCheck: LauncherViewModel.isBundleRunning
+            )
+            Task { @MainActor in
+                guard let self, running, self.launchState == .idle else { return }
+                self.enterExternalWatchMode()
+            }
         }
     }
 
@@ -323,7 +397,8 @@ final class LauncherViewModel: ObservableObject {
             editionStatus: ed.status,
             editionLabel: ed.subtitle,
             settings: session.allSettingsSnapshot(includeSecrets: false),
-            extraSecrets: session.collectSecretValues()
+            extraSecrets: session.collectSecretValues(),
+            adapterRunner: adapterRunner
         )
         let outURL = session.dataDir.appendingPathComponent("problem-report.txt")
         do {
@@ -444,9 +519,22 @@ final class LauncherViewModel: ObservableObject {
 
     @Published var updateInProgress = false
 
+    private var isGameActiveOrExternal: Bool {
+        if launchState != .idle { return true }
+        if isHeadlessOrDemo { return false }
+        return RunningGameTracker.isGameRunningExternally(
+            dataDir: session.dataDir,
+            gameDir: effectiveGameDir,
+            manifest: manifest,
+            adapterRunner: adapterRunner,
+            isDemo: false,
+            bundleRunningCheck: Self.isBundleRunning
+        )
+    }
+
     func openUpdateAction() {
         guard !updateInProgress, let upd = availableUpdate else { return }
-        if launchState != .idle {
+        if isGameActiveOrExternal {
             statusMessage = ui("ui.update.game_running")
             return
         }
@@ -505,7 +593,7 @@ final class LauncherViewModel: ObservableObject {
                     }
                     let readyToSwap = await MainActor.run { [weak self] () -> Bool in
                         guard let self else { return false }
-                        if self.launchState != .idle {
+                        if self.isGameActiveOrExternal {
                             self.activeUpdateCancelToken = nil
                             self.updateInProgress = false
                             self.statusMessage = self.ui("ui.update.game_running")
@@ -558,7 +646,12 @@ final class LauncherViewModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func startPreparation(actionId: String? = nil) {
+    func startPreparation(
+        actionId: String? = nil,
+        payload: [String: Any] = [:],
+        autoCloseOnSuccess: Bool = false,
+        onSuccess: (() -> Void)? = nil
+    ) {
         guard let runner = adapterRunner else { return }
         if activePrep != nil {
             showingPrep = true
@@ -589,7 +682,7 @@ final class LauncherViewModel: ObservableObject {
         let settings = session.allSettingsSnapshot(includeSecrets: false)
         let secrets = session.collectSecretValues()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = coord.run(runner: runner, settings: settings, secrets: secrets) { frac, msg, step in
+            let res = coord.run(runner: runner, settings: settings, payload: payload, secrets: secrets) { frac, msg, step in
                 Task { @MainActor in
                     self?.prepProgress = max(0.0, min(1.0, frac))
                     if !step.isEmpty { self?.prepStep = step }
@@ -617,14 +710,20 @@ final class LauncherViewModel: ObservableObject {
                         ? self.ui("ui.prep.invalid_game_dir")
                         : (!comp.message.isEmpty ? comp.message : self.ui("ui.home.status.ready"))
                     self.statusMessage = statusText
-                    if !comp.message.isEmpty || comp.invalidGameDir {
+                    if autoCloseOnSuccess && !comp.invalidGameDir {
+                        self.showingPrep = false
+                        self.activePrep = nil
+                        onSuccess?()
+                    } else if !comp.message.isEmpty || comp.invalidGameDir {
                         self.prepCompleted = true
                         self.prepStep = self.ui("ui.prep.complete")
                         self.prepMessage = statusText
                         self.showingPrep = true
+                        if !comp.invalidGameDir { onSuccess?() }
                     } else {
                         self.showingPrep = false
                         self.activePrep = nil
+                        onSuccess?()
                     }
                 } else if res.canceled {
                     self.showingPrep = false
@@ -829,11 +928,38 @@ final class LauncherViewModel: ObservableObject {
         lastPsyNetStatus = ""
     }
 
-    func launchGame(launchMode: String = "default", invite: [String: Any]? = nil) {
+    func launchGame(launchMode: String = "default", invite: [String: Any]? = nil, skipPreLaunch: Bool = false) {
         guard launchState == .idle else { return }
         let status = editionStatus
         guard status.ready else {
             statusMessage = status.subtitle.isEmpty ? ui("ui.home.status.missing_game") : status.subtitle
+            return
+        }
+        if !isHeadlessOrDemo && RunningGameTracker.isGameRunningExternally(
+            dataDir: session.dataDir,
+            gameDir: effectiveGameDir,
+            manifest: manifest,
+            adapterRunner: adapterRunner,
+            isDemo: false,
+            bundleRunningCheck: Self.isBundleRunning
+        ) {
+            enterExternalWatchMode()
+            return
+        }
+        if !skipPreLaunch && !isHeadlessOrDemo, adapterRunner != nil,
+           PreparationCoordinator.needsPreLaunchPrepare(manifest: manifest, dataDir: session.dataDir, gameDir: effectiveGameDir) {
+            statusMessage = ui("ui.launch.rebuilding")
+            let modeCopy = launchMode.isEmpty ? "default" : launchMode
+            startPreparation(
+                actionId: "prepare_recomp",
+                payload: ["reason": "pre_launch", "launchMode": modeCopy],
+                autoCloseOnSuccess: true,
+                onSuccess: { [weak self] in
+                    guard let self else { return }
+                    PreparationCoordinator.recordPreLaunchStamp(manifest: self.manifest, dataDir: self.session.dataDir, gameDir: self.effectiveGameDir)
+                    self.launchGame(launchMode: launchMode, invite: invite, skipPreLaunch: true)
+                }
+            )
             return
         }
         var wroteSession = false
@@ -873,7 +999,10 @@ final class LauncherViewModel: ObservableObject {
         wroteSession: Bool = false
     ) throws {
         let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
-        guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: exeURL.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              FileManager.default.isExecutableFile(atPath: exeURL.path) else {
             if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
             statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.launch.exe_not_found", ["executable": plan.executable])
             return
@@ -882,6 +1011,9 @@ final class LauncherViewModel: ObservableObject {
         if !didWrite {
             didWrite = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
         }
+        let effMode = launchMode.isEmpty ? "default" : launchMode
+        activeLaunchMode = effMode
+        watchingExternal = false
         launchState = .starting
         bump()
         let proc = Process()
@@ -889,6 +1021,7 @@ final class LauncherViewModel: ObservableObject {
         proc.arguments = plan.args
         proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
         var env = ProcessInfo.processInfo.environment
+        for key in plan.unsetEnv { env.removeValue(forKey: key) }
         for (k, v) in plan.env { env[k] = v }
         if plan.env["PSYLAUNCH_DATA_DIR"] == nil {
             env["PSYLAUNCH_DATA_DIR"] = session.dataDir.path
@@ -902,13 +1035,68 @@ final class LauncherViewModel: ObservableObject {
         for (k, v) in plan.secretEnv { env[k] = v }
         proc.environment = env
         let dataDirForCleanup = session.dataDir
-        proc.terminationHandler = { [weak self] _ in
+        let gameDirForHooks = effectiveGameDir
+        let runnerForHooks = adapterRunner
+        let settingsForHooks = session.allSettingsSnapshot(includeSecrets: false)
+        let secretsForHooks = session.collectSecretValues()
+        let startedAt = Date()
+        let recompCap = manifest.capabilities["recomp"] as? [String: Any]
+        let bundleId = (recompCap?["bundleId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        proc.terminationHandler = { [weak self] finishedProc in
+            let exitCode = finishedProc.terminationStatus
+            let pid = finishedProc.processIdentifier
+            let durationMs = max(0, Int64(Date().timeIntervalSince(startedAt) * 1000.0))
+            RunningGameTracker.clearGameRecord(dataDir: dataDirForCleanup, pid: pid)
             _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup)
+            var suppressWarning = false
+            var refreshSettings = false
+            var failureMessage = ""
+            if let runnerForHooks {
+                let exitRes = runnerForHooks.invokeOptional(
+                    hook: "on_game_exited",
+                    gameDir: gameDirForHooks.path,
+                    dataDir: dataDirForCleanup.path,
+                    settings: settingsForHooks,
+                    payload: [
+                        "pid": Int(pid),
+                        "exitCode": Int(exitCode),
+                        "launchMode": effMode,
+                        "durationMs": Int(durationMs),
+                    ],
+                    secrets: secretsForHooks
+                )
+                if let exitRes, exitRes.ok, let body = exitRes.result {
+                    suppressWarning = JsonValues.asBool(body["suppressExitWarning"]) == true
+                    refreshSettings = JsonValues.asBool(body["refreshSettings"]) == true
+                    if let rawFail = body["failureMessage"] as? String {
+                        failureMessage = rawFail.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+            let finalSuppress = suppressWarning
+            let finalRefresh = refreshSettings
+            let finalFailure = failureMessage
             Task { @MainActor in
-                self?.stopStatusPolling()
-                self?.gameProcess = nil
-                self?.launchState = .idle
-                self?.bump()
+                guard let self else { return }
+                self.stopStatusPolling()
+                self.gameProcess = nil
+                self.gamePid = 0
+                self.gameStartedAt = nil
+                self.launchState = .idle
+                self.activeLaunchMode = "default"
+                if finalRefresh {
+                    self.invalidateEditionCache()
+                    self.session.reloadAllStores()
+                    self.ensureActivePageVisible()
+                }
+                if !finalSuppress {
+                    if !finalFailure.isEmpty {
+                        self.statusMessage = ManifestLoader.uiText(self.manifest.uiStrings, "ui.launch.exited_failed", ["reason": finalFailure])
+                    } else if exitCode != 0 {
+                        self.statusMessage = ManifestLoader.uiText(self.manifest.uiStrings, "ui.launch.exited_nonzero", ["code": String(exitCode)])
+                    }
+                }
+                self.bump()
             }
         }
         do {
@@ -916,11 +1104,29 @@ final class LauncherViewModel: ObservableObject {
         } catch {
             if didWrite { _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup) }
             stopStatusPolling()
+            activeLaunchMode = "default"
             throw error
         }
         gameProcess = proc
+        gamePid = proc.processIdentifier
+        gameStartedAt = startedAt
+        RunningGameTracker.recordGameStarted(dataDir: session.dataDir, pid: gamePid, exePath: exeURL.path, bundleId: bundleId)
         launchState = .running
         startStatusPolling()
+        if let runnerForHooks {
+            let pid = gamePid
+            let exePath = exeURL.path
+            DispatchQueue.global(qos: .utility).async {
+                _ = runnerForHooks.invokeOptional(
+                    hook: "on_game_launched",
+                    gameDir: gameDirForHooks.path,
+                    dataDir: dataDirForCleanup.path,
+                    settings: settingsForHooks,
+                    payload: ["pid": Int(pid), "launchMode": effMode, "executable": exePath],
+                    secrets: secretsForHooks
+                )
+            }
+        }
         bump()
     }
 

@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory = $false)][string]$PsylaunchDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [Parameter(Mandatory = $false)][string]$OutDir = (Join-Path (Get-Location) "dist-windows"),
     [Parameter(Mandatory = $false)][string]$Arch = "x64",
-    [Parameter(Mandatory = $false)][string]$ExeName = ""
+    [Parameter(Mandatory = $false)][string]$ExeName = "",
+    [Parameter(Mandatory = $false)][bool]$BuildSetup = $true,
+    [Parameter(Mandatory = $false)][string]$SetupExeName = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,3 +112,142 @@ if ($schemes.Count -gt 0) {
 # if ($env:WINDOWS_SIGN_THUMBPRINT) { signtool sign /sha1 $env:WINDOWS_SIGN_THUMBPRINT /tr http://timestamp.digicert.com /td sha256 /fd sha256 $exeOut }
 
 Write-Host "Packaged Windows bundle at $stageDir"
+
+if ($BuildSetup) {
+    if ([string]::IsNullOrWhiteSpace($SetupExeName)) {
+        $setupFile = "$productId-$version-windows-$Arch-setup.exe"
+    } else {
+        if ($SetupExeName -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $SetupExeName.StartsWith('.') -or $SetupExeName.Contains('..')) {
+            throw "Invalid -SetupExeName '$SetupExeName': must be a plain .exe filename with only letters, digits, '.', '_', or '-'."
+        }
+        $setupFile = $SetupExeName
+    }
+
+    $setupTempDir = Join-Path $OutDir "_setup_tmp_$productId"
+    if (Test-Path $setupTempDir) { Remove-Item -Recurse -Force $setupTempDir }
+    New-Item -ItemType Directory -Force -Path $setupTempDir | Out-Null
+
+    try {
+        # Merge ui.setup.* from core/std_controls.json with optional consumer overrides.
+        $uiMap = @{}
+        $stdJsonPath = Join-Path $PsylaunchDir "core\std_controls.json"
+        if (Test-Path $stdJsonPath) {
+            $stdDoc = Get-Content $stdJsonPath -Raw | ConvertFrom-Json
+            if ($stdDoc.uiStrings) {
+                foreach ($prop in $stdDoc.uiStrings.PSObject.Properties) {
+                    if ($prop.Name.StartsWith("ui.setup.")) {
+                        $uiMap[$prop.Name] = [string]$prop.Value
+                    }
+                }
+            }
+        }
+        $consumerStrings = $null
+        if (Test-Path $stringsPath) {
+            $consumerStrings = Get-Content $stringsPath -Raw | ConvertFrom-Json
+            if ($consumerStrings.uiStrings) {
+                foreach ($prop in $consumerStrings.uiStrings.PSObject.Properties) {
+                    if ($prop.Name.StartsWith("ui.setup.")) {
+                        $uiMap[$prop.Name] = [string]$prop.Value
+                    }
+                }
+            }
+            if ($consumerStrings.strings) {
+                foreach ($prop in $consumerStrings.strings.PSObject.Properties) {
+                    if ($prop.Name.StartsWith("ui.setup.")) {
+                        $uiMap[$prop.Name] = [string]$prop.Value
+                    }
+                }
+            }
+        }
+
+        $eyebrow = ""
+        $eyebrowKey = $manifest.product.eyebrowKey
+        if ($eyebrowKey -and $consumerStrings) {
+            if ($consumerStrings.strings -and $consumerStrings.strings.$eyebrowKey) {
+                $eyebrow = [string]$consumerStrings.strings.$eyebrowKey
+            } elseif ($consumerStrings.$eyebrowKey) {
+                $eyebrow = [string]$consumerStrings.$eyebrowKey
+            }
+        }
+
+        $publisher = if ($manifest.product.publisher) { [string]$manifest.product.publisher } else { $appName }
+        $repoUrl = ""
+        if ($manifest.product.repository) {
+            $repoUrl = "https://github.com/$($manifest.product.repository)"
+        }
+        $accentColor = ""
+        $heroStart = "#1b2838"
+        $heroEnd = "#0f172a"
+        if ($manifest.product.theme) {
+            if ($manifest.product.theme.accent) { $accentColor = [string]$manifest.product.theme.accent }
+            if ($manifest.product.theme.heroStart) { $heroStart = [string]$manifest.product.theme.heroStart }
+            if ($manifest.product.theme.heroEnd) { $heroEnd = [string]$manifest.product.theme.heroEnd }
+        }
+
+        $setupConfig = [ordered]@{
+            productId            = [string]$productId
+            appName              = [string]$appName
+            eyebrow              = [string]$eyebrow
+            version              = [string]$version
+            publisher            = [string]$publisher
+            repositoryUrl        = [string]$repoUrl
+            exeName              = [string]$exeFile
+            setupFileName        = [string]$setupFile
+            defaultInstallSubdir = [string]$productId
+            accentColor          = [string]$accentColor
+            heroStart            = [string]$heroStart
+            heroEnd              = [string]$heroEnd
+            uriSchemes           = @($schemes)
+            processNames         = @([System.IO.Path]::GetFileNameWithoutExtension($exeFile))
+            uiStrings            = $uiMap
+        }
+        $setupConfigPath = Join-Path $setupTempDir "setup-config.json"
+        $setupConfig | ConvertTo-Json -Depth 6 | Set-Content -Path $setupConfigPath -Encoding UTF8
+
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $payloadZip = Join-Path $setupTempDir "payload.zip"
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $payloadZip)
+
+        $setupAsmInfo = Join-Path $setupTempDir "_SetupAssemblyInfo.cs"
+        @"
+using System.Reflection;
+[assembly: AssemblyTitle("$($appName.Replace('"', '\"')) Setup")]
+[assembly: AssemblyProduct("$($appName.Replace('"', '\"'))")]
+[assembly: AssemblyVersion("$numericVer")]
+[assembly: AssemblyFileVersion("$numericVer")]
+[assembly: AssemblyInformationalVersion("$($version.Replace('"', '\"'))")]
+"@ | Set-Content -Path $setupAsmInfo -Encoding UTF8
+
+        $setupDir = Join-Path $PsylaunchDir "packaging\windows\setup"
+        $setupSources = @(
+            $setupAsmInfo
+            (Join-Path $winDir "Core\MiniJson.cs")
+            (Join-Path $winDir "Shell\Theme.cs")
+            (Join-Path $winDir "Shell\FolderPicker.cs")
+        ) + @(Get-ChildItem -Path $setupDir -Filter *.cs | ForEach-Object { $_.FullName })
+
+        $setupOut = Join-Path $OutDir $setupFile
+        $setupCscArgs = @(
+            "/nologo", "/target:winexe", "/langversion:7.3", "/warnaserror+", "/optimize+", "/platform:anycpu",
+            "/define:PSYLAUNCH_SETUP",
+            "/win32manifest:$manifestXml",
+            "/resource:$payloadZip,payload.zip",
+            "/resource:$setupConfigPath,setup-config.json",
+            "/out:$setupOut",
+            "/reference:$fw\System.dll", "/reference:$fw\System.Core.dll", "/reference:$fw\System.Drawing.dll", "/reference:$fw\System.Windows.Forms.dll"
+        )
+        if (Test-Path $icoPath) { $setupCscArgs += "/win32icon:$icoPath" }
+        $setupCscArgs += $setupSources
+
+        & $csc @setupCscArgs
+        if ($LASTEXITCODE -ne 0) { throw "Setup csc.exe failed ($LASTEXITCODE)" }
+
+        $hash = (Get-FileHash -Path $setupOut -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $setupFile" | Set-Content -Path "$setupOut.sha256" -Encoding ASCII
+        Write-Host "Packaged Windows setup executable at $setupOut"
+    }
+    finally {
+        if (Test-Path $setupTempDir) { Remove-Item -Recurse -Force $setupTempDir }
+    }
+}
+

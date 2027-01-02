@@ -178,12 +178,50 @@ def handle_build_launch_plan(req: dict) -> dict:
     )
 
 
+def handle_on_game_launched(req: dict) -> dict:
+    return _ok({"acknowledged": True, "message": "Demo launch recorded."})
+
+
+def handle_on_game_exited(req: dict) -> dict:
+    payload = req.get("payload") or {}
+    code = int(payload.get("exitCode") or 0)
+    return _ok(
+        {
+            "handled": True,
+            "failureMessage": f"Demo process exited with code {code}." if code != 0 else None,
+            "suppressExitWarning": False,
+            "refreshSettings": False,
+        }
+    )
+
+
+def handle_check_game_running(req: dict) -> dict:
+    return _ok({"running": False, "pid": None, "summary": "No demo process active."})
+
+
+def handle_diagnose(req: dict) -> dict:
+    return _ok(
+        {
+            "diagnostics": {
+                "adapter": "demo-game",
+                "platform": str(req.get("platform") or ""),
+            },
+            "sections": [{"title": "Adapter Status", "body": "Synthetic demo adapter ready."}],
+            "warnings": [],
+        }
+    )
+
+
 HANDLERS = {
     "detect_game": handle_detect_game,
     "verify_edition": handle_verify_edition,
     "on_setting_changed": handle_on_setting_changed,
     "run_action": handle_run_action,
     "build_launch_plan": handle_build_launch_plan,
+    "on_game_launched": handle_on_game_launched,
+    "on_game_exited": handle_on_game_exited,
+    "check_game_running": handle_check_game_running,
+    "diagnose": handle_diagnose,
 }
 
 

@@ -192,3 +192,80 @@ class PreparationCoordinator:
             result=dict(res.result or {}),
             log_text="",
         )
+
+
+def _resolve_pre_launch_state(manifest: Any, data_dir: Path, game_dir: Path | None) -> tuple[bool, Path | None, str]:
+    import json
+    from .manifest import ManifestError, resolve_safe_path
+
+    caps = getattr(manifest, "capabilities", None) or {}
+    recomp = caps.get("recomp") if isinstance(caps, dict) else None
+    if not isinstance(recomp, dict) or recomp.get("enabled") is not True or recomp.get("prepareBeforeLaunch") is not True:
+        return False, None, ""
+
+    watch = recomp.get("watchFiles")
+    manifest_dir = getattr(manifest, "manifest_dir", None)
+    entries: list[list[Any]] = []
+    if isinstance(watch, list):
+        for raw_rel in watch:
+            rel = str(raw_rel or "").strip()
+            if not rel:
+                continue
+            target: Path | None = None
+            for base in (game_dir, manifest_dir):
+                if base is None:
+                    continue
+                try:
+                    cand = resolve_safe_path(Path(base), rel, "recomp.watchFiles")
+                except (ManifestError, OSError):
+                    continue
+                if cand.is_file():
+                    target = cand
+                    break
+            if target is not None:
+                try:
+                    st = target.stat()
+                    entries.append([rel, True, int(st.st_size), int(st.st_mtime)])
+                except OSError:
+                    entries.append([rel, False, 0, 0])
+            else:
+                entries.append([rel, False, 0, 0])
+
+    fp_obj = {"version": str(getattr(manifest, "product_version", "") or ""), "watch": entries}
+    fp_text = json.dumps(fp_obj, sort_keys=True, separators=(",", ":"))
+    stamp_rel = recomp.get("stampFile")
+    stamp_path: Path | None = None
+    if isinstance(stamp_rel, str) and stamp_rel.strip():
+        try:
+            stamp_path = resolve_safe_path(data_dir, stamp_rel.strip(), "recomp.stampFile")
+        except (ManifestError, OSError):
+            stamp_path = None
+    return True, stamp_path, fp_text
+
+
+def needs_pre_launch_prepare(manifest: Any, data_dir: Path, game_dir: Path | None) -> bool:
+    enabled, stamp_path, fp_text = _resolve_pre_launch_state(manifest, data_dir, game_dir)
+    if not enabled:
+        return False
+    if stamp_path is None:
+        return True
+    try:
+        return stamp_path.read_text(encoding="utf-8").strip() != fp_text
+    except OSError:
+        return True
+
+
+def record_pre_launch_stamp(manifest: Any, data_dir: Path, game_dir: Path | None) -> None:
+    import os
+
+    enabled, stamp_path, fp_text = _resolve_pre_launch_state(manifest, data_dir, game_dir)
+    if not enabled or stamp_path is None:
+        return
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = stamp_path.with_name(stamp_path.name + ".tmp")
+        tmp.write_text(fp_text + "\n", encoding="utf-8")
+        os.replace(tmp, stamp_path)
+    except OSError:
+        pass
+

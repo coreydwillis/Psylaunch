@@ -10,6 +10,7 @@ namespace Psylaunch
         readonly object _lock = new object();
         bool _canceled;
         System.Diagnostics.Process _proc;
+        ProcessJobHandle _job;
 
         public bool IsCanceled
         {
@@ -18,29 +19,37 @@ namespace Psylaunch
 
         public void Attach(System.Diagnostics.Process proc)
         {
+            AttachInternal(proc, null);
+        }
+
+        internal void AttachInternal(System.Diagnostics.Process proc, ProcessJobHandle job)
+        {
             bool killNow;
             lock (_lock)
             {
                 _proc = proc;
+                _job = job;
                 killNow = _canceled;
             }
-            if (killNow && proc != null)
+            if (killNow && (proc != null || job != null))
             {
-                try { if (!proc.HasExited) proc.Kill(); } catch { }
+                ProcessTreeKiller.TerminateTree(proc, job);
             }
         }
 
         public void Cancel()
         {
             System.Diagnostics.Process p;
+            ProcessJobHandle j;
             lock (_lock)
             {
                 _canceled = true;
                 p = _proc;
+                j = _job;
             }
-            if (p != null)
+            if (p != null || j != null)
             {
-                try { if (!p.HasExited) p.Kill(); } catch { }
+                ProcessTreeKiller.TerminateTree(p, j);
             }
         }
     }
@@ -239,6 +248,105 @@ namespace Psylaunch
                 AppendLog("ERROR: " + ex.Message);
                 return new PreparationResult { Ok = false, Canceled = _cancel.IsCanceled, ErrorMessage = ex.Message, LogText = CurrentLog(secrets) };
             }
+        }
+
+        static bool ResolvePreLaunchState(ResolvedManifest manifest, string dataDir, string gameDir, out string stampPath, out string fingerprint)
+        {
+            stampPath = null;
+            fingerprint = "";
+            if (manifest == null || manifest.Capabilities == null) return false;
+            object recompObj;
+            var recomp = manifest.Capabilities.TryGetValue("recomp", out recompObj) ? recompObj as IDictionary<string, object> : null;
+            if (recomp == null) return false;
+            object enObj, pblObj;
+            if (!recomp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return false;
+            if (!recomp.TryGetValue("prepareBeforeLaunch", out pblObj) || !(pblObj is bool) || !(bool)pblObj) return false;
+
+            var entries = new List<object>();
+            object watchObj;
+            var watch = recomp.TryGetValue("watchFiles", out watchObj) ? watchObj as IList<object> : null;
+            if (watch != null)
+            {
+                string[] bases = new[] { gameDir, manifest.ManifestDir };
+                foreach (var raw in watch)
+                {
+                    string rel = (raw as string ?? "").Trim();
+                    if (rel.Length == 0) continue;
+                    string found = null;
+                    foreach (string b in bases)
+                    {
+                        if (string.IsNullOrEmpty(b)) continue;
+                        try
+                        {
+                            string cand = ManifestLoader.ResolveSafePath(b, rel, "recomp.watchFiles");
+                            if (File.Exists(cand)) { found = cand; break; }
+                        }
+                        catch { }
+                    }
+                    if (found != null)
+                    {
+                        try
+                        {
+                            var fi = new FileInfo(found);
+                            long mtime = (long)(fi.LastWriteTimeUtc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                            entries.Add(new List<object> { rel, true, fi.Length, mtime });
+                        }
+                        catch
+                        {
+                            entries.Add(new List<object> { rel, false, 0L, 0L });
+                        }
+                    }
+                    else
+                    {
+                        entries.Add(new List<object> { rel, false, 0L, 0L });
+                    }
+                }
+            }
+            var fpObj = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "version", manifest.ProductVersion ?? "" },
+                { "watch", entries },
+            };
+            fingerprint = MiniJson.Write(fpObj, false);
+            object stampObj;
+            if (recomp.TryGetValue("stampFile", out stampObj) && stampObj is string)
+            {
+                string stampRel = ((string)stampObj).Trim();
+                if (stampRel.Length > 0 && !string.IsNullOrEmpty(dataDir))
+                {
+                    try { stampPath = ManifestLoader.ResolveSafePath(dataDir, stampRel, "recomp.stampFile"); }
+                    catch { stampPath = null; }
+                }
+            }
+            return true;
+        }
+
+        public static bool NeedsPreLaunchPrepare(ResolvedManifest manifest, string dataDir, string gameDir)
+        {
+            string stampPath, fp;
+            if (!ResolvePreLaunchState(manifest, dataDir, gameDir, out stampPath, out fp)) return false;
+            if (string.IsNullOrEmpty(stampPath)) return true;
+            try
+            {
+                if (!File.Exists(stampPath)) return true;
+                return File.ReadAllText(stampPath, System.Text.Encoding.UTF8).Trim() != fp;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        public static void RecordPreLaunchStamp(ResolvedManifest manifest, string dataDir, string gameDir)
+        {
+            string stampPath, fp;
+            if (!ResolvePreLaunchState(manifest, dataDir, gameDir, out stampPath, out fp)) return;
+            if (string.IsNullOrEmpty(stampPath)) return;
+            try
+            {
+                AtomicFiles.WriteText(stampPath, fp + "\n");
+            }
+            catch { }
         }
     }
 }

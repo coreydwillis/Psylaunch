@@ -16,8 +16,14 @@ namespace Psylaunch.Shell
         readonly ResolvedManifest _manifest;
         readonly GameAdapterRunner _runner;
         readonly string _themeArg;
+        readonly bool _isDemo;
         string _launchState = "idle";
         Process _gameProc;
+        int _gamePid;
+        DateTime _gameStartedUtc;
+        string _activeLaunchMode = "default";
+        bool _watchingExternal;
+        DateTime _lastExternalScanUtc = DateTime.MinValue;
         readonly Timer _procTimer = new Timer { Interval = 250 };
         readonly Timer _padTimer = new Timer { Interval = 30 };
         readonly ControllerNavProcessor _padNav = new ControllerNavProcessor();
@@ -135,12 +141,13 @@ namespace Psylaunch.Shell
             SetUpdateBanner(true, Ui("ui.update.available") + ": " + update.Tag);
         }
 
-        public LauncherForm(RuntimeSession session, GameAdapterRunner runner, string themeArg)
+        public LauncherForm(RuntimeSession session, GameAdapterRunner runner, string themeArg, bool isDemo = false)
         {
             _session = session;
             _manifest = session.Manifest;
             _runner = runner;
             _themeArg = themeArg;
+            _isDemo = isDemo;
 
             AutoScaleMode = AutoScaleMode.None;
             Text = _manifest.ProductName;
@@ -1789,10 +1796,50 @@ namespace Psylaunch.Shell
                 ed.Status,
                 ed.Subtitle,
                 _session.AllSettingsSnapshot(false),
-                _session.CollectSecretValues());
+                _session.CollectSecretValues(),
+                null,
+                _runner);
             string outPath = Path.Combine(_session.DataDir, "problem-report.txt");
             ProblemReportGenerator.Write(outPath, report);
             SetStatus(Ui("ui.report.saved") + ": problem-report.txt");
+        }
+
+        public void CheckExternalGameOnStartup()
+        {
+            if (_isDemo || IsDemoOrSnapshot() || IsSnapshotOrDump() || _launchState != "idle")
+                return;
+            string dataDir = _session.DataDir;
+            string gameDir = EffectiveGameDir();
+            var manifest = _manifest;
+            var runner = _runner;
+            var t = new System.Threading.Thread(() =>
+            {
+                bool running = RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, runner, false);
+                if (!running || IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((Action)(() =>
+                {
+                    if (_launchState != "idle") return;
+                    EnterExternalWatchMode();
+                }));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        void EnterExternalWatchMode()
+        {
+            _watchingExternal = true;
+            _launchState = "running";
+            _lastExternalScanUtc = DateTime.UtcNow;
+            SetStatus(Ui("ui.launch.already_running"));
+            _procTimer.Start();
+            RefreshAll();
+        }
+
+        bool IsGameActiveOrExternal()
+        {
+            if (_launchState != "idle") return true;
+            if (_isDemo || IsDemoOrSnapshot()) return false;
+            return RunningGameTracker.IsGameRunningExternally(_session.DataDir, EffectiveGameDir(), _manifest, _runner, false);
         }
 
         public void CheckUpdatesOnStartupIfNeeded()
@@ -1894,7 +1941,7 @@ namespace Psylaunch.Shell
             ReleaseAsset asset;
             if (CanSelfInstallUpdate(out asset))
             {
-                if (_launchState != "idle")
+                if (IsGameActiveOrExternal())
                 {
                     SetStatus(Ui("ui.update.game_running"));
                     return;
@@ -1964,7 +2011,7 @@ namespace Psylaunch.Shell
                         {
                             Invoke((Action)(() =>
                             {
-                                isIdle = _launchState == "idle";
+                                isIdle = !IsGameActiveOrExternal();
                                 if (isIdle)
                                     SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.update.installing", new KeyValuePair<string, string>("tag", upd.Tag)));
                             }));
@@ -2023,7 +2070,11 @@ namespace Psylaunch.Shell
                 Process.Start(new ProcessStartInfo(upd.HtmlUrl) { UseShellExecute = true });
         }
 
-        void StartPreparation(string actionId = null)
+        void StartPreparation(
+            string actionId = null,
+            IDictionary<string, object> payload = null,
+            bool autoCloseOnSuccess = false,
+            Action onSuccess = null)
         {
             if (_runner == null) return;
             if (_activePrepDialog != null && !_activePrepDialog.IsDisposed)
@@ -2061,7 +2112,10 @@ namespace Psylaunch.Shell
                         _session.ReloadAllStores();
                     InvalidateEditionCache();
                     RefreshAll();
-                });
+                },
+                payload,
+                autoCloseOnSuccess,
+                onSuccess);
             _activePrepDialog = dlg;
             dlg.FormClosed += (s, e) =>
             {
@@ -2221,13 +2275,39 @@ namespace Psylaunch.Shell
             catch (Exception) { }
         }
 
-        void StartGame(string launchMode = "default", IDictionary<string, object> invite = null)
+        void StartGame(string launchMode = "default", IDictionary<string, object> invite = null, bool skipPreLaunch = false)
         {
             if (_launchState != "idle") return;
             var ed = GetEditionVerification();
             if (!ed.Ready)
             {
                 SetStatus(string.IsNullOrEmpty(ed.Subtitle) ? Ui("ui.home.status.missing_game") : ed.Subtitle);
+                return;
+            }
+            if (!_isDemo && !IsDemoOrSnapshot() &&
+                RunningGameTracker.IsGameRunningExternally(_session.DataDir, EffectiveGameDir(), _manifest, _runner, false))
+            {
+                EnterExternalWatchMode();
+                return;
+            }
+            if (!skipPreLaunch && !_isDemo && !IsDemoOrSnapshot() && _runner != null &&
+                PreparationCoordinator.NeedsPreLaunchPrepare(_manifest, _session.DataDir, EffectiveGameDir()))
+            {
+                SetStatus(Ui("ui.launch.rebuilding"));
+                var prepPayload = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "reason", "pre_launch" },
+                    { "launchMode", string.IsNullOrEmpty(launchMode) ? "default" : launchMode },
+                };
+                StartPreparation(
+                    "prepare_recomp",
+                    prepPayload,
+                    true,
+                    () =>
+                    {
+                        PreparationCoordinator.RecordPreLaunchStamp(_manifest, _session.DataDir, EffectiveGameDir());
+                        StartGame(launchMode, invite, true);
+                    });
                 return;
             }
             bool wroteSession;
@@ -2325,7 +2405,10 @@ namespace Psylaunch.Shell
                     return;
                 }
             }
+            string effMode = string.IsNullOrEmpty(launchMode) ? "default" : launchMode;
             _lastPsyNetStatus = "";
+            _activeLaunchMode = effMode;
+            _watchingExternal = false;
             _launchState = "starting";
             RefreshAll();
             try
@@ -2336,6 +2419,9 @@ namespace Psylaunch.Shell
                     UseShellExecute = false,
                     Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
                 };
+                if (plan.UnsetEnv != null)
+                    foreach (var key in plan.UnsetEnv)
+                        psi.EnvironmentVariables.Remove(key);
                 foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
                 if (!plan.Env.ContainsKey("PSYLAUNCH_DATA_DIR"))
                     psi.EnvironmentVariables["PSYLAUNCH_DATA_DIR"] = _session.DataDir;
@@ -2348,16 +2434,43 @@ namespace Psylaunch.Shell
                 if (_gameProc == null)
                 {
                     _launchState = "idle";
+                    _activeLaunchMode = "default";
                     if (wroteSession) DeleteLaunchSessionQuietly();
                     RefreshAll();
                     return;
                 }
+                _gamePid = _gameProc.Id;
+                _gameStartedUtc = DateTime.UtcNow;
+                RunningGameTracker.RecordGameStarted(_session.DataDir, _gamePid, exe);
                 _launchState = "running";
                 _procTimer.Start();
+                if (_runner != null)
+                {
+                    var runner = _runner;
+                    string gd = EffectiveGameDir();
+                    string dd = _session.DataDir;
+                    var settings = _session.AllSettingsSnapshot(false);
+                    var secrets = _session.CollectSecretValues();
+                    int pid = _gamePid;
+                    string exeForHook = exe;
+                    var t = new System.Threading.Thread(() =>
+                    {
+                        var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "pid", (long)pid },
+                            { "launchMode", effMode },
+                            { "executable", exeForHook },
+                        };
+                        runner.InvokeOptional("on_game_launched", gd, dd, settings, payload, secrets, null);
+                    }) { IsBackground = true };
+                    t.Start();
+                }
             }
             catch (Exception ex)
             {
                 _launchState = "idle";
+                _activeLaunchMode = "default";
+                _gamePid = 0;
                 if (wroteSession) DeleteLaunchSessionQuietly();
                 SetStatus(ex.Message);
             }
@@ -2366,6 +2479,20 @@ namespace Psylaunch.Shell
 
         void PollGameProcess()
         {
+            if (_watchingExternal)
+            {
+                if ((DateTime.UtcNow - _lastExternalScanUtc).TotalSeconds < 2.5)
+                    return;
+                _lastExternalScanUtc = DateTime.UtcNow;
+                if (RunningGameTracker.IsGameRunningExternally(_session.DataDir, EffectiveGameDir(), _manifest, _runner, false))
+                    return;
+                _procTimer.Stop();
+                _watchingExternal = false;
+                _launchState = "idle";
+                _lastPsyNetStatus = "";
+                RefreshAll();
+                return;
+            }
             if (_gameProc != null && !_gameProc.HasExited)
             {
                 var st = PsyNetFiles.ReadStatus(_session.DataDir);
@@ -2377,12 +2504,77 @@ namespace Psylaunch.Shell
                 }
                 return;
             }
+            int exitCode = 0;
+            try { if (_gameProc != null) exitCode = _gameProc.ExitCode; } catch { }
+            int pid = _gamePid;
+            string effMode = _activeLaunchMode;
+            long durationMs = _gameStartedUtc > DateTime.MinValue
+                ? Math.Max(0L, (long)(DateTime.UtcNow - _gameStartedUtc).TotalMilliseconds)
+                : 0L;
             _procTimer.Stop();
             _gameProc = null;
+            _gamePid = 0;
+            _gameStartedUtc = DateTime.MinValue;
             _launchState = "idle";
+            _activeLaunchMode = "default";
             _lastPsyNetStatus = "";
+            string dataDir = _session.DataDir;
+            RunningGameTracker.ClearGameRecord(dataDir, pid);
             DeleteLaunchSessionQuietly();
             RefreshAll();
+            if (_runner != null)
+            {
+                var runner = _runner;
+                string gd = EffectiveGameDir();
+                var settings = _session.AllSettingsSnapshot(false);
+                var secrets = _session.CollectSecretValues();
+                var t = new System.Threading.Thread(() =>
+                {
+                    bool suppressWarning = false;
+                    bool refreshSettings = false;
+                    string failureMsg = "";
+                    var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "pid", (long)pid },
+                        { "exitCode", (long)exitCode },
+                        { "launchMode", effMode },
+                        { "durationMs", durationMs },
+                    };
+                    var exitRes = runner.InvokeOptional("on_game_exited", gd, dataDir, settings, payload, secrets, null);
+                    if (exitRes != null && exitRes.Ok && exitRes.Result != null)
+                    {
+                        object supObj, refObj, failObj;
+                        if (exitRes.Result.TryGetValue("suppressExitWarning", out supObj) && supObj is bool)
+                            suppressWarning = (bool)supObj;
+                        if (exitRes.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool)
+                            refreshSettings = (bool)refObj;
+                        if (exitRes.Result.TryGetValue("failureMessage", out failObj) && failObj is string)
+                            failureMsg = ((string)failObj).Trim();
+                    }
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (refreshSettings)
+                        {
+                            InvalidateEditionCache();
+                            _session.ReloadAllStores();
+                            RefreshAll();
+                        }
+                        if (!suppressWarning)
+                        {
+                            if (!string.IsNullOrEmpty(failureMsg))
+                                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.launch.exited_failed", new KeyValuePair<string, string>("reason", failureMsg)));
+                            else if (exitCode != 0)
+                                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.launch.exited_nonzero", new KeyValuePair<string, string>("code", exitCode.ToString(CultureInfo.InvariantCulture))));
+                        }
+                    }));
+                }) { IsBackground = true };
+                t.Start();
+            }
+            else if (exitCode != 0)
+            {
+                SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.launch.exited_nonzero", new KeyValuePair<string, string>("code", exitCode.ToString(CultureInfo.InvariantCulture))));
+            }
         }
 
         public Dictionary<string, object> BuildVerifiedUITree()

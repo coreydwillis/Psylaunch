@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $exe = Join-Path $outDir "PsylaunchCoreTests.exe"
 $sources = @(
     Get-ChildItem (Join-Path $PSScriptRoot "Core\*.cs") | ForEach-Object FullName
+    Join-Path $root "packaging\windows\setup\SetupConfig.cs"
     Join-Path $PSScriptRoot "Tests\Program.cs"
 )
 

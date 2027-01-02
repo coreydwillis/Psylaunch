@@ -37,6 +37,7 @@ from psylaunch_core import (  # noqa: E402
     RuntimeSession,
     UpdateCanceledError,
     UpdateTransactionManager,
+    acquire_running_game_lock,
     build_join_launch_invite,
     build_join_session_payload,
     build_ui_tree,
@@ -57,10 +58,13 @@ from psylaunch_core import (  # noqa: E402
     inspect_gog_installer,
     install_flatpak_update,
     invite_uses_custom_server,
+    is_game_running_externally,
     is_steam_gamepad_ui,
     merge_lobbies,
+    needs_pre_launch_prepare,
     parse_local_rooms,
     parse_psynet_invite,
+    record_pre_launch_stamp,
     resolve_chosen_game_dir,
     resolve_launch_executable,
     resolve_preparation_completion,
@@ -69,6 +73,7 @@ from psylaunch_core import (  # noqa: E402
     search_settings,
     synthesize_hosting_sections,
     verify_game_edition,
+    wrap_gamescope_command,
     write_problem_report,
 )
 from psylaunch_core.manifest import ui_text  # noqa: E402
@@ -224,6 +229,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._install_path = install_path
         self.ui = self.manifest.ui_strings
         self._game_proc: subprocess.Popen[bytes] | None = None
+        self._game_pid = 0
+        self._game_started_at = 0.0
+        self._watching_external = False
+        self._last_external_scan = 0.0
         self._launch_state = "idle"
         self._watch_source: int | None = None
         self._available_update: ReleaseUpdate | None = None
@@ -1613,6 +1622,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             edition_label=ed.subtitle,
             settings=self.session.all_settings_snapshot(include_secrets=False),
             extra_secrets=self.session.collect_secret_values(),
+            adapter_runner=self.runner,
         )
         out_path = self.session.data_dir / "problem-report.txt"
         write_problem_report(out_path, report)
@@ -1731,6 +1741,50 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.btn_update_action.set_sensitive(not busy)
         self.btn_update_dismiss.set_label(self.ui["ui.update.cancel" if busy else "ui.update.dismiss"])
 
+    def _enter_external_watch_mode(self) -> None:
+        self._watching_external = True
+        self._launch_state = "running"
+        self._last_external_scan = time.monotonic()
+        self._set_status(self.ui["ui.launch.already_running"])
+        self._refresh_all()
+        if self._watch_source is None:
+            self._watch_source = GLib.timeout_add(250, self._poll_game_process)
+
+    def _is_game_active_or_external(self) -> bool:
+        if self._launch_state != "idle":
+            return True
+        if self._is_demo or self._is_headless:
+            return False
+        return is_game_running_externally(
+            self.session.data_dir,
+            self.session.game_dir,
+            self.manifest,
+            self.runner,
+            is_demo=False,
+        )
+
+    def check_external_game_on_startup(self) -> None:
+        if self._is_demo or self._is_headless or self._launch_state != "idle":
+            return
+        dd = self.session.data_dir
+        gd = self.session.game_dir
+        manifest = self.manifest
+        runner = self.runner
+
+        def _worker() -> None:
+            running = is_game_running_externally(dd, gd, manifest, runner, is_demo=False)
+            if not running:
+                return
+
+            def _apply() -> bool:
+                if self._launch_state == "idle":
+                    self._enter_external_watch_mode()
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _on_update_action(self) -> None:
         if self._update_in_progress:
             return
@@ -1739,7 +1793,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         can_install, mode_name, asset = self._can_self_install_update()
         if can_install:
-            if self._launch_state != "idle":
+            if self._is_game_active_or_external():
                 self._set_status(self.ui["ui.update.game_running"])
                 return
             cancel_ev = threading.Event()
@@ -1784,7 +1838,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                         return
 
                     def _fp_relaunch() -> bool:
-                        if self._launch_state != "idle":
+                        if self._is_game_active_or_external():
                             return _finish_err(self.ui["ui.update.game_running"])
                         try:
                             restart_flatpak(argv)
@@ -1841,7 +1895,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                         is_idle = [False]
 
                         def _check_idle() -> bool:
-                            is_idle[0] = self._launch_state == "idle"
+                            is_idle[0] = not self._is_game_active_or_external()
                             if is_idle[0]:
                                 self._set_status(ui_text(self.ui, "ui.update.installing", tag=upd.tag))
                             idle_ev.set()
@@ -1933,6 +1987,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self,
         payload: dict[str, Any] | None = None,
         action_id: str | None = None,
+        *,
+        auto_close_on_success: bool = False,
+        on_success: Any = None,
     ) -> Gtk.Window | None:
         if self.runner is None:
             return None
@@ -2050,16 +2107,25 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     )
                     self._set_status(status_text)
                     self._refresh_all()
-                    if comp.message or comp.invalid_game_dir:
+                    if auto_close_on_success and not comp.invalid_game_dir:
+                        self._prep_dialog = None
+                        dlg.close()
+                        if on_success is not None:
+                            on_success()
+                    elif comp.message or comp.invalid_game_dir:
                         step_lbl.set_label(self.ui["ui.prep.complete"])
                         msg_lbl.set_label(status_text)
                         btn_hide.set_visible(False)
                         btn_cancel.set_label(self.ui["ui.prep.close"])
                         btn_cancel.set_sensitive(True)
                         dlg.set_visible(True)
+                        if not comp.invalid_game_dir and on_success is not None:
+                            on_success()
                     else:
                         self._prep_dialog = None
                         dlg.close()
+                        if on_success is not None:
+                            on_success()
                 elif res.canceled:
                     self._prep_dialog = None
                     dlg.close()
@@ -2102,12 +2168,47 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         except Exception:
             pass
 
-    def _start_game(self, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
+    def _start_game(
+        self,
+        launch_mode: str = "default",
+        invite: dict[str, Any] | None = None,
+        *,
+        skip_pre_launch: bool = False,
+    ) -> None:
         if self._launch_state != "idle":
             return
         ed = self._get_edition_verification()
         if not ed.ready:
             self._set_status(ed.subtitle or self.ui["ui.home.status.missing_game"])
+            return
+        if not self._is_demo and not self._is_headless and is_game_running_externally(
+            self.session.data_dir,
+            self.session.game_dir,
+            self.manifest,
+            self.runner,
+            is_demo=False,
+        ):
+            self._enter_external_watch_mode()
+            return
+        if (
+            not skip_pre_launch
+            and not self._is_demo
+            and not self._is_headless
+            and self.runner is not None
+            and needs_pre_launch_prepare(self.manifest, self.session.data_dir, self.session.game_dir)
+        ):
+            self._set_status(self.ui["ui.launch.rebuilding"])
+
+            def _after_prep() -> None:
+                record_pre_launch_stamp(self.manifest, self.session.data_dir, self.session.game_dir)
+                self._start_game(launch_mode=launch_mode, invite=invite, skip_pre_launch=True)
+
+            self.start_preparation(
+                payload={"reason": "pre_launch", "launchMode": launch_mode or "default"},
+                action_id="prepare_recomp",
+                auto_close_on_success=True,
+                on_success=_after_prep,
+            )
             return
         try:
             wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
@@ -2191,6 +2292,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     ) -> None:
         exe = resolve_launch_executable(plan.executable, plan.cwd)
         env = os.environ.copy()
+        for key in plan.unset_env:
+            env.pop(key, None)
         env.update(plan.env)
         if "PSYLAUNCH_DATA_DIR" not in plan.env:
             env["PSYLAUNCH_DATA_DIR"] = str(self.session.data_dir)
@@ -2199,19 +2302,41 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if "PSYNET_STATUS_PATH" not in plan.env:
             env["PSYNET_STATUS_PATH"] = str(self.session.data_dir / PsyNetFiles.STATUS_FILENAME)
         env.update(plan.secret_env)
-        self._active_launch_mode = launch_mode
+        launch_exe, launch_args, env = wrap_gamescope_command(
+            exe, plan.args, env, plan.gamescope, platform_name=self.manifest.platform
+        )
+        eff_mode = launch_mode or "default"
+        self._active_launch_mode = eff_mode
+        self._watching_external = False
         self._last_psynet_status = ""
         if not wrote_session:
             try:
-                wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+                wrote_session = self._write_launch_session_if_needed(eff_mode, invite)
             except Exception as exc:
                 self._active_launch_mode = "default"
                 self._set_status(str(exc))
                 return
         self._launch_state = "starting"
         self._refresh_all()
+        run_lock = None if (self._is_demo or self._is_headless) else acquire_running_game_lock(self.session.data_dir)
+        if not self._is_demo and not self._is_headless and os.name == "posix" and run_lock is None:
+            if wrote_session:
+                self._delete_launch_session_quietly()
+            self._launch_state = "idle"
+            self._active_launch_mode = "default"
+            self._set_status(self.ui["ui.launch.already_running"])
+            self._refresh_all()
+            return
+        pass_fds = (run_lock.fileno(),) if run_lock is not None else ()
+        started_at = time.monotonic()
         try:
-            self._game_proc = subprocess.Popen([exe, *plan.args], cwd=plan.cwd, env=env)
+            self._game_proc = subprocess.Popen(
+                [launch_exe, *launch_args],
+                cwd=plan.cwd,
+                env=env,
+                start_new_session=(os.name == "posix"),
+                pass_fds=pass_fds,
+            )
         except OSError as exc:
             self._launch_state = "idle"
             self._active_launch_mode = "default"
@@ -2220,11 +2345,54 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._set_status(str(exc))
             self._refresh_all()
             return
+        finally:
+            if run_lock is not None:
+                run_lock.close()
+        self._game_pid = int(self._game_proc.pid)
+        self._game_started_at = started_at
         self._launch_state = "running"
         self._refresh_all()
         self._watch_source = GLib.timeout_add(250, self._poll_game_process)
+        if self.runner is not None:
+            runner = self.runner
+            gd = str(self.session.game_dir)
+            dd = str(self.session.data_dir)
+            settings = self.session.all_settings_snapshot(include_secrets=False)
+            secrets = self.session.collect_secret_values()
+            pid = self._game_pid
+
+            def _notify_launched() -> None:
+                runner.invoke_optional(
+                    "on_game_launched",
+                    game_dir=gd,
+                    data_dir=dd,
+                    settings=settings,
+                    payload={"pid": pid, "launchMode": eff_mode, "executable": exe},
+                    secrets=secrets,
+                )
+
+            threading.Thread(target=_notify_launched, daemon=True).start()
 
     def _poll_game_process(self) -> bool:
+        if self._watching_external:
+            now = time.monotonic()
+            if (now - self._last_external_scan) < 2.5:
+                return True
+            self._last_external_scan = now
+            if is_game_running_externally(
+                self.session.data_dir,
+                self.session.game_dir,
+                self.manifest,
+                self.runner,
+                is_demo=False,
+            ):
+                return True
+            self._watching_external = False
+            self._launch_state = "idle"
+            self._last_psynet_status = ""
+            self._watch_source = None
+            self._refresh_all()
+            return False
         if self._game_proc is not None and self._game_proc.poll() is None:
             st = PsyNetFiles.read_status(self.session.data_dir)
             text = format_psynet_status(st, self.ui)
@@ -2232,13 +2400,68 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 self._last_psynet_status = text
                 self._set_status(text)
             return True
+        proc = self._game_proc
+        exit_code = int(proc.returncode or 0) if proc is not None and proc.returncode is not None else 0
+        pid = self._game_pid
+        eff_mode = self._active_launch_mode
+        duration_ms = max(0, int((time.monotonic() - self._game_started_at) * 1000)) if self._game_started_at > 0 else 0
         self._game_proc = None
+        self._game_pid = 0
+        self._game_started_at = 0.0
         self._launch_state = "idle"
         self._active_launch_mode = "default"
         self._last_psynet_status = ""
         self._watch_source = None
         self._delete_launch_session_quietly()
         self._refresh_all()
+        if self.runner is not None:
+            runner = self.runner
+            gd = str(self.session.game_dir)
+            dd = str(self.session.data_dir)
+            settings = self.session.all_settings_snapshot(include_secrets=False)
+            secrets = self.session.collect_secret_values()
+
+            def _notify_exited() -> None:
+                exit_res = runner.invoke_optional(
+                    "on_game_exited",
+                    game_dir=gd,
+                    data_dir=dd,
+                    settings=settings,
+                    payload={
+                        "pid": pid,
+                        "exitCode": exit_code,
+                        "launchMode": eff_mode,
+                        "durationMs": duration_ms,
+                    },
+                    secrets=secrets,
+                )
+                suppress_warning = False
+                refresh_settings = False
+                failure_msg = ""
+                if exit_res is not None and exit_res.ok and isinstance(exit_res.result, dict):
+                    suppress_warning = exit_res.result.get("suppressExitWarning") is True
+                    refresh_settings = exit_res.result.get("refreshSettings") is True
+                    raw_fail = exit_res.result.get("failureMessage")
+                    if isinstance(raw_fail, str) and raw_fail.strip():
+                        failure_msg = raw_fail.strip()
+
+                def _apply() -> bool:
+                    if refresh_settings:
+                        self._invalidate_edition_cache()
+                        self.session.reload_all_stores()
+                        self._refresh_all()
+                    if not suppress_warning:
+                        if failure_msg:
+                            self._set_status(ui_text(self.ui, "ui.launch.exited_failed", reason=failure_msg))
+                        elif exit_code != 0:
+                            self._set_status(ui_text(self.ui, "ui.launch.exited_nonzero", code=str(exit_code)))
+                    return False
+
+                GLib.idle_add(_apply)
+
+            threading.Thread(target=_notify_exited, daemon=True).start()
+        elif exit_code != 0:
+            self._set_status(ui_text(self.ui, "ui.launch.exited_nonzero", code=str(exit_code)))
         return False
 
     def start_discord_listener_if_needed(self) -> None:
@@ -2878,6 +3101,8 @@ class PsylaunchApp(Adw.Application):
         snapshot_dir: str | None,
         is_demo: bool = False,
         install_path: Path | None = None,
+        cli_invite: PsyNetInvite | None = None,
+        open_hosting: bool = False,
     ) -> None:
         app_id = str(session.manifest.product.get("appId") or "io.github.coreydwillis.Psylaunch")
         isolated = bool(is_demo or dump_ui_tree or snapshot_dir)
@@ -2892,7 +3117,8 @@ class PsylaunchApp(Adw.Application):
         self.install_path = install_path
         self.exit_code = 0
         self._main_window: PsylaunchWindow | None = None
-        self._pending_invite: PsyNetInvite | None = None
+        self._pending_invite: PsyNetInvite | None = cli_invite
+        self._open_hosting = open_hosting
 
     def _allowed_schemes(self) -> list[str] | None:
         scheme = str(self.session.manifest.product.get("uriScheme") or "").strip()
@@ -2901,11 +3127,16 @@ class PsylaunchApp(Adw.Application):
     def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
         args = [str(a) for a in command_line.get_arguments()]
         invite = extract_invite_arg(args[1:] if len(args) > 1 else [], allowed_schemes=self._allowed_schemes())
+        want_host = "--host" in args[1:]
         if self._main_window is not None:
             self._main_window.present()
-            if invite is not None:
+            if want_host:
+                self._main_window.show_page("hosting")
+            elif invite is not None:
                 self._main_window.handle_incoming_invite(invite)
             return 0
+        if want_host:
+            self._open_hosting = True
         if invite is not None:
             self._pending_invite = invite
         self.activate()
@@ -2963,9 +3194,13 @@ class PsylaunchApp(Adw.Application):
                 return False
 
             GLib.timeout_add(1000, _mark_healthy)
+            win.check_external_game_on_startup()
             win.start_discord_listener_if_needed()
             win.start_psynet_polling_if_needed()
-            if self._pending_invite is not None:
+            if self._open_hosting:
+                self._open_hosting = False
+                GLib.idle_add(win.show_page, "hosting")
+            elif self._pending_invite is not None:
                 inv = self._pending_invite
                 self._pending_invite = None
                 GLib.idle_add(win.handle_incoming_invite, inv)
@@ -3013,6 +3248,8 @@ def run_gtk_app(
     is_demo: bool = False,
     install_path: Path | None = None,
     raw_argv: list[str] | None = None,
+    cli_invite: PsyNetInvite | None = None,
+    open_hosting: bool = False,
 ) -> int:
     app = PsylaunchApp(
         session,
@@ -3022,6 +3259,8 @@ def run_gtk_app(
         snapshot_dir,
         is_demo=is_demo,
         install_path=install_path,
+        cli_invite=cli_invite,
+        open_hosting=open_hosting,
     )
     isolated = bool(is_demo or dump_ui_tree or snapshot_dir)
     run_args = [] if isolated else ["psylaunch", *(raw_argv or [])]

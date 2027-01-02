@@ -27,6 +27,29 @@ public struct LaunchPlan: Equatable {
     public let env: [String: String]
     public let preflightWarnings: [String]
     public let secretEnv: [String: String]
+    public let unsetEnv: [String]
+    public let gamescope: [String: Any]?
+
+    public static func == (lhs: LaunchPlan, rhs: LaunchPlan) -> Bool {
+        lhs.executable == rhs.executable &&
+        lhs.args == rhs.args &&
+        lhs.cwd == rhs.cwd &&
+        lhs.env == rhs.env &&
+        lhs.preflightWarnings == rhs.preflightWarnings &&
+        lhs.secretEnv == rhs.secretEnv &&
+        lhs.unsetEnv == rhs.unsetEnv && {
+            switch (lhs.gamescope, rhs.gamescope) {
+            case (nil, nil):
+                return true
+            case let (l?, r?):
+                let ld = try? JSONSerialization.data(withJSONObject: l, options: [.sortedKeys])
+                let rd = try? JSONSerialization.data(withJSONObject: r, options: [.sortedKeys])
+                return ld != nil && ld == rd
+            default:
+                return false
+            }
+        }()
+    }
 
     public init(
         executable: String,
@@ -34,7 +57,9 @@ public struct LaunchPlan: Equatable {
         cwd: String,
         env: [String: String],
         preflightWarnings: [String],
-        secretEnv: [String: String] = [:]
+        secretEnv: [String: String] = [:],
+        unsetEnv: [String] = [],
+        gamescope: [String: Any]? = nil
     ) {
         self.executable = executable
         self.args = args
@@ -42,6 +67,8 @@ public struct LaunchPlan: Equatable {
         self.env = env
         self.preflightWarnings = preflightWarnings
         self.secretEnv = secretEnv
+        self.unsetEnv = unsetEnv
+        self.gamescope = gamescope
     }
 }
 
@@ -65,7 +92,7 @@ public final class PrepareCancelHandle {
         shouldKill = cancelled
         lock.unlock()
         if shouldKill, let proc = process, proc.isRunning {
-            proc.terminate()
+            GameAdapterRunner.terminateProcessTree(proc)
         }
     }
 
@@ -76,26 +103,31 @@ public final class PrepareCancelHandle {
         proc = activeProcess
         lock.unlock()
         if let proc, proc.isRunning {
-            let pid = proc.processIdentifier
-            proc.terminate()
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(250)) {
-                if proc.isRunning && pid > 0 {
-                    _ = kill(pid, SIGKILL)
-                }
-            }
+            GameAdapterRunner.terminateProcessTree(proc)
         }
     }
 }
 
 public final class GameAdapterRunner {
     public static let protocolVersion = 1
+    private static let unsupportedHookCodes: Set<String> = ["unknown_hook", "unsupported_hook", "not_implemented"]
     public let command: [String]
     public let manifestDir: URL
     public let platform: String
     public let environment: String
     public let timeoutMs: Int
+    public let supportedHooks: Set<String>?
+    private let hooksLock = NSLock()
+    private var unsupportedHooks: Set<String> = []
 
-    public init(command: [String], manifestDir: URL, platform: String = "macos", environment: String = "native", timeoutMs: Int = 15000) throws {
+    public init(
+        command: [String],
+        manifestDir: URL,
+        platform: String = "macos",
+        environment: String = "native",
+        timeoutMs: Int = 15000,
+        supportedHooks: [String]? = nil
+    ) throws {
         guard !command.isEmpty else {
             throw AdapterError("Adapter command must be non-empty")
         }
@@ -104,6 +136,69 @@ public final class GameAdapterRunner {
         self.platform = platform
         self.environment = environment
         self.timeoutMs = timeoutMs
+        self.supportedHooks = supportedHooks.map { Set($0) }
+    }
+
+    public static func descendantPIDs(of rootPID: Int32) -> [Int32] {
+        guard rootPID > 0 else { return [] }
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-axo", "pid=,ppid="]
+        let out = Pipe()
+        ps.standardOutput = out
+        ps.standardError = Pipe()
+        do {
+            try ps.run()
+        } catch {
+            return []
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        ps.waitUntilExit()
+        var childrenMap: [Int32: [Int32]] = [:]
+        for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard parts.count >= 2,
+                  let pid = Int32(parts[0]),
+                  let ppid = Int32(parts[1]),
+                  pid > 0 else { continue }
+            childrenMap[ppid, default: []].append(pid)
+        }
+        var result: [Int32] = []
+        var visited = Set<Int32>([rootPID])
+        var queue = childrenMap[rootPID] ?? []
+        var idx = 0
+        while idx < queue.count {
+            let cur = queue[idx]
+            idx += 1
+            if visited.insert(cur).inserted {
+                result.append(cur)
+                if let kids = childrenMap[cur] {
+                    queue.append(contentsOf: kids)
+                }
+            }
+        }
+        return result
+    }
+
+    public static func terminateProcessTree(_ proc: Process, graceMs: Int = 250) {
+        let rootPID = proc.processIdentifier
+        guard rootPID > 0 else { return }
+        let descendants = descendantPIDs(of: rootPID)
+        for pid in descendants {
+            _ = kill(pid, SIGTERM)
+        }
+        if proc.isRunning {
+            proc.terminate()
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(max(50, graceMs))) {
+            let remaining = descendantPIDs(of: rootPID)
+            for pid in remaining {
+                _ = kill(pid, SIGKILL)
+            }
+            if proc.isRunning {
+                _ = kill(rootPID, SIGKILL)
+            }
+        }
     }
 
     public static func redactText(_ text: String, secrets: [String]) -> String {
@@ -152,6 +247,44 @@ public final class GameAdapterRunner {
         return try JSONSerialization.data(withJSONObject: req)
     }
 
+    public func invokeOptional(
+        hook: String,
+        gameDir: String? = nil,
+        dataDir: String = "",
+        settings: [String: Any] = [:],
+        payload: [String: Any] = [:],
+        secrets: [String] = [],
+        timeoutMs overrideTimeoutMs: Int? = nil
+    ) -> AdapterResult? {
+        if let supportedHooks, !supportedHooks.contains(hook) {
+            return nil
+        }
+        hooksLock.lock()
+        let knownMissing = unsupportedHooks.contains(hook)
+        hooksLock.unlock()
+        if knownMissing { return nil }
+        do {
+            let res = try invoke(
+                hook: hook,
+                gameDir: gameDir,
+                dataDir: dataDir,
+                settings: settings,
+                payload: payload,
+                secrets: secrets,
+                timeoutMs: overrideTimeoutMs
+            )
+            if !res.ok, let code = res.errorCode, Self.unsupportedHookCodes.contains(code) {
+                hooksLock.lock()
+                unsupportedHooks.insert(hook)
+                hooksLock.unlock()
+                return nil
+            }
+            return res
+        } catch {
+            return nil
+        }
+    }
+
     public func invoke(
         hook: String,
         gameDir: String? = nil,
@@ -196,24 +329,11 @@ public final class GameAdapterRunner {
         try? stdinPipe.fileHandleForWriting.close()
 
         var timedOut = false
-        var forceKill: DispatchWorkItem? = nil
         let killer = DispatchWorkItem {
-            let pid = proc.processIdentifier
             lock.lock()
             timedOut = true
             lock.unlock()
-            if proc.isRunning {
-                proc.terminate()
-                let item = DispatchWorkItem {
-                    if proc.isRunning && pid > 0 {
-                        _ = kill(pid, SIGKILL)
-                    }
-                }
-                lock.lock()
-                forceKill = item
-                lock.unlock()
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(200), execute: item)
-            }
+            Self.terminateProcessTree(proc, graceMs: 200)
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(limitMs), execute: killer)
         proc.waitUntilExit()
@@ -221,9 +341,7 @@ public final class GameAdapterRunner {
 
         lock.lock()
         let didTimeout = timedOut
-        let pendingKill = forceKill
         lock.unlock()
-        pendingKill?.cancel()
 
         if didTimeout {
             _ = group.wait(timeout: .now() + .milliseconds(500))
@@ -292,7 +410,7 @@ public final class GameAdapterRunner {
             let reader = stdoutPipe.fileHandleForReading
             while true {
                 if cancelHandle?.isCancelled == true {
-                    if proc.isRunning { proc.terminate() }
+                    if proc.isRunning { GameAdapterRunner.terminateProcessTree(proc) }
                     return
                 }
                 let chunk = reader.availableData
@@ -325,7 +443,7 @@ public final class GameAdapterRunner {
                         lock.lock()
                         parseError = error
                         lock.unlock()
-                        if proc.isRunning { proc.terminate() }
+                        if proc.isRunning { GameAdapterRunner.terminateProcessTree(proc) }
                         return
                     }
                 }
@@ -336,24 +454,11 @@ public final class GameAdapterRunner {
         try? stdinPipe.fileHandleForWriting.close()
 
         var timedOut = false
-        var forceKill: DispatchWorkItem? = nil
         let killer = DispatchWorkItem {
-            let pid = proc.processIdentifier
             lock.lock()
             timedOut = true
             lock.unlock()
-            if proc.isRunning {
-                proc.terminate()
-                let item = DispatchWorkItem {
-                    if proc.isRunning && pid > 0 {
-                        _ = kill(pid, SIGKILL)
-                    }
-                }
-                lock.lock()
-                forceKill = item
-                lock.unlock()
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(200), execute: item)
-            }
+            Self.terminateProcessTree(proc, graceMs: 200)
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(limitMs), execute: killer)
         proc.waitUntilExit()
@@ -361,9 +466,7 @@ public final class GameAdapterRunner {
 
         lock.lock()
         let didTimeout = timedOut
-        let pendingKill = forceKill
         lock.unlock()
-        pendingKill?.cancel()
 
         if didTimeout {
             _ = group.wait(timeout: .now() + .milliseconds(500))

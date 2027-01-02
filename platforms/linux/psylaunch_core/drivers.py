@@ -25,17 +25,148 @@ def format_number(value: float) -> str:
     return f"{num:.15g}"
 
 
+def _is_safe_bundle_exe_name(name: str) -> bool:
+    if not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or ".." in name:
+        return False
+    return not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+
+
+def resolve_macos_bundle_executable(bundle_path: Path | str) -> Path | None:
+    """Resolve Contents/MacOS/<CFBundleExecutable> inside a macOS .app bundle."""
+    import plistlib
+
+    p = Path(bundle_path)
+    if p.suffix.lower() != ".app" or not p.is_dir():
+        return None
+    macos_dir = p / "Contents" / "MacOS"
+    if not macos_dir.is_dir():
+        return None
+    plist_path = p / "Contents" / "Info.plist"
+    if plist_path.is_file():
+        try:
+            with plist_path.open("rb") as fh:
+                info = plistlib.load(fh)
+        except Exception:
+            return None
+        if not isinstance(info, dict):
+            return None
+        exe_name = str(info.get("CFBundleExecutable") or "").strip()
+        if exe_name:
+            if not _is_safe_bundle_exe_name(exe_name):
+                return None
+            cand = macos_dir / exe_name
+            return cand if cand.is_file() else None
+    stem = p.stem
+    if _is_safe_bundle_exe_name(stem):
+        stem_cand = macos_dir / stem
+        if stem_cand.is_file():
+            return stem_cand
+    try:
+        files = [c for c in macos_dir.iterdir() if c.is_file()]
+        if len(files) == 1:
+            return files[0]
+    except OSError:
+        pass
+    return None
+
+
 def resolve_launch_executable(executable: str, cwd: str) -> str:
-    """Resolve a relative or bare launch executable against cwd and PATH."""
+    """Resolve a relative or bare launch executable (or macOS .app bundle) against cwd and PATH."""
     if not executable:
         return ""
     p = Path(executable)
     if p.is_absolute() or os.sep in executable or (os.altsep and os.altsep in executable):
-        return str(p if p.is_absolute() else (Path(cwd) / p))
+        resolved = p if p.is_absolute() else (Path(cwd) / p)
+        bundle_exe = resolve_macos_bundle_executable(resolved)
+        return str(bundle_exe if bundle_exe is not None else resolved)
     local = Path(cwd) / executable
+    local_bundle = resolve_macos_bundle_executable(local)
+    if local_bundle is not None:
+        return str(local_bundle)
     if local.is_file() and os.access(local, os.X_OK):
         return str(local)
     return shutil.which(executable) or executable
+
+
+def in_gamescope_session(environ: dict[str, str] | None = None, platform_name: str = "linux") -> bool:
+    """True when already running inside a gamescope compositor session on Linux."""
+    if platform_name != "linux":
+        return False
+    env = environ if environ is not None else os.environ
+    gs_disp = str(env.get("GAMESCOPE_WAYLAND_DISPLAY") or "").strip()
+    if not gs_disp:
+        return False
+    return bool(str(env.get("WAYLAND_DISPLAY") or "").strip() or str(env.get("DISPLAY") or "").strip())
+
+
+def gamescope_available(which_fn: Any = None, platform_name: str = "linux") -> bool:
+    """True when the gamescope executable is available on Linux."""
+    if platform_name != "linux":
+        return False
+    finder = which_fn if which_fn is not None else shutil.which
+    return finder("gamescope") is not None
+
+
+def wrap_gamescope_command(
+    executable: str,
+    args: list[str],
+    env: dict[str, str],
+    gamescope_cfg: dict[str, Any] | None,
+    *,
+    environ: dict[str, str] | None = None,
+    which_fn: Any = None,
+    platform_name: str = "linux",
+) -> tuple[str, list[str], dict[str, str]]:
+    """Wrap (executable, args, env) with Linux gamescope when enabled and not already nested."""
+    out_env = dict(env)
+    if not isinstance(gamescope_cfg, dict) or gamescope_cfg.get("enabled") is not True:
+        return executable, list(args), out_env
+
+    inner_raw = gamescope_cfg.get("innerEnv")
+    inner_env = {str(k): str(v) for k, v in inner_raw.items()} if isinstance(inner_raw, dict) else {}
+
+    if in_gamescope_session(environ=environ, platform_name=platform_name):
+        out_env.setdefault("SDL_VIDEODRIVER", "x11")
+        out_env.update(inner_env)
+        return executable, list(args), out_env
+
+    finder = which_fn if which_fn is not None else shutil.which
+    gs_bin = finder("gamescope") if platform_name == "linux" else None
+    if not gs_bin:
+        out_env.update(inner_env)
+        return executable, list(args), out_env
+
+    gs_args: list[str] = []
+    width = gamescope_cfg.get("width")
+    height = gamescope_cfg.get("height")
+    if isinstance(width, int) and width >= 320:
+        gs_args.extend(["-w", str(width)])
+    if isinstance(height, int) and height >= 240:
+        gs_args.extend(["-h", str(height)])
+    out_w = gamescope_cfg.get("outputWidth")
+    out_h = gamescope_cfg.get("outputHeight")
+    if isinstance(out_w, int) and out_w >= 320:
+        gs_args.extend(["-W", str(out_w)])
+    if isinstance(out_h, int) and out_h >= 240:
+        gs_args.extend(["-H", str(out_h)])
+    if gamescope_cfg.get("forceGrabCursor") is True:
+        gs_args.append("--force-grab-cursor")
+    if gamescope_cfg.get("fullscreen") is True:
+        gs_args.append("-f")
+    extra_args = gamescope_cfg.get("extraArgs")
+    if isinstance(extra_args, list):
+        gs_args.extend(str(a) for a in extra_args)
+    gs_args.append("--")
+    if inner_env:
+        gs_args.append("env")
+        for k in sorted(inner_env.keys()):
+            gs_args.append(f"{k}={inner_env[k]}")
+    gs_args.append(executable)
+    gs_args.extend(str(a) for a in args)
+    out_env.setdefault("SDL_VIDEODRIVER", "x11")
+    return str(gs_bin), gs_args, out_env
 
 
 def _canonical_map_key(value: Any) -> str | None:
@@ -1650,6 +1781,8 @@ class RuntimeSession:
         args: list[str] = []
         env: dict[str, str] = {}
         secret_env: dict[str, str] = {}
+        unset_env: list[str] = []
+        gamescope_cfg: dict[str, Any] | None = None
         executable = ""
         cwd = str(self.game_dir)
         warnings: list[str] = []
@@ -1681,15 +1814,33 @@ class RuntimeSession:
             raw_secret_env = result.result.get("secretEnv")
             if isinstance(raw_secret_env, dict):
                 secret_env = {str(k): str(v) for k, v in raw_secret_env.items()}
+            raw_unset = result.result.get("unsetEnv")
+            if isinstance(raw_unset, list):
+                for item in raw_unset:
+                    name = str(item or "").strip()
+                    if name and name not in unset_env:
+                        unset_env.append(name)
+            raw_gs = result.result.get("gamescope")
+            if isinstance(raw_gs, dict):
+                gamescope_cfg = dict(raw_gs)
+
             def _secret_leaked(sec_val: str, cand: str) -> bool:
                 if len(sec_val) >= 4:
                     return sec_val in cand
                 return cand == sec_val or cand.endswith("=" + sec_val)
 
+            gs_extra = [str(a) for a in (gamescope_cfg.get("extraArgs") or [])] if isinstance(gamescope_cfg, dict) and isinstance(gamescope_cfg.get("extraArgs"), list) else []
+            gs_inner = [str(v) for v in (gamescope_cfg.get("innerEnv") or {}).values()] if isinstance(gamescope_cfg, dict) and isinstance(gamescope_cfg.get("innerEnv"), dict) else []
             for sec_val in secret_map.values():
                 if not sec_val:
                     continue
-                if any(_secret_leaked(sec_val, a) for a in raw_args) or any(_secret_leaked(sec_val, v) for v in raw_env.values()):
+                if (
+                    any(_secret_leaked(sec_val, a) for a in raw_args)
+                    or any(_secret_leaked(sec_val, v) for v in raw_env.values())
+                    or any(_secret_leaked(sec_val, u) for u in unset_env)
+                    or any(_secret_leaked(sec_val, a) for a in gs_extra)
+                    or any(_secret_leaked(sec_val, v) for v in gs_inner)
+                ):
                     raise RuntimeError("Adapter launch plan leaked a secret value into args or env")
             args.extend(raw_args)
             env.update(raw_env)
@@ -1765,6 +1916,8 @@ class RuntimeSession:
             env=env,
             preflight_warnings=warnings,
             secret_env=secret_env,
+            unset_env=unset_env,
+            gamescope=gamescope_cfg,
         )
 
 
@@ -2108,3 +2261,128 @@ def read_psynet_status(
     now_utc: datetime | None = None,
 ) -> dict[str, Any] | None:
     return PsyNetFiles.read_status(data_dir, max_age_seconds=max_age_seconds, now_utc=now_utc)
+
+
+_RUNNING_SCAN_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def acquire_running_game_lock(data_dir: Path | str) -> Any | None:
+    """Acquire non-blocking exclusive flock held by spawned game child via pass_fds."""
+    if os.name != "posix":
+        return None
+    import fcntl
+
+    lock_path = Path(data_dir) / "running-game.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            fh.close()
+            return None
+    except OSError:
+        return None
+
+
+def acquire_play_instance_lock(data_dir: Path | str) -> Any | None:
+    """Acquire non-blocking exclusive lock for a --play session, or None if already active."""
+    if os.name != "posix":
+        return None
+    import fcntl
+
+    lock_path = Path(data_dir) / "play-instance.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            fh.close()
+            return None
+    except OSError:
+        return None
+
+
+def _is_running_lock_held(data_dir: Path) -> bool:
+    if os.name != "posix":
+        return False
+    import errno
+    import fcntl
+
+    lock_path = data_dir / "running-game.lock"
+    if not lock_path.exists():
+        return False
+    try:
+        with lock_path.open("r", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                return False
+            except BlockingIOError:
+                return True
+            except OSError as exc:
+                return exc.errno in (errno.EAGAIN, errno.EACCES)
+    except OSError:
+        return False
+
+
+def is_game_running_externally(
+    data_dir: Path | str,
+    game_dir: Path | str | None,
+    manifest: Any = None,
+    adapter_runner: GameAdapterRunner | None = None,
+    *,
+    is_demo: bool = False,
+    min_scan_interval_sec: float = 2.5,
+) -> bool:
+    """Detect whether the game is running across launcher sessions (flock + throttled /proc + adapter hook)."""
+    import time
+
+    if is_demo:
+        return False
+
+    dd = Path(data_dir)
+    if _is_running_lock_held(dd):
+        return True
+
+    key = f"{dd}|{game_dir or ''}|{1 if is_demo else 0}"
+    now = time.monotonic()
+    cached = _RUNNING_SCAN_CACHE.get(key)
+    if cached is not None and (now - cached[0]) < min_scan_interval_sec:
+        return cached[1]
+
+    found = False
+    if not is_demo and game_dir:
+        try:
+            root = Path(game_dir).resolve()
+            proc_root = Path("/proc")
+            if root.is_dir() and proc_root.is_dir():
+                for entry in proc_root.iterdir():
+                    if not entry.name.isdigit():
+                        continue
+                    try:
+                        target = (entry / "exe").resolve()
+                        if target == root or root in target.parents:
+                            found = True
+                            break
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+    if not found and adapter_runner is not None:
+        res = adapter_runner.invoke_optional(
+            "check_game_running",
+            game_dir=str(game_dir) if game_dir else None,
+            data_dir=str(dd),
+            timeout_ms=3000,
+        )
+        if res is not None and res.ok and isinstance(res.result, dict) and res.result.get("running") is True:
+            found = True
+
+    _RUNNING_SCAN_CACHE[key] = (now, found)
+    return found
+

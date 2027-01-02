@@ -1,6 +1,7 @@
 // MIT License - Copyright (c) 2026 Psylaunch contributors
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -2230,6 +2231,19 @@ namespace Psylaunch
                 if (res.Result.TryGetValue("secretEnv", out secretEnvObj) && secretEnvObj is IDictionary<string, object>)
                     foreach (var kv in (IDictionary<string, object>)secretEnvObj)
                         plan.SecretEnv[kv.Key] = Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
+                object unsetEnvObj;
+                if (res.Result.TryGetValue("unsetEnv", out unsetEnvObj) && unsetEnvObj is IList<object>)
+                {
+                    foreach (var u in (IList<object>)unsetEnvObj)
+                    {
+                        string name = (u as string ?? "").Trim();
+                        if (name.Length > 0 && !plan.UnsetEnv.Contains(name))
+                            plan.UnsetEnv.Add(name);
+                    }
+                }
+                object gsObj;
+                if (res.Result.TryGetValue("gamescope", out gsObj) && gsObj is IDictionary<string, object>)
+                    plan.Gamescope = new Dictionary<string, object>((IDictionary<string, object>)gsObj, StringComparer.Ordinal);
                 Func<string, string, bool> secretLeaked = (secVal, cand) =>
                 {
                     if (cand == null) return false;
@@ -2245,6 +2259,21 @@ namespace Psylaunch
                     foreach (var kv in plan.Env)
                         if (secretLeaked(secVal, kv.Value))
                             throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
+                    foreach (var u in plan.UnsetEnv)
+                        if (secretLeaked(secVal, u))
+                            throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
+                    if (plan.Gamescope != null)
+                    {
+                        object gsExtraObj, gsInnerObj;
+                        if (plan.Gamescope.TryGetValue("extraArgs", out gsExtraObj) && gsExtraObj is IList<object>)
+                            foreach (var a in (IList<object>)gsExtraObj)
+                                if (secretLeaked(secVal, Convert.ToString(a, CultureInfo.InvariantCulture)))
+                                    throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
+                        if (plan.Gamescope.TryGetValue("innerEnv", out gsInnerObj) && gsInnerObj is IDictionary<string, object>)
+                            foreach (var kv in (IDictionary<string, object>)gsInnerObj)
+                                if (secretLeaked(secVal, Convert.ToString(kv.Value, CultureInfo.InvariantCulture)))
+                                    throw new InvalidOperationException("Adapter launch plan leaked a secret value into args or env");
+                    }
                 }
                 object warnObj;
                 if (res.Result.TryGetValue("preflightWarnings", out warnObj) && warnObj is IList<object>)
@@ -2676,6 +2705,160 @@ namespace Psylaunch
         {
             object raw = ReadBoundedJson(Path.Combine(Path.GetFullPath(dataDir), StatusFilename));
             return ValidateStatus(raw, maxAgeSeconds, nowUtc);
+        }
+    }
+
+    public static class RunningGameTracker
+    {
+        public const string RecordFilename = "running-game.json";
+        public const string PlayLockFilename = "play-instance.lock";
+        static readonly object CacheLock = new object();
+        static readonly Dictionary<string, KeyValuePair<DateTime, bool>> ScanCache = new Dictionary<string, KeyValuePair<DateTime, bool>>(StringComparer.OrdinalIgnoreCase);
+
+        public static void RecordGameStarted(string dataDir, int pid, string exePath)
+        {
+            if (string.IsNullOrEmpty(dataDir) || pid <= 0) return;
+            try
+            {
+                var doc = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "pid", (long)pid },
+                    { "exe", exePath ?? "" },
+                    { "startedUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
+                };
+                AtomicFiles.WriteText(Path.Combine(dataDir, RecordFilename), MiniJson.Write(doc, false));
+            }
+            catch { }
+        }
+
+        public static void ClearGameRecord(string dataDir, int pid = 0)
+        {
+            if (string.IsNullOrEmpty(dataDir)) return;
+            string path = Path.Combine(dataDir, RecordFilename);
+            try
+            {
+                if (!File.Exists(path)) return;
+                if (pid > 0)
+                {
+                    var doc = MiniJson.Parse(File.ReadAllText(path, Encoding.UTF8)) as IDictionary<string, object>;
+                    object pObj;
+                    if (doc != null && doc.TryGetValue("pid", out pObj) && MiniJson.IsNumber(pObj))
+                    {
+                        if (Convert.ToInt32(pObj, CultureInfo.InvariantCulture) != pid) return;
+                    }
+                }
+                File.Delete(path);
+            }
+            catch { }
+        }
+
+        public static FileStream TryAcquirePlayInstanceLock(string dataDir)
+        {
+            if (string.IsNullOrEmpty(dataDir)) return null;
+            try
+            {
+                Directory.CreateDirectory(dataDir);
+                return new FileStream(Path.Combine(dataDir, PlayLockFilename), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        static bool IsRecordProcessAlive(string dataDir)
+        {
+            string path = Path.Combine(dataDir, RecordFilename);
+            if (!File.Exists(path)) return false;
+            try
+            {
+                var doc = MiniJson.Parse(File.ReadAllText(path, Encoding.UTF8)) as IDictionary<string, object>;
+                if (doc == null) return false;
+                object pObj, exeObj;
+                if (!doc.TryGetValue("pid", out pObj) || !MiniJson.IsNumber(pObj)) return false;
+                int pid = Convert.ToInt32(pObj, CultureInfo.InvariantCulture);
+                if (pid <= 0) return false;
+                string exe = doc.TryGetValue("exe", out exeObj) ? (exeObj as string ?? "") : "";
+                string expectedName = string.IsNullOrEmpty(exe) ? "" : Path.GetFileNameWithoutExtension(exe);
+                using (var proc = Process.GetProcessById(pid))
+                {
+                    if (proc.HasExited) return false;
+                    if (!string.IsNullOrEmpty(expectedName) &&
+                        !string.Equals(proc.ProcessName, expectedName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool IsGameRunningExternally(
+            string dataDir,
+            string gameDir,
+            ResolvedManifest manifest,
+            GameAdapterRunner runner = null,
+            bool isDemo = false,
+            double minScanIntervalSeconds = 2.5)
+        {
+            if (isDemo)
+                return false;
+            if (!string.IsNullOrEmpty(dataDir) && IsRecordProcessAlive(dataDir))
+                return true;
+
+            string cacheKey = (dataDir ?? "") + "|" + (gameDir ?? "") + "|" + (isDemo ? "1" : "0");
+            lock (CacheLock)
+            {
+                KeyValuePair<DateTime, bool> cached;
+                if (ScanCache.TryGetValue(cacheKey, out cached) && (DateTime.UtcNow - cached.Key).TotalSeconds < minScanIntervalSeconds)
+                    return cached.Value;
+            }
+
+            bool found = false;
+            if (!isDemo && !string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir))
+            {
+                string rootPrefix;
+                try { rootPrefix = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar; }
+                catch { rootPrefix = ""; }
+                if (rootPrefix.Length > 1)
+                {
+                    try
+                    {
+                        foreach (var proc in Process.GetProcesses())
+                        {
+                            try
+                            {
+                                string modPath = proc.MainModule != null ? proc.MainModule.FileName : null;
+                                if (!string.IsNullOrEmpty(modPath) &&
+                                    Path.GetFullPath(modPath).StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    found = true;
+                                }
+                            }
+                            catch { }
+                            finally { proc.Dispose(); }
+                            if (found) break;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (!found && runner != null)
+            {
+                var res = runner.InvokeOptional("check_game_running", gameDir, dataDir, null, null, null, 3000);
+                if (res != null && res.Ok && res.Result != null)
+                {
+                    object rObj;
+                    if (res.Result.TryGetValue("running", out rObj) && rObj is bool && (bool)rObj)
+                        found = true;
+                }
+            }
+
+            lock (CacheLock)
+            {
+                ScanCache[cacheKey] = new KeyValuePair<DateTime, bool>(DateTime.UtcNow, found);
+            }
+            return found;
         }
     }
 }

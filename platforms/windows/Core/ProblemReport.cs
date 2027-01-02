@@ -154,7 +154,8 @@ namespace Psylaunch
             string editionLabel = "",
             IDictionary<string, object> settings = null,
             IList<string> extraSecrets = null,
-            string homeDir = null)
+            string homeDir = null,
+            GameAdapterRunner adapterRunner = null)
         {
             object prObj;
             var prCap = manifest.Capabilities != null && manifest.Capabilities.TryGetValue("problemReport", out prObj)
@@ -217,6 +218,56 @@ namespace Psylaunch
                 }
             }
             if (shown == 0) lines.Add("None");
+
+            if (adapterRunner != null)
+            {
+                var diagRes = adapterRunner.InvokeOptional("diagnose", gameDir, dataDir, settings, null, allSecrets, null);
+                if (diagRes != null && diagRes.Ok && diagRes.Result != null)
+                {
+                    var diagLines = new List<string>();
+                    object mapObj, warnObj, secObj;
+                    if (diagRes.Result.TryGetValue("diagnostics", out mapObj) && mapObj is IDictionary<string, object>)
+                    {
+                        var diagMap = (IDictionary<string, object>)mapObj;
+                        var dKeys = new List<string>(diagMap.Keys);
+                        dKeys.Sort(StringComparer.Ordinal);
+                        foreach (string dk in dKeys)
+                        {
+                            if (IsSensitiveKey(dk)) continue;
+                            diagLines.Add(dk + ": " + Convert.ToString(diagMap[dk], CultureInfo.InvariantCulture));
+                        }
+                    }
+                    if (diagRes.Result.TryGetValue("warnings", out warnObj) && warnObj is IList<object>)
+                    {
+                        foreach (var w in (IList<object>)warnObj)
+                        {
+                            string wt = Convert.ToString(w, CultureInfo.InvariantCulture);
+                            if (!string.IsNullOrEmpty(wt) && wt.Trim().Length > 0)
+                                diagLines.Add("WARNING: " + wt.Trim());
+                        }
+                    }
+                    if (diagRes.Result.TryGetValue("sections", out secObj) && secObj is IList<object>)
+                    {
+                        foreach (var s in (IList<object>)secObj)
+                        {
+                            var sd = s as IDictionary<string, object>;
+                            object titleObj, bodyObj;
+                            if (sd != null && sd.TryGetValue("title", out titleObj) && titleObj is string && ((string)titleObj).Length > 0)
+                            {
+                                sd.TryGetValue("body", out bodyObj);
+                                diagLines.Add("--- " + (string)titleObj + " ---");
+                                diagLines.Add(Convert.ToString(bodyObj, CultureInfo.InvariantCulture) ?? "");
+                            }
+                        }
+                    }
+                    if (diagLines.Count > 0)
+                    {
+                        lines.Add("");
+                        lines.Add("== Adapter Diagnostics ==");
+                        lines.AddRange(diagLines);
+                    }
+                }
+            }
 
             var seenLogs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var effectiveLogs = new List<string>(logFiles);

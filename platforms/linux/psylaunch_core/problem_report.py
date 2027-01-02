@@ -112,6 +112,7 @@ def generate_problem_report(
     settings: dict[str, Any] | None = None,
     extra_secrets: list[str] | None = None,
     home_dir: Path | None = None,
+    adapter_runner: Any = None,
 ) -> str:
     """Build a redacted plain-text diagnostic report driven by capabilities.problemReport."""
     pr_cap = manifest.capabilities.get("problemReport") or {}
@@ -158,6 +159,38 @@ def generate_problem_report(
             lines.append("None")
     else:
         lines.append("None")
+
+    if adapter_runner is not None and hasattr(adapter_runner, "invoke_optional"):
+        diag_res = adapter_runner.invoke_optional(
+            "diagnose",
+            game_dir=str(game_dir) if game_dir else None,
+            data_dir=str(data_dir),
+            settings=settings or {},
+            secrets=all_secrets,
+        )
+        if diag_res is not None and diag_res.ok and isinstance(diag_res.result, dict):
+            diag_body = diag_res.result
+            diag_lines: list[str] = []
+            diag_map = diag_body.get("diagnostics")
+            if isinstance(diag_map, dict):
+                for dk in sorted(diag_map.keys()):
+                    low_dk = str(dk).lower()
+                    if any(p in low_dk for p in _SENSITIVE_KEY_PARTS):
+                        continue
+                    diag_lines.append(f"{dk}: {diag_map[dk]}")
+            diag_warnings = diag_body.get("warnings")
+            if isinstance(diag_warnings, list):
+                for w in diag_warnings:
+                    if w is not None and str(w).strip():
+                        diag_lines.append(f"WARNING: {str(w).strip()}")
+            diag_sections = diag_body.get("sections")
+            if isinstance(diag_sections, list):
+                for sec in diag_sections:
+                    if isinstance(sec, dict) and sec.get("title"):
+                        diag_lines.append(f"--- {sec['title']} ---")
+                        diag_lines.append(str(sec.get("body") or ""))
+            if diag_lines:
+                lines.extend(["", "== Adapter Diagnostics ==", *diag_lines])
 
     seen_logs = {rel.lower() for rel in log_files}
     effective_logs = list(log_files)

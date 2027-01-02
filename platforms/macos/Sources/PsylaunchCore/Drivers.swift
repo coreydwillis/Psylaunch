@@ -1,6 +1,14 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(AppKit)
+import AppKit
 #endif
 
 public enum AtomicFiles {
@@ -978,15 +986,68 @@ public final class RuntimeSession {
         _ = reloadAdapterManagedSettings()
     }
 
+    private static func isSafeBundleExecutableName(_ name: String) -> Bool {
+        if name.isEmpty || name == "." || name == ".." { return false }
+        if name.contains("/") || name.contains("\\") || name.contains("..") { return false }
+        return !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    public static func resolveMacOSBundleExecutable(_ bundleURL: URL) -> URL? {
+        guard bundleURL.pathExtension.lowercased() == "app" else { return nil }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: bundleURL.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        let macosDir = bundleURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        var macosIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: macosDir.path, isDirectory: &macosIsDir), macosIsDir.boolValue else { return nil }
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        if fm.fileExists(atPath: plistURL.path) {
+            guard let data = try? Data(contentsOf: plistURL),
+                  let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
+                return nil
+            }
+            if let rawName = plist["CFBundleExecutable"] as? String {
+                let exeName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !exeName.isEmpty {
+                    guard isSafeBundleExecutableName(exeName) else { return nil }
+                    let cand = macosDir.appendingPathComponent(exeName)
+                    var candIsDir: ObjCBool = false
+                    return (fm.fileExists(atPath: cand.path, isDirectory: &candIsDir) && !candIsDir.boolValue) ? cand : nil
+                }
+            }
+        }
+        let stem = bundleURL.deletingPathExtension().lastPathComponent
+        if isSafeBundleExecutableName(stem) {
+            let stemCand = macosDir.appendingPathComponent(stem)
+            var stemIsDir: ObjCBool = false
+            if fm.fileExists(atPath: stemCand.path, isDirectory: &stemIsDir), !stemIsDir.boolValue {
+                return stemCand
+            }
+        }
+        if let entries = try? fm.contentsOfDirectory(at: macosDir, includingPropertiesForKeys: [.isRegularFileKey]) {
+            let files = entries.filter { url in
+                var d: ObjCBool = false
+                return fm.fileExists(atPath: url.path, isDirectory: &d) && !d.boolValue
+            }
+            if files.count == 1 { return files[0] }
+        }
+        return nil
+    }
+
     public static func resolveLaunchExecutable(_ executable: String, cwd: String) -> URL {
         if executable.hasPrefix("/") {
-            return URL(fileURLWithPath: executable)
+            let url = URL(fileURLWithPath: executable)
+            return resolveMacOSBundleExecutable(url) ?? url
         }
         let cwdURL = URL(fileURLWithPath: cwd, isDirectory: true)
         if executable.contains("/") {
-            return cwdURL.appendingPathComponent(executable).standardizedFileURL
+            let url = cwdURL.appendingPathComponent(executable).standardizedFileURL
+            return resolveMacOSBundleExecutable(url) ?? url
         }
         let local = cwdURL.appendingPathComponent(executable)
+        if let bundleExe = resolveMacOSBundleExecutable(local) {
+            return bundleExe
+        }
         if FileManager.default.isExecutableFile(atPath: local.path) {
             return local
         }
@@ -1671,6 +1732,8 @@ public final class RuntimeSession {
         var cwd = gameDir.path
         var env: [String: String] = [:]
         var secretEnv: [String: String] = [:]
+        var unsetEnv: [String] = []
+        var gamescope: [String: Any]? = nil
         var warnings: [String] = []
 
         if let adapterRunner {
@@ -1700,14 +1763,29 @@ public final class RuntimeSession {
             if let bodySecretEnv = body["secretEnv"] as? [String: Any] {
                 for (k, v) in bodySecretEnv { secretEnv[k] = String(describing: v) }
             }
+            if let bodyUnset = body["unsetEnv"] as? [Any] {
+                for u in bodyUnset {
+                    let name = String(describing: u).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty && !unsetEnv.contains(name) { unsetEnv.append(name) }
+                }
+            }
+            if let bodyGs = body["gamescope"] as? [String: Any] {
+                gamescope = bodyGs
+            }
             func secretLeaked(_ secVal: String, in cand: String) -> Bool {
                 if secVal.count >= 4 {
                     return cand.contains(secVal)
                 }
                 return cand == secVal || cand.hasSuffix("=" + secVal)
             }
+            let gsExtra = (gamescope?["extraArgs"] as? [Any])?.map { String(describing: $0) } ?? []
+            let gsInner = (gamescope?["innerEnv"] as? [String: Any])?.values.map { String(describing: $0) } ?? []
             for secVal in secretMap.values where !secVal.isEmpty {
-                if rawArgs.contains(where: { secretLeaked(secVal, in: $0) }) || rawEnv.values.contains(where: { secretLeaked(secVal, in: $0) }) {
+                if rawArgs.contains(where: { secretLeaked(secVal, in: $0) }) ||
+                    rawEnv.values.contains(where: { secretLeaked(secVal, in: $0) }) ||
+                    unsetEnv.contains(where: { secretLeaked(secVal, in: $0) }) ||
+                    gsExtra.contains(where: { secretLeaked(secVal, in: $0) }) ||
+                    gsInner.contains(where: { secretLeaked(secVal, in: $0) }) {
                     throw AdapterError("Adapter launch plan leaked a secret value into args or env")
                 }
             }
@@ -1799,7 +1877,9 @@ public final class RuntimeSession {
             cwd: cwd,
             env: env,
             preflightWarnings: warnings,
-            secretEnv: secretEnv
+            secretEnv: secretEnv,
+            unsetEnv: unsetEnv,
+            gamescope: gamescope
         )
     }
 }
@@ -2058,5 +2138,187 @@ public enum PsyNetFiles {
     public static func readStatus(dataDir: URL, maxAgeSeconds: TimeInterval = statusTtlSeconds, now: Date = Date()) -> [String: Any]? {
         let raw = readBoundedJson(dataDir.appendingPathComponent(statusFilename))
         return validateStatus(raw, maxAgeSeconds: maxAgeSeconds, now: now)
+    }
+}
+
+public enum RunningGameTracker {
+    public static let recordFilename = "running-game.json"
+    public static let playLockFilename = "play-instance.lock"
+    private static let cacheLock = NSLock()
+    private static var scanCache: [String: (Date, Bool)] = [:]
+
+    public static func recordGameStarted(dataDir: URL, pid: Int32, exePath: String, bundleId: String = "") {
+        guard pid > 0 else { return }
+        var doc: [String: Any] = [
+            "pid": Int(pid),
+            "exe": exePath,
+            "startedAtUnix": Int64(Date().timeIntervalSince1970),
+        ]
+        if !bundleId.isEmpty { doc["bundleId"] = bundleId }
+        if let data = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) {
+            try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try? data.write(to: dataDir.appendingPathComponent(recordFilename), options: .atomic)
+        }
+    }
+
+    public static func clearGameRecord(dataDir: URL, pid: Int32 = 0) {
+        let url = dataDir.appendingPathComponent(recordFilename)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        if pid > 0,
+           let data = try? Data(contentsOf: url),
+           let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let savedPid = JsonValues.asInt(doc["pid"]),
+           Int32(savedPid) != pid {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    public static func tryAcquirePlayInstanceLock(dataDir: URL) -> Int32 {
+        #if canImport(Darwin) || canImport(Glibc)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        let path = dataDir.appendingPathComponent(playLockFilename).path
+        let fd = open(path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { return -1 }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return -1
+        }
+        return fd
+        #else
+        return 0
+        #endif
+    }
+
+    public static func releasePlayInstanceLock(_ fd: Int32) {
+        #if canImport(Darwin) || canImport(Glibc)
+        if fd >= 0 {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        #endif
+    }
+
+    public static func readRecordedBundleId(dataDir: URL) -> String {
+        let url = dataDir.appendingPathComponent(recordFilename)
+        guard let data = try? Data(contentsOf: url),
+              let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return ""
+        }
+        return (doc["bundleId"] as? String) ?? ""
+    }
+
+    private static func isRecordProcessAlive(dataDir: URL) -> Bool {
+        let url = dataDir.appendingPathComponent(recordFilename)
+        guard let data = try? Data(contentsOf: url),
+              let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let pidInt = JsonValues.asInt(doc["pid"]),
+              pidInt > 0 else {
+            return false
+        }
+        let pid = Int32(pidInt)
+        let recordedExe = ((doc["exe"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let recordedBundleId = ((doc["bundleId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if recordedExe.isEmpty && recordedBundleId.isEmpty {
+            return false
+        }
+        #if canImport(Darwin) || canImport(Glibc)
+        guard kill(pid, 0) == 0 else { return false }
+        #if canImport(AppKit)
+        if !recordedBundleId.isEmpty,
+           let app = NSRunningApplication(processIdentifier: pid) {
+            if app.isTerminated { return false }
+            if let bid = app.bundleIdentifier, !bid.isEmpty {
+                return bid.caseInsensitiveCompare(recordedBundleId) == .orderedSame
+            }
+        }
+        #endif
+        if !recordedExe.isEmpty {
+            var liveExe: String? = nil
+            #if canImport(Darwin)
+            var pathBuf = [CChar](repeating: 0, count: 4096)
+            if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
+                liveExe = String(cString: pathBuf)
+            }
+            #if canImport(AppKit)
+            if liveExe == nil {
+                liveExe = NSRunningApplication(processIdentifier: pid)?.executableURL?.path
+            }
+            #endif
+            #elseif canImport(Glibc)
+            liveExe = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+            #endif
+            if let liveExe, !liveExe.isEmpty {
+                let normLive = URL(fileURLWithPath: liveExe).resolvingSymlinksInPath().standardizedFileURL.path
+                let normRec = URL(fileURLWithPath: recordedExe).resolvingSymlinksInPath().standardizedFileURL.path
+                if normLive.caseInsensitiveCompare(normRec) == .orderedSame {
+                    return true
+                }
+            }
+        }
+        return false
+        #else
+        return false
+        #endif
+    }
+
+    public static func isGameRunningExternally(
+        dataDir: URL,
+        gameDir: URL?,
+        manifest: ResolvedManifest? = nil,
+        adapterRunner: GameAdapterRunner? = nil,
+        isDemo: Bool = false,
+        bundleRunningCheck: ((String) -> Bool)? = nil,
+        minScanIntervalSeconds: TimeInterval = 2.5
+    ) -> Bool {
+        if isDemo {
+            return false
+        }
+        if isRecordProcessAlive(dataDir: dataDir) {
+            return true
+        }
+        let cacheKey = "\(dataDir.path)|\(gameDir?.path ?? "")|\(isDemo ? 1 : 0)"
+        let now = Date()
+        cacheLock.lock()
+        if let cached = scanCache[cacheKey], now.timeIntervalSince(cached.0) < minScanIntervalSeconds {
+            cacheLock.unlock()
+            return cached.1
+        }
+        cacheLock.unlock()
+
+        var found = false
+        if !isDemo, let bundleRunningCheck {
+            var candidateIds: [String] = []
+            if let recomp = manifest?.capabilities["recomp"] as? [String: Any],
+               let bid = (recomp["bundleId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !bid.isEmpty {
+                candidateIds.append(bid)
+            }
+            let recBid = readRecordedBundleId(dataDir: dataDir)
+            if !recBid.isEmpty && !candidateIds.contains(recBid) {
+                candidateIds.append(recBid)
+            }
+            for bid in candidateIds where bundleRunningCheck(bid) {
+                found = true
+                break
+            }
+        }
+        if !found, let adapterRunner {
+            if let res = adapterRunner.invokeOptional(
+                hook: "check_game_running",
+                gameDir: gameDir?.path,
+                dataDir: dataDir.path,
+                timeoutMs: 3000
+            ),
+            res.ok,
+            JsonValues.asBool(res.result?["running"]) == true {
+                found = true
+            }
+        }
+        cacheLock.lock()
+        scanCache[cacheKey] = (now, found)
+        cacheLock.unlock()
+        return found
     }
 }

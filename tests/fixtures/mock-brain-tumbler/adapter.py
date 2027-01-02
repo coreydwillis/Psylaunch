@@ -148,6 +148,40 @@ def handle_build_launch_plan(req: dict) -> dict:
     return _ok({"executable": "mock-bt-bin", "args": args, "cwd": game_dir, "env": env, "preflightWarnings": []})
 
 
+def handle_on_game_launched(req: dict) -> dict:
+    return _ok({"acknowledged": True, "message": "Mock Brain Tumbler launch recorded."})
+
+
+def handle_on_game_exited(req: dict) -> dict:
+    payload = req.get("payload") or {}
+    code = int(payload.get("exitCode") or 0)
+    return _ok(
+        {
+            "handled": True,
+            "failureMessage": f"Mock process exited with code {code}." if code != 0 else None,
+            "suppressExitWarning": False,
+            "refreshSettings": False,
+        }
+    )
+
+
+def handle_check_game_running(req: dict) -> dict:
+    return _ok({"running": False, "pid": None, "summary": "No mock process active."})
+
+
+def handle_diagnose(req: dict) -> dict:
+    return _ok(
+        {
+            "diagnostics": {
+                "adapter": "mock-brain-tumbler",
+                "platform": str(req.get("platform") or ""),
+            },
+            "sections": [{"title": "Mock Diagnostics", "body": "Ready."}],
+            "warnings": [],
+        }
+    )
+
+
 HANDLERS = {
     "detect_game": handle_detect_game,
     "verify_edition": handle_verify_edition,
@@ -157,6 +191,10 @@ HANDLERS = {
     "list_prompt_packs": handle_list_prompt_packs,
     "list_local_rooms": handle_list_local_rooms,
     "build_launch_plan": handle_build_launch_plan,
+    "on_game_launched": handle_on_game_launched,
+    "on_game_exited": handle_on_game_exited,
+    "check_game_running": handle_check_game_running,
+    "diagnose": handle_diagnose,
 }
 
 

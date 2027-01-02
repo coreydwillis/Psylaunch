@@ -209,7 +209,7 @@ jobs:
       - name: Build Psylaunch.exe and run shell Gate 2/4 checks (100%, 150%, 200% DPI + stress + showcase)
         shell: pwsh
         run: ./platforms/windows/test_shell_netfx.ps1 -OutputDirectory "$env:RUNNER_TEMP/parity-windows"
-      - name: Verify packaged Windows .exe runs without --demo or --manifest
+      - name: Verify packaged Windows .exe and setup installer run without --demo or --manifest
         shell: pwsh
         run: |
           ./packaging/windows/package_windows.ps1 -ManifestDir demo-game -OutDir "$env:RUNNER_TEMP/pkg-win"
@@ -221,6 +221,24 @@ jobs:
           $p = Start-Process $exe -ArgumentList "--data-dir", "`"$dd`"", "--game-dir", "`"$gd`"", "--play", "--dry-run", "--launch-plan-out", "`"$plan`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Packaged Windows --play failed ($($p.ExitCode))" }
           if (-not (Test-Path $plan)) { throw "Missing $plan" }
+
+          $setupExe = Join-Path $env:RUNNER_TEMP "pkg-win\skyline_sample-0.1.0-windows-x64-setup.exe"
+          if (-not (Test-Path $setupExe)) { throw "Missing $setupExe" }
+          if (-not (Test-Path "$setupExe.sha256")) { throw "Missing $setupExe.sha256" }
+          $instDir = Join-Path $env:RUNNER_TEMP "pkg-win-installed"
+          $si = Start-Process $setupExe -ArgumentList "/install", "/silent", "/nodesktop", "/nostartmenu", "/dir=`"$instDir`"" -Wait -PassThru
+          if ($si.ExitCode -ne 0) { throw "Setup silent /install failed ($($si.ExitCode))" }
+          $installedExe = Join-Path $instDir "skyline_sample.exe"
+          if (-not (Test-Path $installedExe)) { throw "Missing $installedExe after install" }
+          if (-not (Test-Path (Join-Path $instDir ".psylaunch-installed-files.txt"))) { throw "Missing install manifest" }
+          $instPlan = Join-Path $env:RUNNER_TEMP "pkg-win-installed-plan.json"
+          $p2 = Start-Process $installedExe -ArgumentList "--data-dir", "`"$dd`"", "--game-dir", "`"$gd`"", "--play", "--dry-run", "--launch-plan-out", "`"$instPlan`"" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Installed Windows --play failed ($($p2.ExitCode))" }
+          if (-not (Test-Path $instPlan)) { throw "Missing $instPlan" }
+          $su = Start-Process $setupExe -ArgumentList "/uninstall", "/silent", "/dir=`"$instDir`"" -Wait -PassThru
+          if ($su.ExitCode -ne 0) { throw "Setup silent /uninstall failed ($($su.ExitCode))" }
+          if (Test-Path $installedExe) { throw "$installedExe still present after uninstall" }
+          if (-not (Test-Path $dd)) { throw "Data directory was removed during uninstall" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

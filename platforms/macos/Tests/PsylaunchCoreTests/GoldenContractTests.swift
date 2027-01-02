@@ -2181,4 +2181,181 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(gotSha, expectedShortSha)
         XCTAssertEqual(try Data(contentsOf: staleDest), truncatePayload)
     }
+
+    func testWave3BLifecycleHooksAndTracking() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("psylaunch-wave3b-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let dataDir = tmp.appendingPathComponent("data", isDirectory: true)
+        let gameDir = tmp.appendingPathComponent("game", isDirectory: true)
+        try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: gameDir, withIntermediateDirectories: true)
+        let pakURL = gameDir.appendingPathComponent("skyline_data.pak")
+        try Data("v1".utf8).write(to: pakURL)
+
+        // 1. invokeOptional honors supportedHooks and caches unknown_hook.
+        let callsFile = tmp.appendingPathComponent("calls.txt")
+        let adapterURL = tmp.appendingPathComponent("adapter.py")
+        let adapterCode = """
+        import json, sys
+        from pathlib import Path
+        cf = Path(\(String(reflecting: callsFile.path)))
+        with cf.open("a", encoding="utf-8") as fh:
+            fh.write("call\\n")
+        req = json.loads(sys.stdin.read())
+        hook = req["hook"]
+        if hook == "diagnose":
+            print(json.dumps({"protocolVersion": 1, "ok": True, "result": {
+                "diagnostics": {"renderer": "metal", "apiToken": "HIDDEN_TOK", "note": "uses SECRET_TOK"},
+                "warnings": ["Warmup needed"],
+                "sections": [{"title": "GPU", "body": "Apple Test"}]
+            }}))
+        elif hook == "build_launch_plan":
+            mode = req.get("payload", {}).get("launchMode", "")
+            if mode == "leak_unset":
+                res = {"executable": "run", "args": [], "cwd": ".", "env": {}, "unsetEnv": ["TopSecret999"]}
+            elif mode == "leak_gs":
+                res = {"executable": "run", "args": [], "cwd": ".", "env": {}, "gamescope": {"enabled": True, "innerEnv": {"X": "TopSecret999"}}}
+            else:
+                res = {"executable": "run", "args": [], "cwd": ".", "env": {}, "unsetEnv": ["DROP_ME"], "gamescope": {"enabled": True, "width": 1280, "height": 720}}
+            print(json.dumps({"protocolVersion": 1, "ok": True, "result": res}))
+        else:
+            print(json.dumps({"protocolVersion": 1, "ok": False, "error": {"code": "unknown_hook", "message": "unsupported"}}))
+        """
+        try Data(adapterCode.utf8).write(to: adapterURL)
+
+        let runner = try GameAdapterRunner(
+            command: ["/usr/bin/python3", adapterURL.path],
+            manifestDir: tmp,
+            platform: "macos",
+            environment: "native",
+            timeoutMs: 5000,
+            supportedHooks: ["diagnose", "check_game_running", "build_launch_plan"]
+        )
+        XCTAssertNil(runner.invokeOptional(hook: "on_game_launched", dataDir: dataDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: callsFile.path))
+
+        XCTAssertNil(runner.invokeOptional(hook: "check_game_running", dataDir: dataDir.path))
+        XCTAssertNil(runner.invokeOptional(hook: "check_game_running", dataDir: dataDir.path))
+        let callLines = try String(contentsOf: callsFile, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(callLines.count, 1)
+
+        // 2. descendantPIDs returns an array safely for current process.
+        _ = GameAdapterRunner.descendantPIDs(of: ProcessInfo.processInfo.processIdentifier)
+
+        // 3. resolveMacOSBundleExecutable validates CFBundleExecutable and rejects traversal.
+        let appURL = tmp.appendingPathComponent("Test.app", isDirectory: true)
+        let macOSDir = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        let binURL = macOSDir.appendingPathComponent("TestBin")
+        try Data("#!/bin/sh\n".utf8).write(to: binURL)
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        let goodPlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>TestBin</string></dict></plist>"
+        try Data(goodPlist.utf8).write(to: plistURL)
+        XCTAssertEqual(RuntimeSession.resolveMacOSBundleExecutable(appURL)?.standardizedFileURL.path, binURL.standardizedFileURL.path)
+        try Data("<plist><broken".utf8).write(to: plistURL)
+        XCTAssertNil(RuntimeSession.resolveMacOSBundleExecutable(appURL))
+        try Data("#!/bin/sh\n".utf8).write(to: macOSDir.appendingPathComponent("OtherBin"))
+        let badPlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>../../bad</string></dict></plist>"
+        try Data(badPlist.utf8).write(to: plistURL)
+        XCTAssertNil(RuntimeSession.resolveMacOSBundleExecutable(appURL))
+
+        // 4. unsetEnv & gamescope parsing + secret-leak checks.
+        let root = repoRoot
+        let demoDir = root.appendingPathComponent("demo-game", isDirectory: true)
+        let stdURL = root.appendingPathComponent("core/std_controls.json")
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+        try session.setValue("access_token", value: "TopSecret999", save: true)
+        let plan = try session.assembleLaunchPlan(adapterRunner: runner, launchMode: "default")
+        XCTAssertEqual(plan.unsetEnv, ["DROP_ME"])
+        XCTAssertEqual(JsonValues.asBool(plan.gamescope?["enabled"]), true)
+        XCTAssertThrowsError(try session.assembleLaunchPlan(adapterRunner: runner, launchMode: "leak_unset"))
+        XCTAssertThrowsError(try session.assembleLaunchPlan(adapterRunner: runner, launchMode: "leak_gs"))
+
+        // 5. Problem report includes filtered diagnose output.
+        let report = ProblemReportGenerator.generate(
+            manifest: manifest,
+            dataDir: dataDir,
+            gameDir: gameDir,
+            extraSecrets: ["SECRET_TOK"],
+            adapterRunner: runner
+        )
+        XCTAssertTrue(report.contains("== Adapter Diagnostics =="))
+        XCTAssertTrue(report.contains("renderer: metal"))
+        XCTAssertFalse(report.contains("apiToken"))
+        XCTAssertFalse(report.contains("HIDDEN_TOK"))
+        XCTAssertFalse(report.contains("SECRET_TOK"))
+        XCTAssertTrue(report.contains("WARNING: Warmup needed"))
+        XCTAssertTrue(report.contains("--- GPU ---"))
+
+        // 6. Pre-launch rebuild stamp check.
+        var caps = manifest.capabilities
+        caps["recomp"] = [
+            "enabled": true,
+            "prepareBeforeLaunch": true,
+            "stampFile": "recomp.stamp",
+            "watchFiles": ["skyline_data.pak"],
+        ]
+        let recompManifest = ResolvedManifest(
+            manifestDir: manifest.manifestDir,
+            platform: manifest.platform,
+            environment: manifest.environment,
+            product: manifest.product,
+            capabilities: caps,
+            settingsSchema: manifest.settingsSchema,
+            adapter: manifest.adapter,
+            hostingOptions: manifest.hostingOptions,
+            tabs: manifest.tabs,
+            controlsById: manifest.controlsById,
+            uiStrings: manifest.uiStrings,
+            productName: manifest.productName,
+            productEyebrow: manifest.productEyebrow,
+            productSubtitle: manifest.productSubtitle,
+            productVersion: manifest.productVersion,
+            productIconURL: manifest.productIconURL,
+            editions: manifest.editions,
+            home: manifest.home,
+            hosting: manifest.hosting,
+            controllerPrompts: manifest.controllerPrompts,
+            productTheme: manifest.productTheme,
+            locale: manifest.locale,
+            availableLocales: manifest.availableLocales,
+            supportedControllerTypes: manifest.supportedControllerTypes,
+            controllerDefaultLayout: manifest.controllerDefaultLayout,
+            nintendoConfirmEast: manifest.nintendoConfirmEast
+        )
+        XCTAssertTrue(PreparationCoordinator.needsPreLaunchPrepare(manifest: recompManifest, dataDir: dataDir, gameDir: gameDir))
+        PreparationCoordinator.recordPreLaunchStamp(manifest: recompManifest, dataDir: dataDir, gameDir: gameDir)
+        XCTAssertFalse(PreparationCoordinator.needsPreLaunchPrepare(manifest: recompManifest, dataDir: dataDir, gameDir: gameDir))
+        try Data("v2-larger".utf8).write(to: pakURL)
+        XCTAssertTrue(PreparationCoordinator.needsPreLaunchPrepare(manifest: recompManifest, dataDir: dataDir, gameDir: gameDir))
+
+        // 7. RunningGameTracker play-instance lock & record lifecycle.
+        let lockFd = RunningGameTracker.tryAcquirePlayInstanceLock(dataDir: dataDir)
+        XCTAssertGreaterThanOrEqual(lockFd, 0)
+        XCTAssertEqual(RunningGameTracker.tryAcquirePlayInstanceLock(dataDir: dataDir), -1)
+        RunningGameTracker.releasePlayInstanceLock(lockFd)
+        let sleepProc = Process()
+        sleepProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleepProc.arguments = ["10"]
+        try sleepProc.run()
+        defer {
+            if sleepProc.isRunning {
+                sleepProc.terminate()
+                sleepProc.waitUntilExit()
+            }
+        }
+        let sleepPid = sleepProc.processIdentifier
+        RunningGameTracker.recordGameStarted(dataDir: dataDir, pid: sleepPid, exePath: "/bin/sleep", bundleId: "com.example.test")
+        XCTAssertEqual(RunningGameTracker.readRecordedBundleId(dataDir: dataDir), "com.example.test")
+        XCTAssertFalse(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: true, minScanIntervalSeconds: 0))
+        XCTAssertTrue(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: false, minScanIntervalSeconds: 0))
+        RunningGameTracker.recordGameStarted(dataDir: dataDir, pid: sleepPid, exePath: binURL.path, bundleId: "com.example.other")
+        XCTAssertFalse(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: false, minScanIntervalSeconds: 0))
+        RunningGameTracker.clearGameRecord(dataDir: dataDir, pid: sleepPid)
+        XCTAssertEqual(RunningGameTracker.readRecordedBundleId(dataDir: dataDir), "")
+    }
 }

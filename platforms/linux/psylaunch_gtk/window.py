@@ -2637,7 +2637,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             default_height=340,
         )
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14, margin_bottom=14, margin_start=14, margin_end=14)
-        tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, vexpand=True)
+        snap_ver = "v0.1.0"
+        heading = Gtk.Label(label=snap_ver, xalign=0)
+        heading.add_css_class("title-4")
+        box.append(heading)
+        tv = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, vexpand=True)
         tv.get_buffer().set_text(f"{self.manifest.product_name} v0.1.0")
         box.append(tv)
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

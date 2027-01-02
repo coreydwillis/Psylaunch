@@ -1414,7 +1414,9 @@ namespace Psylaunch.Shell
                 LayoutActivePage();
                 UpdateControllerHints();
             }
-            finally { ResumeLayout(false); }
+            finally { ResumeLayout(true); }
+            PerformLayout();
+            if (pageId == "home") _homePanel.LayoutChildren();
         }
 
         void UpdateControllerHints()

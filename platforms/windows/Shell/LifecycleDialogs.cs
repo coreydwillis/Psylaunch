@@ -40,17 +40,29 @@ namespace Psylaunch.Shell
                 AutoSize = false,
                 Bounds = new Rectangle(pad, pad, ClientSize.Width - pad * 2, Theme.S(28)),
             };
+            int notesTop = title.Bottom + Theme.S(10);
+            int notesH = Math.Max(Theme.S(100), ClientSize.Height - title.Bottom - Theme.S(76));
+            var notesCard = new RoundedPanel
+            {
+                Fill = Theme.Card,
+                Border = Theme.Border,
+                Radius = Theme.CardRadius,
+                Bounds = new Rectangle(pad, notesTop, ClientSize.Width - pad * 2, notesH),
+            };
             var notes = new TextBox
             {
                 Multiline = true,
                 ReadOnly = true,
+                BorderStyle = BorderStyle.None,
+                TabStop = false,
                 ScrollBars = ScrollBars.Vertical,
                 Text = (update.Notes ?? "").Replace("\n", "\r\n"),
                 BackColor = Theme.Card,
                 ForeColor = Theme.Text,
                 Font = Theme.Body,
-                Bounds = new Rectangle(pad, title.Bottom + Theme.S(10), ClientSize.Width - pad * 2, Math.Max(Theme.S(100), ClientSize.Height - title.Bottom - Theme.S(76))),
+                Bounds = new Rectangle(Theme.S(10), Theme.S(8), notesCard.Width - Theme.S(20), notesCard.Height - Theme.S(16)),
             };
+            notesCard.Controls.Add(notes);
             var btnClose = new FluentButton { Text = closeLabel, Accent = true };
             btnClose.Width = btnClose.IdealWidth(84);
             btnClose.Click += (s, e) => Close();
@@ -64,9 +76,10 @@ namespace Psylaunch.Shell
             btnOpen.SetBounds(btnClose.Left - Theme.S(8) - btnOpen.Width, by, btnOpen.Width, Theme.S(32));
 
             Controls.Add(title);
-            Controls.Add(notes);
+            Controls.Add(notesCard);
             Controls.Add(btnOpen);
             Controls.Add(btnClose);
+            Shown += (s, e) => { notes.SelectionLength = 0; btnClose.Focus(); };
         }
     }
 

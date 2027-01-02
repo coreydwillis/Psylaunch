@@ -1107,7 +1107,7 @@ def _open_rebind_dialog(
     on_changed: Callable[[], None],
     style_fn: Callable[[], str] | None = None,
 ) -> None:
-    dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=460, default_height=360)
+    dlg = Gtk.Window(title=binding.title, transient_for=parent_window, modal=True, default_width=560, default_height=360)
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
     rows_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
     rows_box.add_css_class("boxed-list")

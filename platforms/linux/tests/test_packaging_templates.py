@@ -79,6 +79,10 @@ class TestPackagingTemplates(unittest.TestCase):
         reusable = (ROOT / ".github" / "workflows" / "reusable-sync-consumer.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_call:", reusable)
         self.assertIn("--body-file", reusable)
+        rel_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", rel_yml)
+        self.assertIn('-R "$GITHUB_REPOSITORY"', rel_yml)
+        self.assertIn("--verify-tag", rel_yml)
 
 
 if __name__ == "__main__":

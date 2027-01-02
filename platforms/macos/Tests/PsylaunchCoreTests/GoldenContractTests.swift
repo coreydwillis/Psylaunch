@@ -2169,16 +2169,16 @@ final class GoldenContractTests: XCTestCase {
 
         let staleDest = td.appendingPathComponent("stale.dmg")
         try Data(repeating: 0x5A, count: 4096).write(to: staleDest)
-        let smallPayload = Data("short".utf8)
-        let expectedShortSha = SHA256.hash(data: smallPayload).map { String(format: "%02x", $0) }.joined()
+        let truncatePayload = Data("short".utf8)
+        let expectedShortSha = SHA256.hash(data: truncatePayload).map { String(format: "%02x", $0) }.joined()
         let (gotSha, gotSize, _) = try SelfUpdater.streamTrustedFile(
             url: "https://objects.githubusercontent.com/a/short.dmg",
             destURL: staleDest,
-            expectedSize: Int64(smallPayload.count),
-            fetcher: { u, _ in (smallPayload, u) }
+            expectedSize: Int64(truncatePayload.count),
+            fetcher: { u, _ in (truncatePayload, u) }
         )
-        XCTAssertEqual(gotSize, Int64(smallPayload.count))
+        XCTAssertEqual(gotSize, Int64(truncatePayload.count))
         XCTAssertEqual(gotSha, expectedShortSha)
-        XCTAssertEqual(try Data(contentsOf: staleDest), smallPayload)
+        XCTAssertEqual(try Data(contentsOf: staleDest), truncatePayload)
     }
 }

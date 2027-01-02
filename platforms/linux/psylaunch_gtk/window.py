@@ -28,6 +28,7 @@ from psylaunch_core import (  # noqa: E402
     DiscordJoinListener,
     FlatpakNoUpdateError,
     GameAdapterRunner,
+    InstallerCanceledError,
     PreparationCoordinator,
     PsyNetClient,
     PsyNetFiles,
@@ -44,7 +45,10 @@ from psylaunch_core import (  # noqa: E402
     check_for_updates_detailed,
     compute_players_online,
     detect_install_mode,
+    discover_game_installs,
+    discover_gog_installers,
     discover_psynet_server,
+    display_game_path,
     error_key_for_code,
     export_hosting_setup,
     extract_gog_installer,
@@ -54,6 +58,7 @@ from psylaunch_core import (  # noqa: E402
     format_players_online,
     format_psynet_status,
     generate_problem_report,
+    has_file_markers,
     import_hosting_setup,
     inspect_gog_installer,
     install_flatpak_update,
@@ -280,11 +285,27 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._last_psynet_status = ""
         self._edition_cache_dir: str | None = None
         self._edition_cache_val: Any = None
+        self._onboarding_box: Gtk.Box | None = None
+        self._discovered_installs: list[Any] = []
+        self._discovered_installers: list[Any] = []
+        self._extract_cancel_event: threading.Event | None = None
+        self._extract_in_progress = False
+        self._extract_dialog: Gtk.Window | None = None
+        self._choose_game_dialog: Gtk.Window | None = None
+        self._snapshots_dialog: Gtk.Window | None = None
 
         self._build_ui()
         self.connect("notify::is-active", self._on_active_changed)
         self.connect("close-request", self._on_close_request)
         self._refresh_all()
+        if not self._is_demo and not self._is_headless:
+            if self.session.json_store.recovered_from_corruption:
+                bak = self.session.json_store.corrupt_backup_path
+                bak_name = bak.name if bak is not None else ""
+                self._set_status(ui_text(self.ui, "ui.settings.recovered_corrupt", backup=bak_name))
+            elif self.session.legacy_config_imported_this_session:
+                msg = self.session.legacy_import_message or self.ui["ui.settings.legacy_imported"]
+                self._set_status(msg)
         if enable_pad_poll:
             self._pad_source = GLib.timeout_add(30, self._poll_controller)
 
@@ -549,6 +570,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             actions_group.add(arow)
             self._home_rows[row_spec.id] = (arow, row_spec)
         col.append(actions_group)
+
+        # First-run / missing-game onboarding card (shown only in live mode when game is missing)
+        self._onboarding_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
+        col.append(self._onboarding_box)
 
         # Game copy footer
         footer_group = Adw.PreferencesGroup()
@@ -1125,9 +1150,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def _refresh_all(self) -> None:
         ed = self._get_edition_verification()
         ready, status_title, status_sub = ed.ready, ed.title, ed.subtitle
+        if not self._is_demo and not self._is_headless and "<GAME_DIR>" in status_sub:
+            status_sub = status_sub.replace("<GAME_DIR>", display_game_path(self.session.game_dir))
         self.footer_row.set_title(status_title)
         self.footer_row.set_subtitle(status_sub)
         self.footer_row.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION], [status_title, status_sub])
+        self._refresh_onboarding_card(ready)
 
         cur_page = self.stack.get_visible_child_name() or "home"
         first_vis = None
@@ -1522,6 +1550,20 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._on_generate_problem_report()
         elif binding.builtin_action == "check_for_updates":
             self._on_check_for_updates()
+        elif binding.builtin_action == "create_snapshot":
+            snap_cap = self.manifest.capabilities.get("snapshots")
+            if not isinstance(snap_cap, dict) or snap_cap.get("enabled") is not True:
+                return
+            try:
+                info = self.session.create_snapshot()
+                self._set_status(ui_text(self.ui, "ui.snapshots.created", id=info.id))
+            except Exception as exc:
+                self._set_status(ui_text(self.ui, "ui.snapshots.failed", reason=str(exc)))
+        elif binding.builtin_action == "manage_snapshots":
+            snap_cap = self.manifest.capabilities.get("snapshots")
+            if not isinstance(snap_cap, dict) or snap_cap.get("enabled") is not True:
+                return
+            self._open_snapshots_dialog()
         elif binding.builtin_action == "open_link":
             links = self.manifest.product.get("links") or {}
             target = links.get(binding.link_key, "") if binding.link_key else ""
@@ -1548,24 +1590,261 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             elif not res.ok:
                 self._set_status(res.error_message or "")
 
+    def _clear_box(self, box: Gtk.Box) -> None:
+        child = box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            box.remove(child)
+            child = nxt
+
+    def _merged_known_installs(self, *, include_demo_placeholder: bool = False) -> list[dict[str, str]]:
+        if include_demo_placeholder:
+            return [{"path": "<GAME_DIR>", "source": "steam", "label": self.manifest.product_name}]
+        out: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        def _add(path_str: str, source: str, label: str) -> None:
+            cleaned = str(path_str or "").strip()
+            if not cleaned or cleaned in seen:
+                return
+            seen.add(cleaned)
+            out.append({"path": cleaned, "source": source or "native", "label": label or ""})
+
+        active = str(self.session.game_dir)
+        if active and has_file_markers(self.session.game_dir, self.manifest)[0]:
+            src = "native"
+            lbl = ""
+            for ki in self.session.launcher_state.known_installs:
+                if ki.get("path") == active:
+                    src = ki.get("source") or "native"
+                    lbl = ki.get("label") or ""
+                    break
+            _add(active, src, lbl)
+
+        for cand in self._discovered_installs:
+            _add(str(cand.path), cand.source, cand.label)
+
+        for ki in self.session.launcher_state.known_installs:
+            kp = str(ki.get("path") or "").strip()
+            if kp and has_file_markers(Path(kp), self.manifest)[0]:
+                _add(kp, ki.get("source") or "native", ki.get("label") or "")
+
+        return out
+
+    def _refresh_onboarding_card(self, ready: bool) -> None:
+        box = self._onboarding_box
+        if box is None:
+            return
+        if self._is_demo or self._is_headless or ready:
+            box.set_visible(False)
+            return
+        self._clear_box(box)
+        installer_enabled = self.manifest.capability_enabled("installer")
+        sub_key = "ui.onboarding.subtitle_installer" if installer_enabled else "ui.onboarding.subtitle_folder"
+        group = Adw.PreferencesGroup(title=self.ui["ui.onboarding.title"], description=self.ui[sub_key])
+        box.append(group)
+
+        installs = self._merged_known_installs()
+        if installs:
+            inst_group = Adw.PreferencesGroup(title=self.ui["ui.onboarding.detected_installs"])
+            for item in installs:
+                ipath = item["path"]
+                disp = display_game_path(ipath)
+                src = item.get("source") or "native"
+                arow = Adw.ActionRow(title=disp, subtitle=src, title_lines=0, subtitle_lines=0, use_markup=False)
+                btn_use = Gtk.Button(label=self.ui["ui.onboarding.use_copy"], valign=Gtk.Align.CENTER)
+                btn_use.connect("clicked", lambda _b, p=ipath: (self.session.set_game_dir(Path(p)), self._invalidate_edition_cache(), self._refresh_all()))
+                arow.add_suffix(btn_use)
+                inst_group.add(arow)
+            box.append(inst_group)
+
+        if installer_enabled and self._discovered_installers:
+            gog_group = Adw.PreferencesGroup(title=self.ui["ui.onboarding.detected_installers"])
+            for info in self._discovered_installers:
+                if info.installer_exe is None:
+                    continue
+                exe_path = info.installer_exe
+                arow = Adw.ActionRow(
+                    title=exe_path.name,
+                    subtitle=display_game_path(exe_path.parent),
+                    title_lines=0,
+                    subtitle_lines=0,
+                    use_markup=False,
+                )
+                btn_unpack = Gtk.Button(label=self.ui["ui.onboarding.unpack_installer"], valign=Gtk.Align.CENTER)
+                btn_unpack.connect("clicked", lambda _b, p=exe_path: self._handle_selected_source(p))
+                arow.add_suffix(btn_unpack)
+                gog_group.add(arow)
+            box.append(gog_group)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_folder = Gtk.Button(label=self.ui["ui.installer.choose_folder"])
+        btn_folder.add_css_class("suggested-action")
+        btn_folder.connect("clicked", lambda _b: self._pick_game_folder(self))
+        actions.append(btn_folder)
+        if installer_enabled:
+            btn_inst = Gtk.Button(label=self.ui["ui.installer.choose_installer"])
+            btn_inst.connect("clicked", lambda _b: self._pick_gog_installer(self))
+            actions.append(btn_inst)
+        btn_scan = Gtk.Button(label=self.ui["ui.onboarding.rescan"])
+        btn_scan.connect("clicked", lambda _b: self._start_onboarding_scan())
+        actions.append(btn_scan)
+        box.append(actions)
+        box.set_visible(True)
+
+    def _start_onboarding_scan(self, *, on_done: Any = None) -> None:
+        if self._is_demo or self._is_headless:
+            if on_done is not None:
+                on_done()
+            return
+        manifest = self.manifest
+        runner = self.runner
+        data_dir = self.session.data_dir
+        installer_enabled = manifest.capability_enabled("installer")
+
+        def _worker() -> None:
+            found = discover_game_installs(manifest, adapter_runner=runner, data_dir=data_dir)
+            installers = discover_gog_installers(manifest) if installer_enabled else []
+
+            def _apply() -> bool:
+                self._discovered_installs = list(found)
+                self._discovered_installers = list(installers)
+                for cand in found:
+                    self.session.launcher_state.add_known_install(str(cand.path), source=cand.source, label=cand.label, save=False)
+                if found:
+                    self.session.launcher_state.save()
+                self._refresh_all()
+                if on_done is not None:
+                    on_done()
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _pick_game_folder(self, parent: Gtk.Window) -> None:
+        fd = Gtk.FileDialog(title=self.ui["ui.installer.choose_folder"])
+
+        def _done(d, res) -> None:
+            try:
+                gf = d.select_folder_finish(res)
+            except GLib.Error:
+                return
+            if gf is not None and gf.get_path():
+                self._handle_selected_source(Path(gf.get_path()))
+
+        fd.select_folder(parent, None, _done)
+
+    def _pick_gog_installer(self, parent: Gtk.Window) -> None:
+        fd = Gtk.FileDialog(title=self.ui["ui.installer.choose_installer"])
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        exe_filter = Gtk.FileFilter()
+        exe_filter.set_name(self.ui["ui.installer.filter_exe"])
+        exe_filter.add_pattern("*.exe")
+        exe_filter.add_pattern("*.EXE")
+        filters.append(exe_filter)
+        all_filter = Gtk.FileFilter()
+        all_filter.set_name(self.ui["ui.installer.filter_all"])
+        all_filter.add_pattern("*")
+        filters.append(all_filter)
+        fd.set_filters(filters)
+        fd.set_default_filter(exe_filter)
+
+        def _done(d, res) -> None:
+            try:
+                gf = d.open_finish(res)
+            except GLib.Error:
+                return
+            if gf is not None and gf.get_path():
+                self._handle_selected_source(Path(gf.get_path()))
+
+        fd.open(parent, None, _done)
+
     def _handle_selected_source(self, picked: Path) -> None:
         gog = inspect_gog_installer(picked, self.manifest)
         if gog.found:
             if not gog.complete:
                 missing = ", ".join(gog.missing_parts)
-                self._set_status(f"{self.ui["ui.installer.missing_parts"]}: {missing}")
+                self._set_status(f"{self.ui['ui.installer.missing_parts']}: {missing}")
                 return
+            if self._extract_in_progress:
+                return
+            self._extract_in_progress = True
+            cancel_ev = threading.Event()
+            self._extract_cancel_event = cancel_ev
             self._set_status(self.ui["ui.installer.extracting"])
+
+            dlg = Gtk.Window(
+                title=self.ui["ui.home.choose_game"],
+                transient_for=self,
+                modal=True,
+                default_width=440,
+            )
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+            msg_lbl = Gtk.Label(label=self.ui["ui.installer.extracting"], xalign=0.0, wrap=True)
+            pb = Gtk.ProgressBar(fraction=0.05)
+            btn_cancel = Gtk.Button(label=self.ui["ui.prep.cancel"], halign=Gtk.Align.END)
+            btn_cancel.connect("clicked", lambda _b: cancel_ev.set())
+            box.append(msg_lbl)
+            box.append(pb)
+            box.append(btn_cancel)
+            dlg.set_child(box)
+            self._extract_dialog = dlg
+            dlg.present()
+
+            def _on_progress(frac: float, text: str) -> None:
+                def _upd() -> bool:
+                    pb.set_fraction(max(0.0, min(1.0, frac)))
+                    msg_lbl.set_label(text)
+                    self._set_status(text)
+                    return False
+
+                GLib.idle_add(_upd)
 
             def _extract() -> None:
                 try:
-                    dest = extract_gog_installer(picked, self.manifest, platform_name="linux")
+                    dest = extract_gog_installer(
+                        picked,
+                        self.manifest,
+                        platform_name="linux",
+                        on_progress=_on_progress,
+                        cancel_event=cancel_ev,
+                    )
+                except InstallerCanceledError:
+                    def _canceled() -> bool:
+                        self._extract_in_progress = False
+                        self._extract_cancel_event = None
+                        if self._extract_dialog is not None:
+                            self._extract_dialog.close()
+                            self._extract_dialog = None
+                        self._set_status(self.ui["ui.installer.canceled"])
+                        return False
+
+                    GLib.idle_add(_canceled)
+                    return
                 except Exception as exc:
-                    GLib.idle_add(self._set_status, str(exc))
+                    err_text = str(exc)
+
+                    def _failed() -> bool:
+                        self._extract_in_progress = False
+                        self._extract_cancel_event = None
+                        if self._extract_dialog is not None:
+                            self._extract_dialog.close()
+                            self._extract_dialog = None
+                        self._set_status(err_text)
+                        return False
+
+                    GLib.idle_add(_failed)
                     return
 
                 def _done() -> bool:
+                    self._extract_in_progress = False
+                    self._extract_cancel_event = None
+                    if self._extract_dialog is not None:
+                        self._extract_dialog.close()
+                        self._extract_dialog = None
                     self.session.set_game_dir(dest)
+                    self._invalidate_edition_cache()
                     self._set_status(self.ui["ui.installer.complete"])
                     self._refresh_all()
                     return False
@@ -1578,6 +1857,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         probe_target = picked.parent if picked.is_file() else picked
         resolved = resolve_chosen_game_dir(probe_target, self.manifest)
         self.session.set_game_dir(resolved if resolved is not None else probe_target)
+        self._invalidate_edition_cache()
         self._refresh_all()
 
     def _on_file_dropped(self, _target, value, _x, _y) -> bool:
@@ -1586,67 +1866,210 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return True
         return False
 
-    def _on_choose_game(self, _btn) -> None:
+    def _open_choose_game_dialog(self, *, snapshot_demo: bool = False) -> Gtk.Window:
+        if not snapshot_demo and self._choose_game_dialog is not None:
+            self._choose_game_dialog.close()
+            self._choose_game_dialog = None
         dlg = Gtk.Window(
             title=self.ui["ui.home.choose_game"],
             transient_for=self,
             modal=True,
-            default_width=360,
+            default_width=460,
         )
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        installer_enabled = self.manifest.capability_enabled("installer")
+        active_path = "<GAME_DIR>" if snapshot_demo else str(self.session.game_dir)
+        active_ready = True if snapshot_demo else self._get_edition_verification().ready
 
-        def _pick_folder(_b) -> None:
-            dlg.close()
-            fd = Gtk.FileDialog(title=self.ui["ui.installer.choose_folder"])
+        installs = self._merged_known_installs(include_demo_placeholder=snapshot_demo)
+        if installs:
+            lbl_inst = Gtk.Label(label=self.ui["ui.onboarding.detected_installs"], xalign=0.0, wrap=True)
+            lbl_inst.add_css_class("heading")
+            root.append(lbl_inst)
+            list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            for item in installs:
+                ipath = item["path"]
+                is_active = active_ready and ipath == active_path
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                tcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+                p_lbl = Gtk.Label(label=ipath if snapshot_demo else display_game_path(ipath), xalign=0.0, wrap=True)
+                s_lbl = Gtk.Label(label=item.get("source") or "native", xalign=0.0, wrap=True)
+                s_lbl.add_css_class("caption")
+                s_lbl.add_css_class("dim-label")
+                tcol.append(p_lbl)
+                tcol.append(s_lbl)
+                row.append(tcol)
+                if is_active:
+                    badge = Gtk.Label(label=self.ui["ui.onboarding.active_copy"], valign=Gtk.Align.CENTER)
+                    badge.add_css_class("psylaunch-badge")
+                    row.append(badge)
+                else:
+                    btn_use = Gtk.Button(label=self.ui["ui.onboarding.use_copy"], valign=Gtk.Align.CENTER)
+                    btn_use.connect(
+                        "clicked",
+                        lambda _b, p=ipath: (
+                            self.session.set_game_dir(Path(p)),
+                            self._invalidate_edition_cache(),
+                            self._refresh_all(),
+                            dlg.close(),
+                        ),
+                    )
+                    row.append(btn_use)
+                list_box.append(row)
+            if snapshot_demo:
+                root.append(list_box)
+            else:
+                scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=180, propagate_natural_height=True)
+                scroll.set_child(list_box)
+                root.append(scroll)
 
-            def _done(d, res) -> None:
-                try:
-                    gf = d.select_folder_finish(res)
-                except GLib.Error:
-                    return
-                if gf is not None and gf.get_path():
-                    self._handle_selected_source(Path(gf.get_path()))
+        runtimes = list(self.manifest.installer_runtimes)
+        if len(runtimes) >= 2:
+            rt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            rt_lbl = Gtk.Label(label=self.ui["ui.onboarding.runtime_label"], xalign=0.0, hexpand=True)
+            rt_model = Gtk.StringList.new([r.label for r in runtimes])
+            dd = Gtk.DropDown(model=rt_model)
+            cur_rt = self.session.launcher_state.preferred_runtime
+            sel_idx = next((i for i, r in enumerate(runtimes) if str(r.value) == cur_rt), 0)
+            dd.set_selected(sel_idx)
 
-            fd.select_folder(self, None, _done)
+            def _on_rt_changed(widget, _pspec) -> None:
+                pos = int(widget.get_selected())
+                if 0 <= pos < len(runtimes):
+                    self.session.launcher_state.set_preferred_runtime(str(runtimes[pos].value))
 
-        def _pick_installer(_b) -> None:
-            dlg.close()
-            fd = Gtk.FileDialog(title=self.ui["ui.installer.choose_installer"])
-            filters = Gio.ListStore.new(Gtk.FileFilter)
-            exe_filter = Gtk.FileFilter()
-            exe_filter.set_name(self.ui["ui.installer.filter_exe"])
-            exe_filter.add_pattern("*.exe")
-            exe_filter.add_pattern("*.EXE")
-            filters.append(exe_filter)
-            all_filter = Gtk.FileFilter()
-            all_filter.set_name(self.ui["ui.installer.filter_all"])
-            all_filter.add_pattern("*")
-            filters.append(all_filter)
-            fd.set_filters(filters)
-            fd.set_default_filter(exe_filter)
+            dd.connect("notify::selected", _on_rt_changed)
+            rt_row.append(rt_lbl)
+            rt_row.append(dd)
+            root.append(rt_row)
 
-            def _done(d, res) -> None:
-                try:
-                    gf = d.open_finish(res)
-                except GLib.Error:
-                    return
-                if gf is not None and gf.get_path():
-                    self._handle_selected_source(Path(gf.get_path()))
+        if not snapshot_demo and installer_enabled and self._discovered_installers:
+            lbl_gog = Gtk.Label(label=self.ui["ui.onboarding.detected_installers"], xalign=0.0, wrap=True)
+            lbl_gog.add_css_class("heading")
+            root.append(lbl_gog)
+            gog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            for info in self._discovered_installers:
+                if info.installer_exe is None:
+                    continue
+                exe_path = info.installer_exe
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                tcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+                tcol.append(Gtk.Label(label=exe_path.name, xalign=0.0, wrap=True))
+                sub = Gtk.Label(label=display_game_path(exe_path.parent), xalign=0.0, wrap=True)
+                sub.add_css_class("caption")
+                sub.add_css_class("dim-label")
+                tcol.append(sub)
+                row.append(tcol)
+                btn_u = Gtk.Button(label=self.ui["ui.onboarding.unpack_installer"], valign=Gtk.Align.CENTER)
+                btn_u.connect("clicked", lambda _b, p=exe_path: (dlg.close(), self._handle_selected_source(p)))
+                row.append(btn_u)
+                gog_box.append(row)
+            root.append(gog_box)
 
-            fd.open(self, None, _done)
-
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_folder = Gtk.Button(label=self.ui["ui.installer.choose_folder"])
         btn_folder.add_css_class("suggested-action")
-        btn_folder.connect("clicked", _pick_folder)
-        btn_inst = Gtk.Button(label=self.ui["ui.installer.choose_installer"])
-        btn_inst.connect("clicked", _pick_installer)
-        btn_cancel = Gtk.Button(label=self.ui["ui.prep.cancel"])
-        btn_cancel.connect("clicked", lambda _b: dlg.close())
-        box.append(btn_folder)
-        box.append(btn_inst)
-        box.append(btn_cancel)
-        dlg.set_child(box)
+        if not snapshot_demo:
+            btn_folder.connect("clicked", lambda _b: (dlg.close(), self._pick_game_folder(self)))
+        btn_row.append(btn_folder)
+        if installer_enabled:
+            btn_inst = Gtk.Button(label=self.ui["ui.installer.choose_installer"])
+            if not snapshot_demo:
+                btn_inst.connect("clicked", lambda _b: (dlg.close(), self._pick_gog_installer(self)))
+            btn_row.append(btn_inst)
+        spacer = Gtk.Box(hexpand=True)
+        btn_row.append(spacer)
+        btn_close = Gtk.Button(label=self.ui["ui.prep.close"])
+        if not snapshot_demo:
+            btn_close.connect("clicked", lambda _b: dlg.close())
+        btn_row.append(btn_close)
+        root.append(btn_row)
+        dlg.set_child(root)
+        if not snapshot_demo:
+            self._choose_game_dialog = dlg
         dlg.present()
+        return dlg
+
+    def _on_choose_game(self, _btn) -> None:
+        self._open_choose_game_dialog(snapshot_demo=False)
+
+    def _open_snapshots_dialog(self) -> Gtk.Window:
+        if self._snapshots_dialog is not None:
+            self._snapshots_dialog.close()
+            self._snapshots_dialog = None
+        dlg = Gtk.Window(
+            title=self.ui["ui.snapshots.title"],
+            transient_for=self,
+            modal=True,
+            default_width=520,
+        )
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=260, propagate_natural_height=True)
+        scroll.set_child(list_box)
+        root.append(scroll)
+
+        def _populate() -> None:
+            self._clear_box(list_box)
+            snaps = self.session.list_snapshots()
+            if not snaps:
+                lbl = Gtk.Label(label=self.ui["ui.snapshots.empty"], xalign=0.0, wrap=True)
+                lbl.add_css_class("dim-label")
+                list_box.append(lbl)
+                return
+            for s in snaps:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                summary = ui_text(self.ui, "ui.snapshots.item_summary", date=s.created_at_utc, count=str(s.file_count))
+                lbl = Gtk.Label(label=summary, xalign=0.0, wrap=True, hexpand=True)
+                row.append(lbl)
+                btn_res = Gtk.Button(label=self.ui["ui.snapshots.restore"], valign=Gtk.Align.CENTER)
+                btn_res.connect("clicked", lambda _b, sid=s.id: _do_restore(sid))
+                btn_del = Gtk.Button(label=self.ui["ui.snapshots.delete"], valign=Gtk.Align.CENTER)
+                btn_del.connect("clicked", lambda _b, sid=s.id: _do_delete(sid))
+                row.append(btn_res)
+                row.append(btn_del)
+                list_box.append(row)
+
+        def _do_create(_b=None) -> None:
+            try:
+                info = self.session.create_snapshot()
+                self._set_status(ui_text(self.ui, "ui.snapshots.created", id=info.id))
+                _populate()
+            except Exception as exc:
+                self._set_status(ui_text(self.ui, "ui.snapshots.failed", reason=str(exc)))
+
+        def _do_restore(sid: str) -> None:
+            try:
+                info = self.session.restore_snapshot(sid)
+                self._invalidate_edition_cache()
+                self._refresh_all()
+                self._set_status(ui_text(self.ui, "ui.snapshots.restored", id=info.id))
+            except Exception as exc:
+                self._set_status(ui_text(self.ui, "ui.snapshots.failed", reason=str(exc)))
+
+        def _do_delete(sid: str) -> None:
+            try:
+                self.session.delete_snapshot(sid)
+                self._set_status(ui_text(self.ui, "ui.snapshots.deleted", id=sid))
+                _populate()
+            except Exception as exc:
+                self._set_status(ui_text(self.ui, "ui.snapshots.failed", reason=str(exc)))
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_create = Gtk.Button(label=self.ui["ui.snapshots.create"])
+        btn_create.add_css_class("suggested-action")
+        btn_create.connect("clicked", _do_create)
+        btn_row.append(btn_create)
+        btn_row.append(Gtk.Box(hexpand=True))
+        btn_close = Gtk.Button(label=self.ui["ui.prep.close"])
+        btn_close.connect("clicked", lambda _b: dlg.close())
+        btn_row.append(btn_close)
+        root.append(btn_row)
+        _populate()
+        dlg.set_child(root)
+        self._snapshots_dialog = dlg
+        dlg.present()
+        return dlg
 
     def _on_generate_problem_report(self) -> None:
         ed = self._get_edition_verification()
@@ -3014,18 +3437,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return _open_rebind_dialog(self, binding, self.ui, lambda: None)
 
         if dlg_name == "choose-game":
-            dlg = Gtk.Window(
-                title=self.ui["ui.home.choose_game"],
-                transient_for=self,
-                modal=True,
-                default_width=400,
-            )
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
-            box.append(Gtk.Button(label=self.ui["ui.installer.choose_folder"]))
-            box.append(Gtk.Button(label=self.ui["ui.installer.choose_installer"]))
-            dlg.set_child(box)
-            dlg.present()
-            return dlg
+            return self._open_choose_game_dialog(snapshot_demo=True)
 
         if dlg_name == "prep":
             dlg = Gtk.Window(
@@ -3252,28 +3664,26 @@ class PsylaunchApp(Adw.Application):
                 win._on_check_for_updates(quiet=True)
             if not self.session.launcher_state.game_dir and not self.session.game_dir.is_dir():
                 def _discover_worker() -> None:
-                    from psylaunch_core import discover_game_installs
-
+                    installer_enabled = self.session.manifest.capability_enabled("installer")
                     verified = discover_game_installs(self.session.manifest, adapter_runner=self.runner, data_dir=self.session.data_dir)
+                    installers = discover_gog_installers(self.session.manifest) if installer_enabled else []
 
                     def _apply_found() -> bool:
+                        win._discovered_installs = list(verified)
+                        win._discovered_installers = list(installers)
+                        for cand in verified:
+                            win.session.launcher_state.add_known_install(str(cand.path), source=cand.source, label=cand.label, save=False)
+                        if verified:
+                            win.session.launcher_state.save()
                         if len(verified) == 1:
                             win.session.set_game_dir(verified[0].path)
+                            win._invalidate_edition_cache()
                             win._refresh_all()
                         elif len(verified) > 1:
-                            dlg = Gtk.Window(
-                                title=win.ui["ui.home.choose_game"],
-                                transient_for=win,
-                                modal=True,
-                                default_width=460,
-                            )
-                            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
-                            for cand in verified:
-                                btn = Gtk.Button(label=str(cand.path))
-                                btn.connect("clicked", lambda _b, p=cand.path: (win.session.set_game_dir(p), win._refresh_all(), dlg.close()))
-                                box.append(btn)
-                            dlg.set_child(box)
-                            dlg.present()
+                            win._refresh_all()
+                            win._open_choose_game_dialog(snapshot_demo=False)
+                        else:
+                            win._refresh_all()
                         return False
 
                     GLib.idle_add(_apply_found)

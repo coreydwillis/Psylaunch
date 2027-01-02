@@ -451,6 +451,7 @@ public struct ResolvedManifest {
     public let controllerDefaultLayout: String
     public let nintendoConfirmEast: Bool
     public var radialWheelTheme: RadialWheelTheme = RadialWheelTheme()
+    public var installerRuntimes: [ChoiceOption] = []
 
     public func capabilityEnabled(_ name: String) -> Bool {
         if name == "controller_xbox" {
@@ -1113,6 +1114,23 @@ public enum ManifestLoader {
         let controllerDefaultLayout = ["auto", "xbox", "playstation", "nintendo"].contains(rawDefLayout) ? rawDefLayout : "auto"
         let nintendoConfirmEast = ((controllerCap["nintendoConfirmStyle"] as? String) ?? "east").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "south"
 
+        let installerCap = (capabilities["installer"] as? [String: Any]) ?? [:]
+        var installerRuntimes: [ChoiceOption] = []
+        if let rawRuntimes = installerCap["runtimes"] as? [[String: Any]] {
+            for rt in rawRuntimes {
+                guard matchesContext(rt, platform: platform, environment: environment) else { continue }
+                let rtId = ((rt["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rtId.isEmpty else { continue }
+                let lbl: String
+                if let lk = rt["labelKey"] as? String, !lk.isEmpty {
+                    lbl = stringEntry(lk, strings: strings, stdStrings: stdStrings, allowStdFallback: false).0
+                } else {
+                    lbl = rtId
+                }
+                installerRuntimes.append(ChoiceOption(value: rtId, label: lbl))
+            }
+        }
+
         var productTheme: [String: String] = [:]
         if let rawTheme = product["theme"] as? [String: String] {
             productTheme = rawTheme
@@ -1145,7 +1163,8 @@ public enum ManifestLoader {
             supportedControllerTypes: supportedControllerTypes,
             controllerDefaultLayout: controllerDefaultLayout,
             nintendoConfirmEast: nintendoConfirmEast,
-            radialWheelTheme: RadialWheelTheme.load(manifestDir: root, stdCatalogURL: stdCatalogURL)
+            radialWheelTheme: RadialWheelTheme.load(manifestDir: root, stdCatalogURL: stdCatalogURL),
+            installerRuntimes: installerRuntimes
         )
     }
 

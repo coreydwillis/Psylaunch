@@ -465,9 +465,11 @@ def build_control_widget(
 
         def _refresh(val: Any) -> None:
             if (val is None or val == "") and binding.builtin_action == "choose_game_folder":
-                sub = str(session.game_dir) if game_ready_fn() else binding.subtitle
+                from psylaunch_core.installer import display_game_path
+                sub = display_game_path(session.game_dir) if game_ready_fn() else binding.subtitle
             else:
-                sub = str(val) if val else binding.subtitle
+                from psylaunch_core.installer import display_game_path
+                sub = display_game_path(str(val)) if val and binding.builtin_action == "choose_game_folder" else (str(val) if val else binding.subtitle)
             row.set_subtitle(sub)
 
         return RenderedControl(binding, row, btn_browse, _refresh, ui, session.data_dir, lambda: session.game_dir, game_ready_fn)

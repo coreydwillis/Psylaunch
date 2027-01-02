@@ -68,15 +68,44 @@ public final class JsonStoreDriver {
     public let url: URL
     public let targetVersion: Int
     public let migrations: [[String: Any]]
+    public let recoverCorrupt: Bool
+    public private(set) var recoveredFromCorruption: Bool = false
+    public private(set) var corruptBackupURL: URL? = nil
     public private(set) var data: [String: Any]
     private var ephemeral: [String: Any] = [:]
 
-    public init(url: URL, targetVersion: Int = 1, migrations: [[String: Any]] = []) throws {
+    public init(url: URL, targetVersion: Int = 1, migrations: [[String: Any]] = [], recoverCorrupt: Bool = false) throws {
         self.url = url
         self.targetVersion = max(1, targetVersion)
         self.migrations = migrations
+        self.recoverCorrupt = recoverCorrupt
         self.data = ["schemaVersion": max(1, targetVersion)]
         try load()
+    }
+
+    private func backupAndRecover() throws {
+        let fm = FileManager.default
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        fmt.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let stamp = fmt.string(from: Date())
+        let dir = url.deletingLastPathComponent()
+        var backup = dir.appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp).bak")
+        var idx = 1
+        while fm.fileExists(atPath: backup.path) {
+            backup = dir.appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp)-\(idx).bak")
+            idx += 1
+        }
+        do {
+            try fm.moveItem(at: url, to: backup)
+        } catch {
+            try fm.copyItem(at: url, to: backup)
+        }
+        data = ["schemaVersion": targetVersion]
+        recoveredFromCorruption = true
+        corruptBackupURL = backup
+        try save()
     }
 
     private static func parseSchemaVersion(_ input: [String: Any]) throws -> Int {
@@ -147,10 +176,33 @@ public final class JsonStoreDriver {
             return
         }
         let raw = try Data(contentsOf: url)
-        guard let obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-            throw ManifestError("\(url.path): settings store root must be a JSON object")
+        let obj: [String: Any]
+        do {
+            guard let parsed = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+                if recoverCorrupt {
+                    try backupAndRecover()
+                    return
+                }
+                throw ManifestError("\(url.path): settings store root must be a JSON object")
+            }
+            obj = parsed
+        } catch {
+            if recoverCorrupt && !(error is ManifestError) {
+                try backupAndRecover()
+                return
+            }
+            throw error
         }
-        let origVersion = try Self.parseSchemaVersion(obj)
+        let origVersion: Int
+        do {
+            origVersion = try Self.parseSchemaVersion(obj)
+        } catch {
+            if recoverCorrupt {
+                try backupAndRecover()
+                return
+            }
+            throw error
+        }
         data = try Self.applyMigrations(obj, targetVersion: targetVersion, migrations: migrations)
         if origVersion < targetVersion {
             try save()
@@ -370,6 +422,7 @@ public final class IniDriver {
 }
 
 public final class LauncherState {
+    public static let maxKnownInstalls = 16
     public let url: URL
     public private(set) var gameDir: String = ""
     public private(set) var appearance: String = "system"
@@ -380,6 +433,9 @@ public final class LauncherState {
     public private(set) var dismissedUpdateTag: String = ""
     public private(set) var updateEtag: String = ""
     public private(set) var updateRateLimitResetUtc: String = ""
+    public private(set) var knownInstalls: [[String: String]] = []
+    public private(set) var preferredRuntime: String = ""
+    public private(set) var legacyConfigImported: Bool = false
 
     public static func defaultUpdateChannel(productVersion: String?) -> String {
         let low = (productVersion ?? "").lowercased()
@@ -411,6 +467,27 @@ public final class LauncherState {
         if let du = raw["dismissedUpdateTag"] as? String { dismissedUpdateTag = du.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let ue = raw["updateEtag"] as? String { updateEtag = ue.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let ur = raw["updateRateLimitResetUtc"] as? String { updateRateLimitResetUtc = ur.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let ki = raw["knownInstalls"] as? [[String: Any]] {
+            var parsed: [[String: String]] = []
+            var seen = Set<String>()
+            for item in ki {
+                let ip = ((item["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if ip.isEmpty || !seen.insert(ip).inserted { continue }
+                parsed.append([
+                    "path": ip,
+                    "source": (item["source"] as? String) ?? "native",
+                    "label": (item["label"] as? String) ?? "",
+                ])
+                if parsed.count >= Self.maxKnownInstalls { break }
+            }
+            knownInstalls = parsed
+        }
+        if let pr = raw["preferredRuntime"] as? String {
+            preferredRuntime = pr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let lci = JsonValues.asBool(raw["legacyConfigImported"]) {
+            legacyConfigImported = lci
+        }
     }
 
     public func save() throws {
@@ -425,14 +502,61 @@ public final class LauncherState {
             "dismissedUpdateTag": dismissedUpdateTag,
             "updateEtag": updateEtag,
             "updateRateLimitResetUtc": updateRateLimitResetUtc,
+            "knownInstalls": knownInstalls,
+            "preferredRuntime": preferredRuntime,
+            "legacyConfigImported": legacyConfigImported,
         ]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         let text = String(decoding: data, as: UTF8.self) + "\n"
         try AtomicFiles.writeText(text, to: url)
     }
 
+    public func addKnownInstall(_ path: String, source: String = "native", label: String = "", save: Bool = true) {
+        let cleaned = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        var srcVal = source.isEmpty ? "native" : source
+        var lblVal = label
+        if let existing = knownInstalls.first(where: { $0["path"] == cleaned }) {
+            let exSrc = existing["source"] ?? ""
+            let exLbl = existing["label"] ?? ""
+            if (srcVal.isEmpty || srcVal == "native") && !exSrc.isEmpty && exSrc != "native" {
+                srcVal = exSrc
+            }
+            if lblVal.isEmpty && !exLbl.isEmpty {
+                lblVal = exLbl
+            }
+        }
+        knownInstalls.removeAll { $0["path"] == cleaned }
+        knownInstalls.insert(["path": cleaned, "source": srcVal, "label": lblVal], at: 0)
+        if knownInstalls.count > Self.maxKnownInstalls {
+            knownInstalls = Array(knownInstalls.prefix(Self.maxKnownInstalls))
+        }
+        if save { try? self.save() }
+    }
+
+    public func removeKnownInstall(_ path: String, save: Bool = true) {
+        let cleaned = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let before = knownInstalls.count
+        knownInstalls.removeAll { $0["path"] == cleaned }
+        if save && knownInstalls.count != before { try? self.save() }
+    }
+
+    public func setPreferredRuntime(_ runtimeId: String, save: Bool = true) {
+        preferredRuntime = runtimeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if save { try? self.save() }
+    }
+
+    public func setLegacyConfigImported(_ imported: Bool, save: Bool = true) {
+        legacyConfigImported = imported
+        if save { try? self.save() }
+    }
+
     public func setGameDir(_ path: String, save: Bool = true) {
         gameDir = path
+        var isDir: ObjCBool = false
+        if !path.isEmpty && FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue {
+            addKnownInstall(path, source: "native", label: "", save: false)
+        }
         if save { try? self.save() }
     }
 
@@ -618,25 +742,118 @@ public enum DisplayModes {
     }
 }
 
+public final class RegistryConfigDriver {
+    public let url: URL
+    public private(set) var values: [String: Any] = [:]
+
+    public init(url: URL) {
+        self.url = url
+        load()
+    }
+
+    public static func canonicalKey(hive: String, view: String, key: String, valueName: String) -> String {
+        let h = (hive.isEmpty ? "HKCU" : hive).trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let v = (view.isEmpty ? "default" : view).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let k = key.replacingOccurrences(of: "/", with: "\\").trimmingCharacters(in: CharacterSet(charactersIn: "\\"))
+        let vn = valueName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(h)\\\(v)\\\(k)\\\(vn)"
+    }
+
+    public func load() {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            values = [:]
+            return
+        }
+        values = raw
+    }
+
+    public func save() throws {
+        let data = try JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys])
+        let text = String(decoding: data, as: UTF8.self) + "\n"
+        try AtomicFiles.writeText(text, to: url)
+    }
+
+    private func findKey(_ canon: String) -> String? {
+        if values[canon] != nil { return canon }
+        let low = canon.lowercased()
+        return values.keys.first { $0.lowercased() == low }
+    }
+
+    public func getTyped(hive: String, view: String, key: String, valueName: String, valueType: String = "string", fallback: Any? = nil) -> Any? {
+        let canon = Self.canonicalKey(hive: hive, view: view, key: key, valueName: valueName)
+        guard let existing = findKey(canon), let raw = values[existing] else { return fallback }
+        switch valueType {
+        case "bool_dword":
+            if let b = raw as? Bool { return b }
+            if let n = JsonValues.asNumber(raw) { return Int(n) != 0 }
+            if let s = raw as? String { return ["1", "true", "yes"].contains(s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+            return fallback
+        case "dword":
+            if let n = JsonValues.asNumber(raw) { return Int(n) }
+            if let s = raw as? String, let i = Int(s) { return i }
+            return fallback
+        default:
+            return String(describing: raw)
+        }
+    }
+
+    public func setTyped(hive: String, view: String, key: String, valueName: String, value: Any?, valueType: String = "string") throws {
+        if (hive.isEmpty ? "HKCU" : hive).trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "HKLM" {
+            throw ManifestError("Writing to HKLM registry keys is not supported without elevation")
+        }
+        let canon = Self.canonicalKey(hive: hive, view: view, key: key, valueName: valueName)
+        if let existing = findKey(canon), existing != canon {
+            values.removeValue(forKey: existing)
+        }
+        switch valueType {
+        case "bool_dword":
+            values[canon] = (JsonValues.asBool(value) == true) ? 1 : 0
+        case "dword":
+            values[canon] = Int(JsonValues.asNumber(value) ?? 0)
+        default:
+            values[canon] = value.map { String(describing: $0) } ?? ""
+        }
+    }
+}
+
 public final class RuntimeSession {
     public let manifest: ResolvedManifest
     public let dataDir: URL
     public private(set) var gameDir: URL
     public let jsonStore: JsonStoreDriver
+    public let registryStore: RegistryConfigDriver
     public let adapterRunner: GameAdapterRunner?
     public let launcherState: LauncherState
     public private(set) var useSystemDynamicChoices: Bool
+    private let userDirs: [String: URL]
     private var systemMonitors: [MonitorInfo]? = nil
     private var adapterPromptPacks: [ChoiceOption]? = nil
     private var iniDrivers: [URL: IniDriver] = [:]
     private var memory: [String: Any] = [:]
+    public private(set) var legacyConfigImportedThisSession: Bool = false
+    public private(set) var legacyImportMessage: String = ""
 
-    public init(manifest: ResolvedManifest, dataDir: URL, gameDir: URL, adapterRunner: GameAdapterRunner? = nil, useSystemDynamicChoices: Bool = false) throws {
+    public init(
+        manifest: ResolvedManifest,
+        dataDir: URL,
+        gameDir: URL,
+        adapterRunner: GameAdapterRunner? = nil,
+        useSystemDynamicChoices: Bool = false,
+        userDirs: [String: URL] = [:],
+        registryStoreURL: URL? = nil
+    ) throws {
         self.manifest = manifest
         self.dataDir = dataDir.standardizedFileURL.resolvingSymlinksInPath()
         self.gameDir = gameDir.standardizedFileURL.resolvingSymlinksInPath()
         self.adapterRunner = adapterRunner
         self.useSystemDynamicChoices = useSystemDynamicChoices
+        var resolvedUserDirs: [String: URL] = [:]
+        for (k, v) in userDirs {
+            resolvedUserDirs[k] = v.standardizedFileURL.resolvingSymlinksInPath()
+        }
+        self.userDirs = resolvedUserDirs
         try FileManager.default.createDirectory(at: self.dataDir, withIntermediateDirectories: true)
         self.launcherState = LauncherState(
             dataDir: self.dataDir,
@@ -648,8 +865,161 @@ public final class RuntimeSession {
         let storeURL = try ManifestLoader.resolveSafePath(baseDir: self.dataDir, relPath: storeRel, fieldName: "settingsSchema.storeFile")
         let version = JsonValues.asInt(schema["version"]) ?? 1
         let migrations = (schema["migrations"] as? [[String: Any]]) ?? []
-        self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations)
+        self.jsonStore = try JsonStoreDriver(url: storeURL, targetVersion: version, migrations: migrations, recoverCorrupt: true)
+        let regURL = registryStoreURL?.standardizedFileURL.resolvingSymlinksInPath() ?? self.dataDir.appendingPathComponent("registry-store.json")
+        self.registryStore = RegistryConfigDriver(url: regURL)
         _ = reloadAdapterManagedSettings()
+        _ = importLegacyConfigIfNeeded()
+    }
+
+    public func resolveBaseDir(_ base: String) throws -> URL {
+        let key = base.isEmpty ? "game_dir" : base
+        if key == "data_dir" { return dataDir }
+        if key == "game_dir" { return gameDir }
+        if let custom = userDirs[key] { return custom }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        switch key {
+        case "documents":
+            return home.appendingPathComponent("Documents", isDirectory: true)
+        case "appdata_roaming", "appdata_local", "user_config", "saved_games":
+            return home.appendingPathComponent("Library/Application Support", isDirectory: true)
+        default:
+            throw ManifestError("Unknown config base directory: \(base)")
+        }
+    }
+
+    public func listSnapshots() -> [SnapshotInfo] {
+        SnapshotManager.listSnapshots(dataDir: dataDir)
+    }
+
+    public func createSnapshot(label: String = "") throws -> SnapshotInfo {
+        try SnapshotManager.createSnapshot(manifest: manifest, dataDir: dataDir, resolveBase: resolveBaseDir, label: label)
+    }
+
+    @discardableResult
+    public func restoreSnapshot(_ snapshotId: String) throws -> SnapshotInfo {
+        let info = try SnapshotManager.restoreSnapshot(dataDir: dataDir, snapshotId: snapshotId, resolveBase: resolveBaseDir)
+        reloadAllStores()
+        return info
+    }
+
+    @discardableResult
+    public func deleteSnapshot(_ snapshotId: String) throws -> Bool {
+        try SnapshotManager.deleteSnapshot(dataDir: dataDir, snapshotId: snapshotId)
+    }
+
+    @discardableResult
+    public func importLegacyConfigIfNeeded() -> Bool {
+        guard !launcherState.legacyConfigImported, let runner = adapterRunner else { return false }
+        let gameReady = GameInstaller.hasFileMarkers(at: gameDir, manifest: manifest).ok
+        guard let res = runner.invokeOptional(
+            hook: "import_legacy_config",
+            gameDir: gameReady ? gameDir.path : nil,
+            dataDir: dataDir.path,
+            settings: allSettingsSnapshot(includeSecrets: false),
+            payload: ["gameReady": gameReady]
+        ), res.ok, let dict = res.result else {
+            return false
+        }
+        if JsonValues.asBool(dict["deferUntilGameDir"]) == true && !gameReady {
+            return false
+        }
+        var touchedJson = false
+        var touchedReg = false
+        var hadSettingError = false
+        var touchedIni = Set<URL>()
+        if let imported = dict["settings"] as? [String: Any] {
+            for (k, v) in imported {
+                if let ctrl = manifest.controlsById[k] {
+                    if ctrl.type == "secret" { continue }
+                    guard let bind = ctrl.bind else {
+                        if ctrl.id == "appearance" { try? launcherState.setAppearance((v as? String) ?? "system", save: false) }
+                        else if ctrl.id == "language" { try? launcherState.setLanguage((v as? String) ?? "auto", save: false) }
+                        else if ctrl.id == "update_channel" { try? launcherState.setUpdateChannel((v as? String) ?? "stable", save: false) }
+                        else if ctrl.id == "check_updates_on_start" { try? launcherState.setCheckUpdatesOnStart(JsonValues.asBool(v) ?? true, save: false) }
+                        else { memory[ctrl.id] = v }
+                        continue
+                    }
+                    let drv = (bind["driver"] as? String) ?? ""
+                    if drv == "launcher_json", JsonValues.asBool(bind["ephemeral"]) != true, let jk = bind["key"] as? String {
+                        jsonStore.set(jk, value: v, ephemeral: false)
+                        touchedJson = true
+                    } else if drv == "adapter", ((bind["storage"] as? String) ?? "memory") == "launcher_json" {
+                        jsonStore.set((bind["settingKey"] as? String) ?? ctrl.id, value: v, ephemeral: false)
+                        touchedJson = true
+                    } else if drv == "launch_plan", JsonValues.asBool(bind["ephemeral"]) != true {
+                        jsonStore.set("launch_plan.\(ctrl.id)", value: v, ephemeral: false)
+                        touchedJson = true
+                    } else if drv == "ini",
+                              let file = bind["file"] as? String,
+                              let section = bind["section"] as? String,
+                              let ik = bind["key"] as? String {
+                        do {
+                            let ini = try iniFor(file, base: (bind["base"] as? String) ?? "game_dir")
+                            ini.setTyped(
+                                section: section,
+                                key: ik,
+                                value: v,
+                                format: (bind["format"] as? String) ?? "string",
+                                scale: JsonValues.asNumber(bind["scale"]) ?? 1.0,
+                                invert: JsonValues.asBool(bind["invert"]) == true
+                            )
+                            touchedIni.insert(ini.url)
+                        } catch {
+                            hadSettingError = true
+                        }
+                    } else if drv == "registry",
+                              let rk = bind["key"] as? String,
+                              let rv = bind["value"] as? String {
+                        do {
+                            try registryStore.setTyped(
+                                hive: (bind["hive"] as? String) ?? "HKCU",
+                                view: (bind["view"] as? String) ?? "default",
+                                key: rk,
+                                valueName: rv,
+                                value: v,
+                                valueType: (bind["valueType"] as? String) ?? "string"
+                            )
+                            touchedReg = true
+                        } catch {
+                            hadSettingError = true
+                        }
+                    } else {
+                        memory[ctrl.id] = v
+                    }
+                } else if k.range(of: "^[a-z][a-zA-Z0-9_.]*$", options: .regularExpression) != nil {
+                    jsonStore.set(k, value: v, ephemeral: false)
+                    touchedJson = true
+                }
+            }
+        }
+        if touchedJson {
+            do { try jsonStore.save() } catch { hadSettingError = true }
+        }
+        if touchedReg {
+            do { try registryStore.save() } catch { hadSettingError = true }
+        }
+        for u in touchedIni {
+            if let drv = iniDrivers[u] {
+                do { try drv.save() } catch { hadSettingError = true }
+            }
+        }
+        if let rawGd = dict["gameDir"] as? String, !rawGd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, launcherState.gameDir.isEmpty {
+            let gdURL = URL(fileURLWithPath: rawGd.trimmingCharacters(in: .whitespacesAndNewlines), isDirectory: true)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: gdURL.path, isDirectory: &isDir), isDir.boolValue {
+                self.gameDir = gdURL.standardizedFileURL.resolvingSymlinksInPath()
+                self.iniDrivers.removeAll()
+                launcherState.setGameDir(self.gameDir.path, save: false)
+            }
+        }
+        if hadSettingError {
+            return false
+        }
+        launcherState.setLegacyConfigImported(true, save: true)
+        legacyConfigImportedThisSession = true
+        legacyImportMessage = (dict["message"] as? String) ?? ""
+        return true
     }
 
     public func enableSystemDynamicChoices(monitors: [MonitorInfo]? = nil) {
@@ -971,6 +1341,7 @@ public final class RuntimeSession {
 
     public func reloadAllStores() {
         try? jsonStore.load()
+        registryStore.load()
         for drv in iniDrivers.values {
             try? drv.load()
         }
@@ -984,6 +1355,7 @@ public final class RuntimeSession {
             launcherState.setGameDir(self.gameDir.path)
         }
         _ = reloadAdapterManagedSettings()
+        _ = importLegacyConfigIfNeeded()
     }
 
     private static func isSafeBundleExecutableName(_ name: String) -> Bool {
@@ -1063,7 +1435,7 @@ public final class RuntimeSession {
     }
 
     private func iniFor(_ relFile: String, base: String = "game_dir") throws -> IniDriver {
-        let root = base == "data_dir" ? dataDir : gameDir
+        let root = try resolveBaseDir(base)
         let url = try ManifestLoader.resolveSafePath(baseDir: root, relPath: relFile, fieldName: "bind.file")
         if let existing = iniDrivers[url] { return existing }
         let created = try IniDriver(url: url)
@@ -1081,8 +1453,8 @@ public final class RuntimeSession {
                 continue
             }
             let base = (bind["base"] as? String) ?? "game_dir"
-            let root = base == "data_dir" ? dataDir : gameDir
-            if let url = try? ManifestLoader.resolveSafePath(baseDir: root, relPath: file, fieldName: "bind.file") {
+            if let root = try? resolveBaseDir(base),
+               let url = try? ManifestLoader.resolveSafePath(baseDir: root, relPath: file, fieldName: "bind.file") {
                 disabled.insert(url)
             }
         }
@@ -1141,6 +1513,18 @@ public final class RuntimeSession {
                 let invert = JsonValues.asBool(bind["invert"]) == true
                 return ini.getTyped(section: section, key: key, format: fmt, scale: scale, fallback: ctrl.defaultValue, invert: invert)
             }
+        }
+        if driver == "registry",
+           let rk = bind["key"] as? String,
+           let rv = bind["value"] as? String {
+            return registryStore.getTyped(
+                hive: (bind["hive"] as? String) ?? "HKCU",
+                view: (bind["view"] as? String) ?? "default",
+                key: rk,
+                valueName: rv,
+                valueType: (bind["valueType"] as? String) ?? "string",
+                fallback: ctrl.defaultValue
+            )
         }
         return memory[controlId] ?? ctrl.defaultValue
     }
@@ -1243,6 +1627,18 @@ public final class RuntimeSession {
             let invert = JsonValues.asBool(bind["invert"]) == true
             ini.setTyped(section: section, key: key, value: value, format: fmt, scale: scale, invert: invert)
             if save { try ini.save() }
+        } else if driver == "registry",
+                  let rk = bind["key"] as? String,
+                  let rv = bind["value"] as? String {
+            try registryStore.setTyped(
+                hive: (bind["hive"] as? String) ?? "HKCU",
+                view: (bind["view"] as? String) ?? "default",
+                key: rk,
+                valueName: rv,
+                value: value,
+                valueType: (bind["valueType"] as? String) ?? "string"
+            )
+            if save { try registryStore.save() }
         } else {
             if let value { memory[controlId] = value } else { memory.removeValue(forKey: controlId) }
         }
@@ -1437,6 +1833,7 @@ public final class RuntimeSession {
             return try restoreHostingDefaults(save: save)
         }
         var touchedJson = false
+        var touchedReg = false
         var touchedIni = Set<URL>()
         for sec in tab.sections {
             for ctrl in sec.controls {
@@ -1523,6 +1920,18 @@ public final class RuntimeSession {
                     let invert = JsonValues.asBool(bind["invert"]) == true
                     ini.setTyped(section: section, key: key, value: defVal, format: fmt, scale: scale, invert: invert)
                     touchedIni.insert(ini.url)
+                } else if driver == "registry",
+                          let rk = bind["key"] as? String,
+                          let rv = bind["value"] as? String {
+                    try registryStore.setTyped(
+                        hive: (bind["hive"] as? String) ?? "HKCU",
+                        view: (bind["view"] as? String) ?? "default",
+                        key: rk,
+                        valueName: rv,
+                        value: defVal,
+                        valueType: (bind["valueType"] as? String) ?? "string"
+                    )
+                    touchedReg = true
                 } else {
                     if let def = defVal { memory[ctrl.id] = def } else { memory.removeValue(forKey: ctrl.id) }
                 }
@@ -1530,6 +1939,7 @@ public final class RuntimeSession {
         }
         if save {
             if touchedJson { try jsonStore.save() }
+            if touchedReg { try registryStore.save() }
             for url in touchedIni { try iniDrivers[url]?.save() }
         }
         return true
@@ -1739,6 +2149,7 @@ public final class RuntimeSession {
         if let adapterRunner {
             let secretMap = collectSecretMap()
             var payload: [String: Any] = ["launchMode": launchMode.isEmpty ? "default" : launchMode]
+            if !launcherState.preferredRuntime.isEmpty { payload["runtime"] = launcherState.preferredRuntime }
             if let hostingCtx = buildHostingContext() { payload["hosting"] = hostingCtx }
             if let invite { payload["invite"] = invite }
             if !secretMap.isEmpty { payload["secrets"] = secretMap }

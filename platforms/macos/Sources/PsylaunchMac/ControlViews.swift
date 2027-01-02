@@ -442,7 +442,8 @@ struct GenericControlRow: View {
                 labelStack
             }
         case "path_picker":
-            let currentPath = (desc.getValue() as? String) ?? (desc.builtinAction == "choose_game_folder" && vm.editionStatus.ready ? vm.effectiveGameDir.path : "")
+            let rawPath = (desc.getValue() as? String) ?? (desc.builtinAction == "choose_game_folder" && vm.editionStatus.ready ? vm.effectiveGameDir.path : "")
+            let currentPath = (desc.builtinAction == "choose_game_folder" && !rawPath.isEmpty) ? GameInstaller.displayGamePath(URL(fileURLWithPath: rawPath)) : rawPath
             LabeledContent {
                 HStack(spacing: 8) {
                     Button(vm.ui("ui.path.browse")) {

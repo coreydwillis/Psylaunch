@@ -1099,6 +1099,8 @@ namespace Psylaunch.Shell
                     string sVal = v as string;
                     if (string.IsNullOrEmpty(sVal) && binding.BuiltinAction == "choose_game_folder" && gameReadyFn())
                         sVal = gameDirFn();
+                    if (!string.IsNullOrEmpty(sVal) && binding.BuiltinAction == "choose_game_folder")
+                        sVal = GameInstaller.DisplayGamePath(sVal);
                     if (cardRef != null)
                         cardRef.SubtitleLabel.Text = !string.IsNullOrEmpty(sVal) ? sVal : (binding.Subtitle ?? "");
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);

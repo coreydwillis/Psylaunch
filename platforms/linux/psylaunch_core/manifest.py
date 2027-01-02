@@ -327,6 +327,7 @@ class ResolvedManifest:
     controller_default_layout: str = "auto"
     nintendo_confirm_east: bool = True
     radial_wheel_theme: RadialWheelTheme = field(default_factory=RadialWheelTheme)
+    installer_runtimes: tuple[ChoiceOption, ...] = ()
 
     def capability_enabled(self, name: str) -> bool:
         if name == "controller_xbox":
@@ -985,6 +986,17 @@ def load_manifest(
     controller_default_layout = raw_def_layout if raw_def_layout in ("auto", "xbox", "playstation", "nintendo") else "auto"
     nintendo_confirm_east = str(controller_cap.get("nintendoConfirmStyle") or "east").strip().lower() != "south"
 
+    installer_cap = capabilities.get("installer") if isinstance(capabilities.get("installer"), dict) else {}
+    installer_runtimes: list[ChoiceOption] = []
+    for rt in installer_cap.get("runtimes") or []:
+        if not isinstance(rt, dict) or not _matches_context(rt, platform, environment):
+            continue
+        rt_id = str(rt.get("id") or "").strip()
+        if not rt_id:
+            continue
+        lbl = _string_entry(str(rt["labelKey"]), strings, std_strings, False)[0] if rt.get("labelKey") else rt_id
+        installer_runtimes.append(ChoiceOption(value=rt_id, label=lbl))
+
     product_theme = {
         str(k): str(v)
         for k, v in (product.get("theme") or {}).items()
@@ -1019,6 +1031,7 @@ def load_manifest(
         controller_default_layout=controller_default_layout,
         nintendo_confirm_east=nintendo_confirm_east,
         radial_wheel_theme=_load_radial_wheel_theme(manifest_root, std_catalog_path),
+        installer_runtimes=tuple(installer_runtimes),
     )
 
 

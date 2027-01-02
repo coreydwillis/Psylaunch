@@ -338,6 +338,82 @@ class MockConsumerContractTests(unittest.TestCase):
         if errors:
             raise errors[0]
 
+    def test_linter_validates_discovery_snapshots_and_registry(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as td:
+            mdir = Path(td) / "game"
+            shutil.copytree(Path(__file__).resolve().parents[3] / "demo-game", mdir)
+            mpath = mdir / "launcher.json"
+            spath = mdir / "strings.json"
+            strings_doc = json.loads(spath.read_text(encoding="utf-8"))
+            strings_doc["strings"]["runtime.native"] = "Native"
+            strings_doc["strings"]["runtime.proton"] = "Proton"
+            strings_doc["strings"]["snapshots.saves"] = "Saved Games"
+            strings_doc["strings"]["test.control"] = "Test Control"
+            spath.write_text(json.dumps(strings_doc), encoding="utf-8")
+
+            base = json.loads(mpath.read_text(encoding="utf-8"))
+
+            # Valid #79 additions pass
+            base["capabilities"]["installer"]["scanRemovableMedia"] = True
+            base["capabilities"]["installer"]["requiredBytes"] = 1024
+            base["capabilities"]["installer"]["runtimes"] = [
+                {"id": "native", "labelKey": "runtime.native"},
+                {"id": "proton", "labelKey": "runtime.proton", "platforms": ["linux"], "platformReason": "Proton is Linux-only"},
+            ]
+            base["capabilities"]["installer"]["locators"] = [
+                {
+                    "source": "native",
+                    "paths": ["$REMOVABLE/Demo"],
+                    "maxDepth": 2,
+                    "skipDirs": ["node_modules"],
+                    "allowRemovable": True,
+                },
+                {
+                    "source": "native",
+                    "registry": [
+                        {"hive": "HKLM", "key": "SOFTWARE\\Example", "value": "Dir", "kind": "path", "view": "registry32"},
+                    ],
+                },
+            ]
+            base["capabilities"]["snapshots"] = {
+                "enabled": True,
+                "maxSnapshots": 5,
+                "includeLauncherSettings": True,
+                "targets": [
+                    {"id": "saves", "labelKey": "snapshots.saves", "base": "saved_games", "path": "DemoSaves", "optional": True},
+                ],
+            }
+            mpath.write_text(json.dumps(base), encoding="utf-8")
+            errs, _diffs, _name = lint_manifest.lint_game_dir(mdir)
+            self.assertEqual(errs, [])
+
+            # Invalid: secret bound to driver: registry, bad ini.base, missing platformReason, unsafe snapshot path
+            bad = json.loads(json.dumps(base))
+            bad["capabilities"]["installer"]["runtimes"][1].pop("platformReason", None)
+            bad["capabilities"]["snapshots"]["targets"][0]["path"] = "../escape"
+            bad["tabs"][0]["sections"][0]["controls"].append({
+                "id": "bad_secret_reg",
+                "type": "secret",
+                "titleKey": "test.control",
+                "bind": {"driver": "registry", "hive": "HKCU", "key": "Software\\Demo", "value": "Token", "valueType": "string"},
+            })
+            bad["tabs"][0]["sections"][0]["controls"].append({
+                "id": "bad_ini_base",
+                "type": "text",
+                "titleKey": "test.control",
+                "default": "",
+                "bind": {"driver": "ini", "base": "invalid_base", "file": "cfg.ini", "section": "A", "key": "B", "format": "string"},
+            })
+            mpath.write_text(json.dumps(bad), encoding="utf-8")
+            errs_bad, _diffs, _name = lint_manifest.lint_game_dir(mdir)
+            joined = "\n".join(errs_bad)
+            self.assertIn("platformReason", joined)
+            self.assertIn("registry", joined)
+            self.assertIn("base", joined)
+            self.assertIn("..", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

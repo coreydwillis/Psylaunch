@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Psylaunch
 {
@@ -85,13 +86,17 @@ namespace Psylaunch
         public string FilePath { get; private set; }
         public long TargetVersion { get; private set; }
         public List<IDictionary<string, object>> Migrations { get; private set; }
+        public bool RecoverCorrupt { get; private set; }
+        public bool RecoveredFromCorruption { get; private set; }
+        public string CorruptBackupPath { get; private set; }
         public Dictionary<string, object> Data { get; private set; }
         readonly Dictionary<string, object> _ephemeral = new Dictionary<string, object>(StringComparer.Ordinal);
 
-        public JsonStoreDriver(string path, long targetVersion, IList<object> migrations)
+        public JsonStoreDriver(string path, long targetVersion, IList<object> migrations, bool recoverCorrupt = false)
         {
             FilePath = path;
             TargetVersion = targetVersion < 1 ? 1 : targetVersion;
+            RecoverCorrupt = recoverCorrupt;
             Migrations = new List<IDictionary<string, object>>();
             if (migrations != null)
             {
@@ -207,21 +212,81 @@ namespace Psylaunch
                 Data["schemaVersion"] = TargetVersion;
                 return;
             }
+            string text;
+            try
+            {
+                text = File.ReadAllText(FilePath, new UTF8Encoding(false, true));
+            }
+            catch (DecoderFallbackException ex)
+            {
+                if (RecoverCorrupt)
+                {
+                    BackupAndRecover();
+                    return;
+                }
+                throw new ManifestException(FilePath + ": failed to load settings store (" + ex.Message + ")");
+            }
             IDictionary<string, object> raw;
             try
             {
-                raw = MiniJson.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) as IDictionary<string, object>;
+                raw = MiniJson.Parse(text) as IDictionary<string, object>;
             }
-            catch (Exception ex)
+            catch (FormatException ex)
             {
+                if (RecoverCorrupt)
+                {
+                    BackupAndRecover();
+                    return;
+                }
                 throw new ManifestException(FilePath + ": failed to load settings store (" + ex.Message + ")");
             }
             if (raw == null)
+            {
+                if (RecoverCorrupt)
+                {
+                    BackupAndRecover();
+                    return;
+                }
                 throw new ManifestException(FilePath + ": settings store root must be a JSON object");
-            long origVersion = ParseSchemaVersion(raw);
+            }
+            long origVersion;
+            try
+            {
+                origVersion = ParseSchemaVersion(raw);
+            }
+            catch (ManifestException)
+            {
+                if (RecoverCorrupt)
+                {
+                    BackupAndRecover();
+                    return;
+                }
+                throw;
+            }
             Data = ApplyMigrations(raw, TargetVersion, Migrations);
             if (origVersion < TargetVersion)
                 Save();
+        }
+
+        void BackupAndRecover()
+        {
+            string stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            string dir = Path.GetDirectoryName(FilePath) ?? ".";
+            string baseName = Path.GetFileName(FilePath);
+            string backup = Path.Combine(dir, baseName + ".corrupt-" + stamp + ".bak");
+            int idx = 1;
+            while (File.Exists(backup))
+            {
+                backup = Path.Combine(dir, baseName + ".corrupt-" + stamp + "-" + idx.ToString(CultureInfo.InvariantCulture) + ".bak");
+                idx++;
+            }
+            try { File.Move(FilePath, backup); }
+            catch { File.Copy(FilePath, backup, true); }
+            Data = new Dictionary<string, object>(StringComparer.Ordinal);
+            Data["schemaVersion"] = TargetVersion;
+            RecoveredFromCorruption = true;
+            CorruptBackupPath = backup;
+            Save();
         }
 
         public object Get(string key, object fallback)
@@ -471,6 +536,7 @@ namespace Psylaunch
 
     public sealed class LauncherState
     {
+        public const int MaxKnownInstalls = 16;
         public string FilePath { get; private set; }
         public string GameDir { get; private set; }
         public string Appearance { get; private set; }
@@ -481,6 +547,9 @@ namespace Psylaunch
         public string DismissedUpdateTag { get; private set; }
         public string UpdateEtag { get; private set; }
         public string UpdateRateLimitResetUtc { get; private set; }
+        public List<Dictionary<string, string>> KnownInstalls { get; private set; }
+        public string PreferredRuntime { get; private set; }
+        public bool LegacyConfigImported { get; private set; }
 
         public static string DefaultUpdateChannel(string productVersion)
         {
@@ -502,6 +571,9 @@ namespace Psylaunch
             DismissedUpdateTag = "";
             UpdateEtag = "";
             UpdateRateLimitResetUtc = "";
+            KnownInstalls = new List<Dictionary<string, string>>();
+            PreferredRuntime = "";
+            LegacyConfigImported = false;
             Load();
         }
 
@@ -531,12 +603,39 @@ namespace Psylaunch
                 if (raw.TryGetValue("dismissedUpdateTag", out v) && v is string) DismissedUpdateTag = ((string)v).Trim();
                 if (raw.TryGetValue("updateEtag", out v) && v is string) UpdateEtag = ((string)v).Trim();
                 if (raw.TryGetValue("updateRateLimitResetUtc", out v) && v is string) UpdateRateLimitResetUtc = ((string)v).Trim();
+                if (raw.TryGetValue("knownInstalls", out v) && v is IList<object>)
+                {
+                    var parsed = new List<Dictionary<string, string>>();
+                    var seen = new HashSet<string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                    foreach (var item in (IList<object>)v)
+                    {
+                        var d = item as IDictionary<string, object>;
+                        if (d == null) continue;
+                        object pO, sO, lO;
+                        string ip = d.TryGetValue("path", out pO) && pO is string ? ((string)pO).Trim() : "";
+                        if (ip.Length == 0 || !seen.Add(ip)) continue;
+                        string src = d.TryGetValue("source", out sO) && sO is string ? (string)sO : "native";
+                        string lbl = d.TryGetValue("label", out lO) && lO is string ? (string)lO : "";
+                        parsed.Add(new Dictionary<string, string>(StringComparer.Ordinal) { { "path", ip }, { "source", src }, { "label", lbl } });
+                        if (parsed.Count >= MaxKnownInstalls) break;
+                    }
+                    KnownInstalls = parsed;
+                }
+                if (raw.TryGetValue("preferredRuntime", out v) && v is string) PreferredRuntime = ((string)v).Trim();
+                if (raw.TryGetValue("legacyConfigImported", out v) && v is bool) LegacyConfigImported = (bool)v;
             }
             catch { }
         }
 
         public void Save()
         {
+            var kiList = new List<object>();
+            foreach (var item in KnownInstalls)
+            {
+                var boxed = new Dictionary<string, object>(StringComparer.Ordinal);
+                foreach (var kv in item) boxed[kv.Key] = kv.Value;
+                kiList.Add(boxed);
+            }
             var payload = new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 { "schemaVersion", 1L },
@@ -549,13 +648,70 @@ namespace Psylaunch
                 { "dismissedUpdateTag", DismissedUpdateTag ?? "" },
                 { "updateEtag", UpdateEtag ?? "" },
                 { "updateRateLimitResetUtc", UpdateRateLimitResetUtc ?? "" },
+                { "knownInstalls", kiList },
+                { "preferredRuntime", PreferredRuntime ?? "" },
+                { "legacyConfigImported", LegacyConfigImported },
             };
             AtomicFiles.WriteText(FilePath, MiniJson.Write(payload, true) + "\n");
+        }
+
+        public void AddKnownInstall(string path, string source = "native", string label = "", bool save = true)
+        {
+            string cleaned = (path ?? "").Trim();
+            if (cleaned.Length == 0) return;
+            var cmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string srcVal = string.IsNullOrEmpty(source) ? "native" : source;
+            string lblVal = label ?? "";
+            foreach (var existing in KnownInstalls)
+            {
+                string exPath;
+                if (existing.TryGetValue("path", out exPath) && string.Equals(exPath, cleaned, cmp))
+                {
+                    string exSrc, exLbl;
+                    if (existing.TryGetValue("source", out exSrc) && (srcVal.Length == 0 || srcVal == "native") && !string.IsNullOrEmpty(exSrc) && exSrc != "native")
+                        srcVal = exSrc;
+                    if (existing.TryGetValue("label", out exLbl) && lblVal.Length == 0 && !string.IsNullOrEmpty(exLbl))
+                        lblVal = exLbl;
+                    break;
+                }
+            }
+            KnownInstalls.RemoveAll(x => x.ContainsKey("path") && string.Equals(x["path"], cleaned, cmp));
+            KnownInstalls.Insert(0, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                { "path", cleaned },
+                { "source", srcVal },
+                { "label", lblVal },
+            });
+            if (KnownInstalls.Count > MaxKnownInstalls)
+                KnownInstalls.RemoveRange(MaxKnownInstalls, KnownInstalls.Count - MaxKnownInstalls);
+            if (save) Save();
+        }
+
+        public void RemoveKnownInstall(string path, bool save = true)
+        {
+            string cleaned = (path ?? "").Trim();
+            var cmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            int removed = KnownInstalls.RemoveAll(x => x.ContainsKey("path") && string.Equals(x["path"], cleaned, cmp));
+            if (save && removed > 0) Save();
+        }
+
+        public void SetPreferredRuntime(string runtimeId, bool save = true)
+        {
+            PreferredRuntime = (runtimeId ?? "").Trim();
+            if (save) Save();
+        }
+
+        public void SetLegacyConfigImported(bool imported, bool save = true)
+        {
+            LegacyConfigImported = imported;
+            if (save) Save();
         }
 
         public void SetGameDir(string gameDir, bool save = true)
         {
             GameDir = gameDir ?? "";
+            if (!string.IsNullOrEmpty(GameDir) && Directory.Exists(GameDir))
+                AddKnownInstall(GameDir, "native", "", false);
             if (save) Save();
         }
 
@@ -831,27 +987,197 @@ namespace Psylaunch
         }
     }
 
+    public sealed class RegistryConfigDriver
+    {
+        public string FilePath { get; private set; }
+        public bool UseSystemRegistry { get; private set; }
+        public Dictionary<string, object> Values { get; private set; }
+
+        public RegistryConfigDriver(string filePath, bool useSystemRegistry)
+        {
+            FilePath = filePath;
+            UseSystemRegistry = useSystemRegistry && Path.DirectorySeparatorChar == '\\';
+            Values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            Load();
+        }
+
+        public static string CanonicalKey(string hive, string view, string key, string valueName)
+        {
+            string h = string.IsNullOrEmpty(hive) ? "HKCU" : hive.Trim().ToUpperInvariant();
+            string v = string.IsNullOrEmpty(view) ? "default" : view.Trim().ToLowerInvariant();
+            string k = (key ?? "").Replace('/', '\\').Trim('\\');
+            string vn = (valueName ?? "").Trim();
+            return h + "\\" + v + "\\" + k + "\\" + vn;
+        }
+
+        public void Load()
+        {
+            if (UseSystemRegistry) return;
+            Values.Clear();
+            if (string.IsNullOrEmpty(FilePath) || !File.Exists(FilePath)) return;
+            try
+            {
+                var raw = MiniJson.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) as IDictionary<string, object>;
+                if (raw != null)
+                {
+                    foreach (var kv in raw) Values[kv.Key] = kv.Value;
+                }
+            }
+            catch { }
+        }
+
+        public void Save()
+        {
+            if (UseSystemRegistry || string.IsNullOrEmpty(FilePath)) return;
+            AtomicFiles.WriteText(FilePath, MiniJson.Write(Values, true) + "\n");
+        }
+
+        static object ReadSystemValue(string hive, string view, string key, string valueName)
+        {
+            try
+            {
+                Type regKeyType = Type.GetType("Microsoft.Win32.RegistryKey, mscorlib");
+                Type hiveType = Type.GetType("Microsoft.Win32.RegistryHive, mscorlib");
+                Type viewType = Type.GetType("Microsoft.Win32.RegistryView, mscorlib");
+                if (regKeyType == null || hiveType == null || viewType == null) return null;
+                object hiveVal = Enum.Parse(hiveType, string.Equals(hive, "HKLM", StringComparison.OrdinalIgnoreCase) ? "LocalMachine" : "CurrentUser");
+                string viewName = view == "registry32" ? "Registry32" : (view == "registry64" ? "Registry64" : "Default");
+                object viewVal = Enum.Parse(viewType, viewName);
+                var openBase = regKeyType.GetMethod("OpenBaseKey", new[] { hiveType, viewType });
+                if (openBase == null) return null;
+                using (IDisposable bk = openBase.Invoke(null, new[] { hiveVal, viewVal }) as IDisposable)
+                {
+                    if (bk == null) return null;
+                    var openSub = bk.GetType().GetMethod("OpenSubKey", new[] { typeof(string) });
+                    if (openSub == null) return null;
+                    using (IDisposable sub = openSub.Invoke(bk, new object[] { key }) as IDisposable)
+                    {
+                        if (sub == null) return null;
+                        var getVal = sub.GetType().GetMethod("GetValue", new[] { typeof(string) });
+                        return getVal != null ? getVal.Invoke(sub, new object[] { valueName }) : null;
+                    }
+                }
+            }
+            catch { return null; }
+        }
+
+        static void WriteSystemValue(string hive, string view, string key, string valueName, object value, string valueType)
+        {
+            Type regKeyType = Type.GetType("Microsoft.Win32.RegistryKey, mscorlib");
+            Type hiveType = Type.GetType("Microsoft.Win32.RegistryHive, mscorlib");
+            Type viewType = Type.GetType("Microsoft.Win32.RegistryView, mscorlib");
+            Type kindType = Type.GetType("Microsoft.Win32.RegistryValueKind, mscorlib");
+            if (regKeyType == null || hiveType == null || viewType == null || kindType == null)
+                throw new InvalidOperationException("Windows Registry API is unavailable.");
+            object hiveVal = Enum.Parse(hiveType, "CurrentUser");
+            string viewName = view == "registry32" ? "Registry32" : (view == "registry64" ? "Registry64" : "Default");
+            object viewVal = Enum.Parse(viewType, viewName);
+            var openBase = regKeyType.GetMethod("OpenBaseKey", new[] { hiveType, viewType });
+            using (IDisposable bk = openBase.Invoke(null, new[] { hiveVal, viewVal }) as IDisposable)
+            {
+                if (bk == null) return;
+                var createSub = bk.GetType().GetMethod("CreateSubKey", new[] { typeof(string) });
+                using (IDisposable sub = createSub.Invoke(bk, new object[] { key }) as IDisposable)
+                {
+                    if (sub == null) return;
+                    var setVal = sub.GetType().GetMethod("SetValue", new[] { typeof(string), typeof(object), kindType });
+                    if (valueType == "bool_dword")
+                        setVal.Invoke(sub, new object[] { valueName, (value is bool && (bool)value) ? 1 : 0, Enum.Parse(kindType, "DWord") });
+                    else if (valueType == "dword")
+                        setVal.Invoke(sub, new object[] { valueName, Convert.ToInt32(value ?? 0, CultureInfo.InvariantCulture), Enum.Parse(kindType, "DWord") });
+                    else
+                        setVal.Invoke(sub, new object[] { valueName, value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture), Enum.Parse(kindType, "String") });
+                }
+            }
+        }
+
+        public object GetTyped(string hive, string view, string key, string valueName, string valueType = "string", object fallback = null)
+        {
+            object raw;
+            if (UseSystemRegistry)
+            {
+                raw = ReadSystemValue(hive, view, (key ?? "").Replace('/', '\\').Trim('\\'), valueName);
+                if (raw == null) return MiniJson.DeepClone(fallback);
+            }
+            else
+            {
+                string canon = CanonicalKey(hive, view, key, valueName);
+                if (!Values.TryGetValue(canon, out raw) || raw == null) return MiniJson.DeepClone(fallback);
+            }
+            if (valueType == "bool_dword")
+            {
+                if (raw is bool) return (bool)raw;
+                if (MiniJson.IsNumber(raw)) return Convert.ToInt64(raw, CultureInfo.InvariantCulture) != 0L;
+                string s = Convert.ToString(raw, CultureInfo.InvariantCulture).Trim().ToLowerInvariant();
+                if (s == "1" || s == "true" || s == "yes") return true;
+                if (s == "0" || s == "false" || s == "no") return false;
+                return MiniJson.DeepClone(fallback);
+            }
+            if (valueType == "dword")
+            {
+                if (MiniJson.IsNumber(raw)) return Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                long parsed;
+                if (long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+                    return parsed;
+                return MiniJson.DeepClone(fallback);
+            }
+            return Convert.ToString(raw, CultureInfo.InvariantCulture);
+        }
+
+        public void SetTyped(string hive, string view, string key, string valueName, object value, string valueType = "string")
+        {
+            if (string.Equals((hive ?? "HKCU").Trim(), "HKLM", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Writing to HKLM registry keys is not supported without elevation.");
+            if (UseSystemRegistry)
+            {
+                WriteSystemValue(hive, view, (key ?? "").Replace('/', '\\').Trim('\\'), valueName, value, valueType);
+                return;
+            }
+            string canon = CanonicalKey(hive, view, key, valueName);
+            if (valueType == "bool_dword") Values[canon] = (value is bool && (bool)value) ? 1L : 0L;
+            else if (valueType == "dword") Values[canon] = Convert.ToInt64(value ?? 0L, CultureInfo.InvariantCulture);
+            else Values[canon] = value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+    }
+
     public sealed class RuntimeSession
     {
         public ResolvedManifest Manifest { get; private set; }
         public string DataDir { get; private set; }
         public string GameDir { get; private set; }
         public JsonStoreDriver JsonStore { get; private set; }
+        public RegistryConfigDriver RegistryStore { get; private set; }
         public GameAdapterRunner AdapterRunner { get; private set; }
         public LauncherState State { get; private set; }
         public bool UseSystemDynamicChoices { get; private set; }
+        public bool LegacyConfigImportedThisSession { get; private set; }
+        public string LegacyImportMessage { get; private set; }
+        readonly Dictionary<string, string> _userDirs = new Dictionary<string, string>(StringComparer.Ordinal);
         IList<MonitorInfo> _systemMonitors;
         List<ChoiceOption> _adapterPromptPacks;
         readonly Dictionary<string, IniDriver> _iniDrivers = new Dictionary<string, IniDriver>(StringComparer.Ordinal);
         readonly Dictionary<string, object> _memory = new Dictionary<string, object>(StringComparer.Ordinal);
 
-        public RuntimeSession(ResolvedManifest manifest, string dataDir, string gameDir, GameAdapterRunner adapterRunner = null, bool useSystemDynamicChoices = false)
+        public RuntimeSession(
+            ResolvedManifest manifest,
+            string dataDir,
+            string gameDir,
+            GameAdapterRunner adapterRunner = null,
+            bool useSystemDynamicChoices = false,
+            IDictionary<string, string> userDirs = null,
+            string registryStorePath = null)
         {
             Manifest = manifest;
             DataDir = Path.GetFullPath(dataDir);
             GameDir = Path.GetFullPath(gameDir);
             AdapterRunner = adapterRunner;
             UseSystemDynamicChoices = useSystemDynamicChoices;
+            LegacyImportMessage = "";
+            if (userDirs != null)
+            {
+                foreach (var kv in userDirs)
+                    if (!string.IsNullOrEmpty(kv.Value)) _userDirs[kv.Key] = Path.GetFullPath(kv.Value);
+            }
             State = new LauncherState(DataDir, LauncherState.DefaultUpdateChannel(Manifest.ProductVersion));
 
             var schema = manifest.SettingsSchema;
@@ -863,8 +1189,185 @@ namespace Psylaunch
                 ? Convert.ToInt64(verObj, CultureInfo.InvariantCulture) : 1;
             object migObj;
             var migs = schema.TryGetValue("migrations", out migObj) ? migObj as IList<object> : null;
-            JsonStore = new JsonStoreDriver(storePath, version, migs);
+            JsonStore = new JsonStoreDriver(storePath, version, migs, true);
+            bool useSysReg = string.IsNullOrEmpty(registryStorePath) && Path.DirectorySeparatorChar == '\\';
+            string regPath = !string.IsNullOrEmpty(registryStorePath)
+                ? Path.GetFullPath(registryStorePath)
+                : Path.Combine(DataDir, "registry-store.json");
+            RegistryStore = new RegistryConfigDriver(regPath, useSysReg);
             ReloadAdapterManagedSettings();
+            ImportLegacyConfigIfNeeded();
+        }
+
+        public string ResolveBaseDir(string baseKind)
+        {
+            string key = string.IsNullOrEmpty(baseKind) ? "game_dir" : baseKind;
+            if (key == "data_dir") return DataDir;
+            if (key == "game_dir") return GameDir;
+            string custom;
+            if (_userDirs.TryGetValue(key, out custom)) return custom;
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (key == "documents") return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (key == "appdata_roaming" || key == "user_config")
+            {
+                string r = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                return !string.IsNullOrEmpty(r) ? r : Path.Combine(home, ".config");
+            }
+            if (key == "appdata_local")
+            {
+                string l = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                return !string.IsNullOrEmpty(l) ? l : Path.Combine(home, ".local", "share");
+            }
+            if (key == "saved_games")
+            {
+                if (Path.DirectorySeparatorChar == '\\') return Path.Combine(home, "Saved Games");
+                return Path.Combine(home, ".local", "share");
+            }
+            throw new ManifestException("Unknown config base directory: " + baseKind);
+        }
+
+        public List<SnapshotInfo> ListSnapshots()
+        {
+            return SnapshotManager.ListSnapshots(DataDir);
+        }
+
+        public SnapshotInfo CreateSnapshot(string label = "")
+        {
+            return SnapshotManager.CreateSnapshot(Manifest, DataDir, ResolveBaseDir, label);
+        }
+
+        public SnapshotInfo RestoreSnapshot(string snapshotId)
+        {
+            var info = SnapshotManager.RestoreSnapshot(DataDir, snapshotId, ResolveBaseDir);
+            ReloadAllStores();
+            return info;
+        }
+
+        public bool DeleteSnapshot(string snapshotId)
+        {
+            return SnapshotManager.DeleteSnapshot(DataDir, snapshotId);
+        }
+
+        public bool ImportLegacyConfigIfNeeded()
+        {
+            if (State.LegacyConfigImported || AdapterRunner == null) return false;
+            List<string> missing;
+            bool gameReady = GameInstaller.HasFileMarkers(GameDir, Manifest, out missing);
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "gameReady", gameReady } };
+            var res = AdapterRunner.InvokeOptional("import_legacy_config", gameReady ? GameDir : null, DataDir, AllSettingsSnapshot(false), payload, null, null);
+            if (res == null || !res.Ok || res.Result == null) return false;
+            if (BoolProp(res.Result, "deferUntilGameDir") && !gameReady) return false;
+
+            bool touchedJson = false;
+            bool touchedReg = false;
+            bool hadSettingError = false;
+            var touchedIni = new HashSet<string>(StringComparer.Ordinal);
+            object settingsObj;
+            if (res.Result.TryGetValue("settings", out settingsObj) && settingsObj is IDictionary<string, object>)
+            {
+                foreach (var kv in (IDictionary<string, object>)settingsObj)
+                {
+                    ControlSpec ctrl;
+                    if (Manifest.ControlsById.TryGetValue(kv.Key, out ctrl))
+                    {
+                        if (ctrl.Type == "secret") continue;
+                        if (ctrl.Bind == null)
+                        {
+                            if (ctrl.Id == "appearance") State.SetAppearance(kv.Value as string ?? "system", false);
+                            else if (ctrl.Id == "language") State.SetLanguage(kv.Value as string ?? "auto", false);
+                            else if (ctrl.Id == "update_channel") State.SetUpdateChannel(kv.Value as string ?? "stable", false);
+                            else if (ctrl.Id == "check_updates_on_start") State.SetCheckUpdatesOnStart(kv.Value is bool ? (bool)kv.Value : true, false);
+                            else _memory[ctrl.Id] = MiniJson.DeepClone(kv.Value);
+                            continue;
+                        }
+                        string drv = StrProp(ctrl.Bind, "driver");
+                        if (drv == "launcher_json" && !BoolProp(ctrl.Bind, "ephemeral"))
+                        {
+                            JsonStore.Set(StrProp(ctrl.Bind, "key"), kv.Value, false);
+                            touchedJson = true;
+                        }
+                        else if (drv == "adapter" && StrProp(ctrl.Bind, "storage", "memory") == "launcher_json")
+                        {
+                            JsonStore.Set(StrProp(ctrl.Bind, "settingKey", ctrl.Id), kv.Value, false);
+                            touchedJson = true;
+                        }
+                        else if (drv == "launch_plan" && !BoolProp(ctrl.Bind, "ephemeral"))
+                        {
+                            JsonStore.Set("launch_plan." + ctrl.Id, kv.Value, false);
+                            touchedJson = true;
+                        }
+                        else if (drv == "ini")
+                        {
+                            try
+                            {
+                                var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
+                                ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), kv.Value, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
+                                touchedIni.Add(ini.FilePath);
+                            }
+                            catch (IOException) { hadSettingError = true; }
+                            catch (UnauthorizedAccessException) { hadSettingError = true; }
+                            catch (ArgumentException) { hadSettingError = true; }
+                            catch (ManifestException) { hadSettingError = true; }
+                        }
+                        else if (drv == "registry")
+                        {
+                            try
+                            {
+                                RegistryStore.SetTyped(StrProp(ctrl.Bind, "hive", "HKCU"), StrProp(ctrl.Bind, "view", "default"), StrProp(ctrl.Bind, "key"), StrProp(ctrl.Bind, "value"), kv.Value, StrProp(ctrl.Bind, "valueType", "string"));
+                                touchedReg = true;
+                            }
+                            catch (InvalidOperationException) { hadSettingError = true; }
+                            catch (ArgumentException) { hadSettingError = true; }
+                            catch (ManifestException) { hadSettingError = true; }
+                        }
+                        else
+                        {
+                            _memory[ctrl.Id] = MiniJson.DeepClone(kv.Value);
+                        }
+                    }
+                    else if (Regex.IsMatch(kv.Key, "^[a-z][a-zA-Z0-9_.]*$"))
+                    {
+                        JsonStore.Set(kv.Key, kv.Value, false);
+                        touchedJson = true;
+                    }
+                }
+            }
+            if (touchedJson)
+            {
+                try { JsonStore.Save(); }
+                catch (IOException) { hadSettingError = true; }
+                catch (UnauthorizedAccessException) { hadSettingError = true; }
+                catch (ManifestException) { hadSettingError = true; }
+            }
+            if (touchedReg)
+            {
+                try { RegistryStore.Save(); }
+                catch (IOException) { hadSettingError = true; }
+                catch (UnauthorizedAccessException) { hadSettingError = true; }
+                catch (ManifestException) { hadSettingError = true; }
+            }
+            foreach (string p in touchedIni)
+            {
+                try { _iniDrivers[p].Save(); }
+                catch (IOException) { hadSettingError = true; }
+                catch (UnauthorizedAccessException) { hadSettingError = true; }
+                catch (ManifestException) { hadSettingError = true; }
+            }
+
+            string rawGd = StrProp(res.Result, "gameDir", null);
+            if (!string.IsNullOrEmpty(rawGd) && string.IsNullOrEmpty(State.GameDir) && Directory.Exists(rawGd))
+            {
+                GameDir = Path.GetFullPath(rawGd);
+                _iniDrivers.Clear();
+                State.SetGameDir(GameDir, false);
+            }
+            if (hadSettingError) return false;
+            try { State.SetLegacyConfigImported(true, true); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            LegacyConfigImportedThisSession = true;
+            LegacyImportMessage = StrProp(res.Result, "message", "");
+            return true;
         }
 
         public void EnableSystemDynamicChoices(IList<MonitorInfo> monitors = null)
@@ -1043,6 +1546,7 @@ namespace Psylaunch
         public void ReloadAllStores()
         {
             try { JsonStore.Load(); } catch { }
+            try { RegistryStore.Load(); } catch { }
             foreach (var drv in _iniDrivers.Values)
             {
                 try { drv.Load(); } catch { }
@@ -1056,11 +1560,12 @@ namespace Psylaunch
             _iniDrivers.Clear();
             if (persist) State.SetGameDir(GameDir);
             ReloadAdapterManagedSettings();
+            ImportLegacyConfigIfNeeded();
         }
 
         IniDriver IniFor(string relFile, string baseDirKind = "game_dir")
         {
-            string root = string.Equals(baseDirKind, "data_dir", StringComparison.Ordinal) ? DataDir : GameDir;
+            string root = ResolveBaseDir(baseDirKind);
             string path = ManifestLoader.ResolveSafePath(root, relFile, "bind.file");
             IniDriver drv;
             if (!_iniDrivers.TryGetValue(path, out drv))
@@ -1084,8 +1589,11 @@ namespace Psylaunch
                     if (!string.IsNullOrEmpty(file))
                     {
                         string baseDirKind = StrProp(ctrl.Bind, "base", "game_dir");
-                        string root = string.Equals(baseDirKind, "data_dir", StringComparison.Ordinal) ? DataDir : GameDir;
-                        try { disabled.Add(ManifestLoader.ResolveSafePath(root, file, "bind.file")); }
+                        try
+                        {
+                            string root = ResolveBaseDir(baseDirKind);
+                            disabled.Add(ManifestLoader.ResolveSafePath(root, file, "bind.file"));
+                        }
                         catch (ManifestException) { }
                     }
                 }
@@ -1443,6 +1951,16 @@ namespace Psylaunch
                 var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
                 return ini.GetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), ctrl.DefaultValue, BoolProp(ctrl.Bind, "invert"));
             }
+            if (driver == "registry")
+            {
+                return RegistryStore.GetTyped(
+                    StrProp(ctrl.Bind, "hive", "HKCU"),
+                    StrProp(ctrl.Bind, "view", "default"),
+                    StrProp(ctrl.Bind, "key"),
+                    StrProp(ctrl.Bind, "value"),
+                    StrProp(ctrl.Bind, "valueType", "string"),
+                    ctrl.DefaultValue);
+            }
             object mem;
             return _memory.TryGetValue(controlId, out mem) ? MiniJson.DeepClone(mem) : MiniJson.DeepClone(ctrl.DefaultValue);
         }
@@ -1569,6 +2087,17 @@ namespace Psylaunch
                 var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
                 ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), value, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
                 if (save) ini.Save();
+            }
+            else if (driver == "registry")
+            {
+                RegistryStore.SetTyped(
+                    StrProp(ctrl.Bind, "hive", "HKCU"),
+                    StrProp(ctrl.Bind, "view", "default"),
+                    StrProp(ctrl.Bind, "key"),
+                    StrProp(ctrl.Bind, "value"),
+                    value,
+                    StrProp(ctrl.Bind, "valueType", "string"));
+                if (save) RegistryStore.Save();
             }
             else
             {
@@ -1849,6 +2378,7 @@ namespace Psylaunch
             if (tab == null || !tab.RestoreDefaults) return false;
             if (tab.Kind == "hosting") return RestoreHostingDefaults(save);
             bool touchedJson = false;
+            bool touchedReg = false;
             var touchedIni = new HashSet<string>(StringComparer.Ordinal);
             foreach (var sec in tab.Sections)
             {
@@ -1946,6 +2476,17 @@ namespace Psylaunch
                         ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), defVal, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
                         touchedIni.Add(ini.FilePath);
                     }
+                    else if (driver == "registry")
+                    {
+                        RegistryStore.SetTyped(
+                            StrProp(ctrl.Bind, "hive", "HKCU"),
+                            StrProp(ctrl.Bind, "view", "default"),
+                            StrProp(ctrl.Bind, "key"),
+                            StrProp(ctrl.Bind, "value"),
+                            defVal,
+                            StrProp(ctrl.Bind, "valueType", "string"));
+                        touchedReg = true;
+                    }
                     else
                     {
                         _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
@@ -1955,6 +2496,7 @@ namespace Psylaunch
             if (save)
             {
                 if (touchedJson) JsonStore.Save();
+                if (touchedReg) RegistryStore.Save();
                 foreach (var p in touchedIni) _iniDrivers[p].Save();
             }
             return true;
@@ -2205,6 +2747,7 @@ namespace Psylaunch
                 {
                     { "launchMode", string.IsNullOrEmpty(launchMode) ? "default" : launchMode },
                 };
+                if (!string.IsNullOrEmpty(State.PreferredRuntime)) payload["runtime"] = State.PreferredRuntime;
                 var hostingCtx = BuildHostingContext();
                 if (hostingCtx != null) payload["hosting"] = hostingCtx;
                 if (invite != null) payload["invite"] = invite;

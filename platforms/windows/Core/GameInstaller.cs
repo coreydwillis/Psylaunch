@@ -11,6 +11,11 @@ using System.Text.RegularExpressions;
 
 namespace Psylaunch
 {
+    public sealed class InstallerCanceledException : Exception
+    {
+        public InstallerCanceledException(string message) : base(message) { }
+    }
+
     public sealed class GameInstallCandidate
     {
         public string Path { get; set; }
@@ -59,8 +64,10 @@ namespace Psylaunch
         public List<string> SteamRoots { get; set; }
         public List<string> GogRegistryPaths { get; set; }
         public List<string> FixedDrives { get; set; }
+        public List<string> RemovableRoots { get; set; }
         public List<string> ExtraRoots { get; set; }
         public Dictionary<string, string> EnvVars { get; set; }
+        public Dictionary<string, string> RegistryValues { get; set; }
 
         public SearchEnvironment()
         {
@@ -68,6 +75,7 @@ namespace Psylaunch
             SteamRoots = new List<string>();
             GogRegistryPaths = new List<string>();
             FixedDrives = new List<string>();
+            RemovableRoots = new List<string>();
             ExtraRoots = new List<string>();
         }
     }
@@ -79,6 +87,14 @@ namespace Psylaunch
         static readonly Regex AcfDirRegex = new Regex("\"installdir\"\\s+\"([^\"]+)\"", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly Regex BinPartRegex = new Regex(@"-(\d+)\.bin$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly Regex DrivePrefixRegex = new Regex(@"^[A-Za-z]:", RegexOptions.Compiled);
+        const int MaxDiscoveryDirs = 2000;
+
+        static readonly HashSet<string> DefaultSkipDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "$recycle.bin", "system volume information", "node_modules", ".git", ".hg", ".svn",
+            ".cache", ".trash", ".trash-1000", "windows", "winsxs", "system32", "syswow64",
+            "__pycache__", "proc", "sys", "dev",
+        };
 
         public static bool IsPortalPath(string path)
         {
@@ -104,6 +120,23 @@ namespace Psylaunch
             }
         }
 
+        public static string DisplayGamePath(string path, bool shortenHome = false, string homeDir = null)
+        {
+            string norm = NormalizeGamePath(path);
+            if (shortenHome && !string.IsNullOrEmpty(norm))
+            {
+                string home = !string.IsNullOrEmpty(homeDir) ? homeDir : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(home))
+                {
+                    home = home.TrimEnd('\\', '/');
+                    if (norm.StartsWith(home + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                        norm.StartsWith(home + "/", StringComparison.OrdinalIgnoreCase))
+                        return "~" + norm.Substring(home.Length);
+                }
+            }
+            return norm;
+        }
+
         public static string Sha256File(string path)
         {
             try
@@ -122,6 +155,20 @@ namespace Psylaunch
             {
                 return null;
             }
+        }
+
+        static string FormatBytes(long bytes)
+        {
+            double val = Math.Max(0L, bytes);
+            string[] units = { "B", "KB", "MB", "GB", "TB" };
+            int idx = 0;
+            while (val >= 1024.0 && idx + 1 < units.Length)
+            {
+                val /= 1024.0;
+                idx++;
+            }
+            if (idx == 0) return ((long)val).ToString(CultureInfo.InvariantCulture) + " B";
+            return val.ToString("0.0", CultureInfo.InvariantCulture) + " " + units[idx];
         }
 
         static bool IsUnsafeRelative(string entry)
@@ -178,13 +225,27 @@ namespace Psylaunch
                 foreach (string part in relPath.Replace('\\', '/').Split('/'))
                 {
                     if (string.IsNullOrEmpty(part) || part == ".") continue;
-                    cur = Path.Combine(cur, part);
+                    string next = Path.Combine(cur, part);
+                    if (!File.Exists(next) && !Directory.Exists(next) && Directory.Exists(cur))
+                    {
+                        string ciMatch = null;
+                        foreach (string entry in Directory.GetFileSystemEntries(cur))
+                        {
+                            if (string.Equals(Path.GetFileName(entry), part, StringComparison.OrdinalIgnoreCase))
+                            {
+                                ciMatch = entry;
+                                break;
+                            }
+                        }
+                        if (ciMatch != null) next = ciMatch;
+                    }
+                    cur = next;
                     if (File.Exists(cur) || Directory.Exists(cur))
                     {
                         if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0) return null;
                     }
                 }
-                string full = Path.GetFullPath(Path.Combine(root, relPath.Replace('/', Path.DirectorySeparatorChar)));
+                string full = Path.GetFullPath(cur);
                 string prefix = root + Path.DirectorySeparatorChar;
                 if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
                 return full;
@@ -258,6 +319,204 @@ namespace Psylaunch
             return null;
         }
 
+        static string CleanRegistryPath(string raw, bool stripFilename)
+        {
+            string text = (raw ?? "").Trim();
+            if (text.Length == 0) return "";
+            if (text.StartsWith("\"", StringComparison.Ordinal))
+            {
+                int end = text.IndexOf('"', 1);
+                text = end > 1 ? text.Substring(1, end - 1) : text.Trim('"');
+            }
+            else
+            {
+                Match exeM = Regex.Match(text, @"^(.+?\.exe)\b", RegexOptions.IgnoreCase);
+                if (exeM.Success) text = exeM.Groups[1].Value;
+                else if (Regex.IsMatch(text, @",\s*-?\d+$"))
+                    text = text.Substring(0, text.LastIndexOf(','));
+            }
+            text = text.Trim().Trim('"');
+            if (text.Length == 0) return "";
+            string low = text.ToLowerInvariant();
+            if (stripFilename || low.EndsWith(".exe", StringComparison.Ordinal) || low.EndsWith(".dll", StringComparison.Ordinal) || low.EndsWith(".ico", StringComparison.Ordinal))
+            {
+                string norm = text.Replace('\\', '/');
+                int slash = norm.LastIndexOf('/');
+                if (slash > 0) return norm.Substring(0, slash);
+            }
+            return text;
+        }
+
+        static string LookupRegMap(Dictionary<string, string> lowerMap, string hive, string key, string valueName, string view)
+        {
+            string normHive = (hive ?? "HKLM").ToUpperInvariant();
+            string normKey = (key ?? "").Replace('/', '\\').Trim('\\');
+            string normVal = valueName == "(Default)" ? "" : (valueName ?? "");
+            var cands = new List<string>();
+            if (view == "registry32" || view == "registry64")
+                cands.Add(normHive + "\\" + view + "\\" + normKey + "\\" + normVal);
+            cands.Add(normHive + "\\" + normKey + "\\" + normVal);
+            if (normVal.Length == 0) cands.Add(normHive + "\\" + normKey + "\\(Default)");
+            foreach (string c in cands)
+            {
+                string v;
+                if (lowerMap.TryGetValue(c.ToLowerInvariant(), out v) && !string.IsNullOrEmpty(v.Trim()))
+                    return v;
+            }
+            return null;
+        }
+
+        static List<string> Wow64Variants(string key, string view)
+        {
+            string normKey = (key ?? "").Replace('/', '\\').Trim('\\');
+            string low = normKey.ToLowerInvariant();
+            if (view == "registry64") return new List<string> { normKey };
+            if (view == "registry32")
+            {
+                if (low.StartsWith("software\\", StringComparison.Ordinal) && low.IndexOf("wow6432node\\", StringComparison.Ordinal) < 0)
+                    return new List<string> { @"SOFTWARE\WOW6432Node\" + normKey.Substring(@"SOFTWARE\".Length) };
+                return new List<string> { normKey };
+            }
+            var list = new List<string> { normKey };
+            if (low.StartsWith("software\\", StringComparison.Ordinal) && low.IndexOf("wow6432node\\", StringComparison.Ordinal) < 0)
+                list.Add(@"SOFTWARE\WOW6432Node\" + normKey.Substring(@"SOFTWARE\".Length));
+            return list;
+        }
+
+        static string ReadSystemRegistryValue(string hive, string keyPath, string valueName, string view)
+        {
+            if (Path.DirectorySeparatorChar != '\\') return null;
+            try
+            {
+                Type regKeyType = Type.GetType("Microsoft.Win32.RegistryKey, mscorlib");
+                Type hiveType = Type.GetType("Microsoft.Win32.RegistryHive, mscorlib");
+                Type viewType = Type.GetType("Microsoft.Win32.RegistryView, mscorlib");
+                if (regKeyType != null && hiveType != null && viewType != null)
+                {
+                    object hiveVal = Enum.Parse(hiveType, string.Equals(hive, "HKCU", StringComparison.OrdinalIgnoreCase) ? "CurrentUser" : "LocalMachine");
+                    string viewName = view == "registry32" ? "Registry32" : (view == "registry64" ? "Registry64" : "Default");
+                    object viewVal = Enum.Parse(viewType, viewName);
+                    MethodInfo openBase = regKeyType.GetMethod("OpenBaseKey", new[] { hiveType, viewType });
+                    if (openBase != null)
+                    {
+                        using (IDisposable baseKey = openBase.Invoke(null, new[] { hiveVal, viewVal }) as IDisposable)
+                        {
+                            if (baseKey != null)
+                            {
+                                MethodInfo openSub = baseKey.GetType().GetMethod("OpenSubKey", new[] { typeof(string) });
+                                if (openSub != null)
+                                {
+                                    using (IDisposable sub = openSub.Invoke(baseKey, new object[] { keyPath }) as IDisposable)
+                                    {
+                                        if (sub != null)
+                                        {
+                                            MethodInfo getVal = sub.GetType().GetMethod("GetValue", new[] { typeof(string) });
+                                            if (getVal != null)
+                                            {
+                                                object rv = getVal.Invoke(sub, new object[] { valueName ?? "" });
+                                                return rv == null ? null : rv.ToString();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        static List<string> EvaluateRegistryLocators(IList<object> regRules, Dictionary<string, string> registryValues)
+        {
+            var results = new List<string>();
+            if (regRules == null || regRules.Count == 0) return results;
+            Dictionary<string, string> lowerMap = null;
+            if (registryValues != null)
+            {
+                lowerMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in registryValues)
+                    lowerMap[kv.Key.Replace('/', '\\').ToLowerInvariant()] = kv.Value;
+            }
+            else if (Path.DirectorySeparatorChar != '\\')
+            {
+                return results;
+            }
+
+            foreach (var item in regRules)
+            {
+                var rr = item as IDictionary<string, object>;
+                if (rr == null) continue;
+                object hiveObj, keyObj, valObj, viewObj, kindObj, stripObj;
+                string hive = (rr.TryGetValue("hive", out hiveObj) && hiveObj is string ? (string)hiveObj : "HKLM").ToUpperInvariant();
+                string rawKey = (rr.TryGetValue("key", out keyObj) && keyObj is string ? (string)keyObj : "").Replace('/', '\\').Trim('\\');
+                if (rawKey.Length == 0) continue;
+                string kind = rr.TryGetValue("kind", out kindObj) && kindObj is string ? (string)kindObj : "path";
+                string view = rr.TryGetValue("view", out viewObj) && viewObj is string ? (string)viewObj : "auto";
+                bool stripFn = rr.TryGetValue("stripFilename", out stripObj) && stripObj is bool && (bool)stripObj;
+                string valOpt = rr.TryGetValue("value", out valObj) && valObj is string ? (string)valObj : null;
+
+                Func<string, string, string> getVal = (k, vn) => lowerMap != null
+                    ? LookupRegMap(lowerMap, hive, k, vn, view)
+                    : ReadSystemRegistryValue(hive, k, vn, view);
+
+                if (kind == "uninstall")
+                {
+                    var keys = rawKey.StartsWith("software\\", StringComparison.OrdinalIgnoreCase)
+                        ? Wow64Variants(rawKey, view)
+                        : Wow64Variants(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + rawKey, view);
+                    string[] namesToTry = valOpt != null ? new[] { valOpt } : new[] { "InstallLocation", "UninstallString", "DisplayIcon" };
+                    foreach (string k in keys)
+                    {
+                        foreach (string vn in namesToTry)
+                        {
+                            string raw = getVal(k, vn);
+                            if (!string.IsNullOrEmpty(raw))
+                            {
+                                string c = CleanRegistryPath(raw, stripFn || vn == "UninstallString" || vn == "DisplayIcon");
+                                if (c.Length > 0) results.Add(c);
+                            }
+                        }
+                    }
+                }
+                else if (kind == "app_paths")
+                {
+                    var keys = rawKey.StartsWith("software\\", StringComparison.OrdinalIgnoreCase)
+                        ? Wow64Variants(rawKey, view)
+                        : Wow64Variants(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + rawKey, view);
+                    string[] namesToTry = valOpt != null ? new[] { valOpt } : new[] { "Path", "" };
+                    foreach (string k in keys)
+                    {
+                        foreach (string vn in namesToTry)
+                        {
+                            string raw = getVal(k, vn);
+                            if (!string.IsNullOrEmpty(raw))
+                            {
+                                string c = CleanRegistryPath(raw, stripFn || vn.Length == 0);
+                                if (c.Length > 0) results.Add(c);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var keys = Wow64Variants(rawKey, view);
+                    string vn = valOpt ?? "";
+                    foreach (string k in keys)
+                    {
+                        string raw = getVal(k, vn);
+                        if (!string.IsNullOrEmpty(raw))
+                        {
+                            string c = CleanRegistryPath(raw, stripFn);
+                            if (c.Length > 0) results.Add(c);
+                        }
+                    }
+                }
+            }
+            return results;
+        }
+
         static void ReadWindowsRegistryPaths(List<string> steamRoots, List<string> gogPaths)
         {
             if (Path.DirectorySeparatorChar != '\\') return;
@@ -316,6 +575,156 @@ namespace Psylaunch
             catch { }
         }
 
+        static List<string> DefaultRemovableRoots(string platform)
+        {
+            var roots = new List<string>();
+            if (platform == "windows" && Path.DirectorySeparatorChar == '\\')
+            {
+                try
+                {
+                    foreach (var d in DriveInfo.GetDrives())
+                        if (d.DriveType == DriveType.Removable && d.IsReady) roots.Add(d.Name);
+                }
+                catch { }
+            }
+            else if (platform == "linux")
+            {
+                Action<string> addDir = p =>
+                {
+                    try { if (Directory.Exists(p) && (File.GetAttributes(p) & FileAttributes.ReparsePoint) == 0 && !roots.Contains(p)) roots.Add(p); }
+                    catch { }
+                };
+                addDir("/run/media/mmcblk0p1");
+                foreach (string baseDir in new[] { "/run/media", "/media", "/mnt" })
+                {
+                    try
+                    {
+                        if (!Directory.Exists(baseDir)) continue;
+                        foreach (string child in Directory.GetDirectories(baseDir))
+                        {
+                            addDir(child);
+                            if (baseDir != "/mnt")
+                            {
+                                try { foreach (string sub in Directory.GetDirectories(child)) addDir(sub); }
+                                catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return roots;
+        }
+
+        static bool WildcardMatch(string text, string pattern)
+        {
+            string t = (text ?? "").ToLowerInvariant();
+            string p = (pattern ?? "").ToLowerInvariant();
+            int ti = 0, pi = 0, starIdx = -1, matchIdx = 0;
+            while (ti < t.Length)
+            {
+                if (pi < p.Length && (p[pi] == '?' || p[pi] == t[ti])) { ti++; pi++; }
+                else if (pi < p.Length && p[pi] == '*') { starIdx = pi; matchIdx = ti; pi++; }
+                else if (starIdx != -1) { pi = starIdx + 1; matchIdx++; ti = matchIdx; }
+                else return false;
+            }
+            while (pi < p.Length && p[pi] == '*') pi++;
+            return pi == p.Length;
+        }
+
+        static List<string> ExpandGlobPattern(string pattern, HashSet<string> skipDirs)
+        {
+            string norm = (pattern ?? "").Replace('\\', '/');
+            if (norm.IndexOf('*') < 0 && norm.IndexOf('?') < 0)
+                return new List<string> { norm.Replace('/', Path.DirectorySeparatorChar) };
+            bool isAbs = norm.StartsWith("/", StringComparison.Ordinal);
+            bool hasDrive = DrivePrefixRegex.IsMatch(norm);
+            var parts = new List<string>();
+            foreach (string s in norm.Split('/'))
+                if (s.Length > 0) parts.Add(s);
+            if (parts.Count == 0) return new List<string>();
+
+            var cur = new List<string>();
+            int startIdx = 0;
+            if (hasDrive) { cur.Add(parts[0] + Path.DirectorySeparatorChar); startIdx = 1; }
+            else if (isAbs) cur.Add("/");
+            else cur.Add(".");
+
+            int visited = 0;
+            for (int i = startIdx; i < parts.Count; i++)
+            {
+                string seg = parts[i];
+                bool hasWild = seg.IndexOf('*') >= 0 || seg.IndexOf('?') >= 0;
+                bool isLast = i == parts.Count - 1;
+                var next = new List<string>();
+                foreach (string b in cur)
+                {
+                    if (visited >= MaxDiscoveryDirs) break;
+                    if (!hasWild)
+                    {
+                        string cand = Path.Combine(b, seg);
+                        if (isLast || (Directory.Exists(cand) && (File.GetAttributes(cand) & FileAttributes.ReparsePoint) == 0))
+                            next.Add(cand);
+                        continue;
+                    }
+                    if (!Directory.Exists(b)) continue;
+                    string[] children;
+                    try { children = Directory.GetDirectories(b); }
+                    catch { continue; }
+                    Array.Sort(children, StringComparer.OrdinalIgnoreCase);
+                    foreach (string child in children)
+                    {
+                        visited++;
+                        if (visited > MaxDiscoveryDirs) break;
+                        try { if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue; }
+                        catch { continue; }
+                        string cname = Path.GetFileName(child);
+                        if (skipDirs.Contains(cname)) continue;
+                        if (WildcardMatch(cname, seg)) next.Add(child);
+                    }
+                }
+                cur = next;
+                if (cur.Count == 0) break;
+            }
+            return cur;
+        }
+
+        static List<string> WalkBoundedDirs(string root, int maxDepth, HashSet<string> skipDirs)
+        {
+            var outList = new List<string> { root };
+            try
+            {
+                if (maxDepth <= 0 || !Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                    return outList;
+            }
+            catch { return outList; }
+
+            var queue = new Queue<KeyValuePair<string, int>>();
+            queue.Enqueue(new KeyValuePair<string, int>(root, 0));
+            int visited = 0;
+            while (queue.Count > 0 && visited < MaxDiscoveryDirs)
+            {
+                var item = queue.Dequeue();
+                if (item.Value >= maxDepth) continue;
+                string[] children;
+                try { children = Directory.GetDirectories(item.Key); }
+                catch { continue; }
+                Array.Sort(children, StringComparer.OrdinalIgnoreCase);
+                foreach (string child in children)
+                {
+                    visited++;
+                    if (visited > MaxDiscoveryDirs) break;
+                    try { if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue; }
+                    catch { continue; }
+                    string cname = Path.GetFileName(child);
+                    if (skipDirs.Contains(cname)) continue;
+                    outList.Add(child);
+                    if (item.Value + 1 < maxDepth) queue.Enqueue(new KeyValuePair<string, int>(child, item.Value + 1));
+                }
+            }
+            return outList;
+        }
+
         static string GetEnv(SearchEnvironment env, string key, string fallback)
         {
             string v;
@@ -324,7 +733,7 @@ namespace Psylaunch
             return !string.IsNullOrEmpty(sys) ? sys : fallback;
         }
 
-        static string ExpandLocator(string raw, string home, SearchEnvironment env)
+        static List<string> ExpandLocator(string raw, string home, SearchEnvironment env, List<string> fixedDrives, List<string> removableRoots, bool allowRemovable)
         {
             string text = raw;
             if (text == "~" || text.StartsWith("~/", StringComparison.Ordinal) || text.StartsWith("~\\", StringComparison.Ordinal))
@@ -334,8 +743,37 @@ namespace Psylaunch
             text = text.Replace("$APPDATA", GetEnv(env, "APPDATA", Path.Combine(home, "AppData", "Roaming")));
             text = text.Replace("$PROGRAMFILES_X86", GetEnv(env, "ProgramFiles(x86)", Path.Combine(home, "Program Files (x86)")));
             text = text.Replace("$PROGRAMFILES", GetEnv(env, "ProgramFiles", Path.Combine(home, "Program Files")));
-            text = text.Replace("$DRIVE_C", GetEnv(env, "SystemDrive", "C:") + Path.DirectorySeparatorChar);
-            return text.Replace('/', Path.DirectorySeparatorChar);
+
+            var expanded = new List<string> { text };
+            if (text.IndexOf("$REMOVABLE", StringComparison.Ordinal) >= 0)
+            {
+                if (!allowRemovable || removableRoots.Count == 0) return new List<string>();
+                var next = new List<string>();
+                foreach (string r in removableRoots)
+                    next.Add(text.Replace("$REMOVABLE", r.TrimEnd('\\', '/')));
+                expanded = next;
+            }
+            bool hasDriveTok = false;
+            foreach (string item in expanded)
+                if (item.IndexOf("$DRIVE_C", StringComparison.Ordinal) >= 0) { hasDriveTok = true; break; }
+            if (hasDriveTok)
+            {
+                var drives = new List<string>();
+                foreach (string d in fixedDrives) drives.Add(d.TrimEnd('\\', '/'));
+                if (allowRemovable) foreach (string r in removableRoots) drives.Add(r.TrimEnd('\\', '/'));
+                if (drives.Count == 0) drives.Add(GetEnv(env, "SystemDrive", "C:").TrimEnd('\\', '/'));
+                var next = new List<string>();
+                foreach (string item in expanded)
+                {
+                    if (item.IndexOf("$DRIVE_C", StringComparison.Ordinal) >= 0)
+                        foreach (string d in drives) next.Add(item.Replace("$DRIVE_C", d + Path.DirectorySeparatorChar));
+                    else next.Add(item);
+                }
+                expanded = next;
+            }
+            for (int i = 0; i < expanded.Count; i++)
+                expanded[i] = expanded[i].Replace('/', Path.DirectorySeparatorChar);
+            return expanded;
         }
 
         public static List<GameInstallCandidate> DiscoverGameInstalls(
@@ -349,8 +787,24 @@ namespace Psylaunch
             string home = !string.IsNullOrEmpty(cfg.HomeDir) ? cfg.HomeDir : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var inst = InstallerCap(manifest);
             var names = DirNames(manifest);
-            object appIdObj;
+            object appIdObj, scanRemObj;
             string steamAppId = inst != null && inst.TryGetValue("steamAppId", out appIdObj) && appIdObj != null ? appIdObj.ToString().Trim() : "";
+            bool scanRemovable = !(inst != null && inst.TryGetValue("scanRemovableMedia", out scanRemObj) && scanRemObj is bool && !(bool)scanRemObj);
+
+            var removableRoots = new List<string>(cfg.RemovableRoots);
+            if (removableRoots.Count == 0 && scanRemovable)
+                removableRoots.AddRange(DefaultRemovableRoots(cfg.Platform));
+
+            var drives = new List<string>(cfg.FixedDrives);
+            if (drives.Count == 0 && cfg.Platform == "windows" && Path.DirectorySeparatorChar == '\\')
+            {
+                try
+                {
+                    foreach (var d in DriveInfo.GetDrives())
+                        if (d.DriveType == DriveType.Fixed) drives.Add(d.Name);
+                }
+                catch { }
+            }
 
             var rawCandidates = new List<KeyValuePair<string, string>>();
             foreach (string extra in cfg.ExtraRoots)
@@ -374,8 +828,20 @@ namespace Psylaunch
                             if (pl != null && string.Equals(pl.ToString(), cfg.Platform, StringComparison.OrdinalIgnoreCase)) { match = true; break; }
                         if (!match) continue;
                     }
-                    object srcObj, pathsObj;
+                    object srcObj, pathsObj, regObj, allowRemObj, depthObj, skipObj;
                     string src = rule.TryGetValue("source", out srcObj) && srcObj is string ? (string)srcObj : "native";
+                    bool allowRem = rule.TryGetValue("allowRemovable", out allowRemObj) && allowRemObj is bool ? (bool)allowRemObj : scanRemovable;
+                    int maxDepth = rule.TryGetValue("maxDepth", out depthObj) && MiniJson.IsNumber(depthObj) ? Math.Max(0, Convert.ToInt32(depthObj, CultureInfo.InvariantCulture)) : 0;
+                    var skipDirs = new HashSet<string>(DefaultSkipDirs, StringComparer.OrdinalIgnoreCase);
+                    if (rule.TryGetValue("skipDirs", out skipObj) && skipObj is IList<object>)
+                    {
+                        foreach (var sItem in (IList<object>)skipObj)
+                        {
+                            string sd = sItem == null ? "" : sItem.ToString().Trim();
+                            if (sd.Length > 0) skipDirs.Add(sd);
+                        }
+                    }
+
                     if (rule.TryGetValue("paths", out pathsObj) && pathsObj is IList<object>)
                     {
                         foreach (var po in (IList<object>)pathsObj)
@@ -386,30 +852,60 @@ namespace Psylaunch
                             foreach (string seg in rp.Replace('\\', '/').Split('/'))
                                 if (seg == "..") { hasDotDot = true; break; }
                             if (hasDotDot) continue;
-                            rawCandidates.Add(new KeyValuePair<string, string>(ExpandLocator(rp, home, cfg), src));
+                            foreach (string expanded in ExpandLocator(rp, home, cfg, drives, removableRoots, allowRem))
+                            {
+                                foreach (string matched in ExpandGlobPattern(expanded, skipDirs))
+                                {
+                                    if (maxDepth > 0)
+                                    {
+                                        foreach (string walked in WalkBoundedDirs(matched, maxDepth, skipDirs))
+                                            rawCandidates.Add(new KeyValuePair<string, string>(walked, src));
+                                    }
+                                    else
+                                    {
+                                        rawCandidates.Add(new KeyValuePair<string, string>(matched, src));
+                                    }
+                                }
+                            }
                         }
+                    }
+                    if (rule.TryGetValue("registry", out regObj) && regObj is IList<object>)
+                    {
+                        foreach (string rpath in EvaluateRegistryLocators((IList<object>)regObj, cfg.RegistryValues))
+                            rawCandidates.Add(new KeyValuePair<string, string>(rpath, src));
                     }
                 }
             }
 
             var steamRoots = new List<string>(cfg.SteamRoots);
             var gogPaths = new List<string>(cfg.GogRegistryPaths);
-            if (cfg.SteamRoots.Count == 0 && cfg.GogRegistryPaths.Count == 0 && cfg.FixedDrives.Count == 0)
+            if (cfg.RegistryValues != null)
+            {
+                if (!string.IsNullOrEmpty(steamAppId))
+                {
+                    var sRule = new Dictionary<string, object>(StringComparer.Ordinal) { { "hive", "HKLM" }, { "key", "Steam App " + steamAppId }, { "kind", "uninstall" }, { "view", "auto" } };
+                    foreach (string sp in EvaluateRegistryLocators(new List<object> { sRule }, cfg.RegistryValues))
+                        rawCandidates.Add(new KeyValuePair<string, string>(sp, "steam"));
+                }
+                object gidsObj;
+                if (inst != null && inst.TryGetValue("gogGameIds", out gidsObj) && gidsObj is IList<object>)
+                {
+                    foreach (var go in (IList<object>)gidsObj)
+                    {
+                        string gid = go == null ? "" : go.ToString().Trim();
+                        if (gid.Length == 0) continue;
+                        var gRule = new Dictionary<string, object>(StringComparer.Ordinal) { { "hive", "HKLM" }, { "key", @"SOFTWARE\GOG.com\Games\" + gid }, { "value", "path" }, { "kind", "path" }, { "view", "auto" } };
+                        foreach (string gp in EvaluateRegistryLocators(new List<object> { gRule }, cfg.RegistryValues))
+                            gogPaths.Add(gp);
+                    }
+                }
+            }
+            else if (cfg.SteamRoots.Count == 0 && cfg.GogRegistryPaths.Count == 0 && cfg.FixedDrives.Count == 0)
             {
                 ReadWindowsRegistryPaths(steamRoots, gogPaths);
             }
             foreach (string gp in gogPaths) rawCandidates.Add(new KeyValuePair<string, string>(gp, "gog"));
 
-            var drives = new List<string>(cfg.FixedDrives);
-            if (drives.Count == 0 && cfg.Platform == "windows" && Path.DirectorySeparatorChar == '\\')
-            {
-                try
-                {
-                    foreach (var d in DriveInfo.GetDrives())
-                        if (d.DriveType == DriveType.Fixed) drives.Add(d.Name);
-                }
-                catch { }
-            }
             foreach (string d in drives)
             {
                 steamRoots.Add(Path.Combine(d, "Program Files (x86)", "Steam"));
@@ -426,13 +922,29 @@ namespace Psylaunch
                 }
             }
 
+            var extraSteamLibs = new List<string>();
+            if (scanRemovable)
+            {
+                foreach (string rem in removableRoots)
+                {
+                    foreach (string n in names)
+                    {
+                        rawCandidates.Add(new KeyValuePair<string, string>(Path.Combine(rem, n), "native"));
+                        rawCandidates.Add(new KeyValuePair<string, string>(Path.Combine(rem, "Games", n), "native"));
+                        rawCandidates.Add(new KeyValuePair<string, string>(Path.Combine(rem, "GOG Games", n), "gog"));
+                    }
+                    if (Directory.Exists(Path.Combine(rem, "SteamLibrary", "steamapps"))) extraSteamLibs.Add(Path.Combine(rem, "SteamLibrary"));
+                    if (Directory.Exists(Path.Combine(rem, "steamapps"))) extraSteamLibs.Add(rem);
+                }
+            }
+
             foreach (string n in names)
             {
                 rawCandidates.Add(new KeyValuePair<string, string>(Path.Combine(home, "Games", n), "native"));
                 rawCandidates.Add(new KeyValuePair<string, string>(Path.Combine(home, "GOG Games", n), "gog"));
             }
 
-            var allSteamLibs = new List<string>();
+            var allSteamLibs = new List<string>(extraSteamLibs);
             foreach (string sr in steamRoots)
             {
                 allSteamLibs.Add(sr);
@@ -694,6 +1206,153 @@ namespace Psylaunch
             return result;
         }
 
+        static List<string> InstallerMatchTokens(ResolvedManifest manifest)
+        {
+            var tokens = new List<string>();
+            var rawItems = new List<string>();
+            object pidObj, gidsObj;
+            if (manifest.Product != null && manifest.Product.TryGetValue("id", out pidObj) && pidObj is string)
+                rawItems.Add((string)pidObj);
+            if (!string.IsNullOrEmpty(manifest.ProductName))
+                rawItems.Add(manifest.ProductName);
+            rawItems.AddRange(DirNames(manifest));
+            var inst = InstallerCap(manifest);
+            if (inst != null && inst.TryGetValue("gogGameIds", out gidsObj) && gidsObj is IList<object>)
+            {
+                foreach (var g in (IList<object>)gidsObj)
+                    if (g != null) rawItems.Add(g.ToString());
+            }
+            foreach (string item in rawItems)
+            {
+                string norm = Regex.Replace(item.ToLowerInvariant(), "[^a-z0-9]+", "");
+                if (norm.Length >= 3 && !tokens.Contains(norm)) tokens.Add(norm);
+            }
+            return tokens;
+        }
+
+        public static List<GogInstallerInfo> DiscoverGogInstallers(ResolvedManifest manifest, SearchEnvironment env = null)
+        {
+            var cfg = env ?? new SearchEnvironment { Platform = manifest.Platform };
+            string home = !string.IsNullOrEmpty(cfg.HomeDir) ? cfg.HomeDir : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var inst = InstallerCap(manifest);
+            object prefObj;
+            string prefix = (inst != null && inst.TryGetValue("gogInstallerPrefix", out prefObj) && prefObj is string ? (string)prefObj : "setup_").ToLowerInvariant();
+            bool specificPrefix = prefix != "setup_";
+            var tokens = InstallerMatchTokens(manifest);
+
+            var scanDirs = new List<string>
+            {
+                Path.Combine(home, "Downloads"),
+                Path.Combine(home, "Desktop"),
+                Path.Combine(home, "Documents"),
+            };
+            string downloads = scanDirs[0];
+            if (Directory.Exists(downloads))
+            {
+                try
+                {
+                    foreach (string child in Directory.GetDirectories(downloads))
+                    {
+                        string cname = Path.GetFileName(child);
+                        if (!DefaultSkipDirs.Contains(cname) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                            scanDirs.Add(child);
+                    }
+                }
+                catch { }
+            }
+            scanDirs.AddRange(cfg.ExtraRoots);
+
+            var found = new List<GogInstallerInfo>();
+            var seen = new HashSet<string>(cfg.Platform == "windows" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            foreach (string d in scanDirs)
+            {
+                if (!Directory.Exists(d)) continue;
+                string[] files;
+                try { files = Directory.GetFiles(d); }
+                catch { continue; }
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                Array.Reverse(files);
+                foreach (string f in files)
+                {
+                    string name = Path.GetFileName(f);
+                    string low = name.ToLowerInvariant();
+                    if (!low.StartsWith(prefix, StringComparison.Ordinal) || !low.EndsWith(".exe", StringComparison.Ordinal)) continue;
+                    if (!specificPrefix && tokens.Count > 0)
+                    {
+                        string stemNorm = Regex.Replace(Path.GetFileNameWithoutExtension(f).ToLowerInvariant(), "[^a-z0-9]+", "");
+                        bool matched = false;
+                        foreach (string tok in tokens)
+                            if (stemNorm.IndexOf(tok, StringComparison.Ordinal) >= 0) { matched = true; break; }
+                        if (!matched) continue;
+                    }
+                    string key = NormalizeGamePath(f);
+                    if (seen.Contains(key)) continue;
+                    var info = InspectGogInstaller(f, manifest);
+                    if (info.Found)
+                    {
+                        seen.Add(key);
+                        found.Add(info);
+                    }
+                }
+            }
+            return found;
+        }
+
+        public static string FindExtractorTool(string name, string appDir = null, Func<string, string> whichFn = null)
+        {
+            string exeName = Path.DirectorySeparatorChar == '\\' && !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? name + ".exe"
+                : name;
+            var dirs = new List<string>();
+            string envTools = Environment.GetEnvironmentVariable("PSYLAUNCH_TOOLS_DIR");
+            if (!string.IsNullOrEmpty(envTools)) dirs.Add(envTools);
+            if (!string.IsNullOrEmpty(appDir)) dirs.Add(Path.Combine(appDir, "tools"));
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (!string.IsNullOrEmpty(baseDir)) dirs.Add(Path.Combine(baseDir, "tools"));
+            }
+            catch { }
+            foreach (string d in dirs)
+            {
+                try
+                {
+                    string cand = Path.Combine(d, exeName);
+                    if (File.Exists(cand)) return cand;
+                }
+                catch { }
+            }
+            Func<string, string> finder = whichFn ?? FindOnPath;
+            string res = finder(exeName);
+            if (!string.IsNullOrEmpty(res)) return res;
+            return exeName != name ? finder(name) : null;
+        }
+
+        static long InstallerTotalBytes(GogInstallerInfo info)
+        {
+            long total = 0;
+            if (info == null || string.IsNullOrEmpty(info.InstallerExe)) return 0;
+            string folder = Path.GetDirectoryName(info.InstallerExe) ?? "";
+            try { total += new FileInfo(info.InstallerExe).Length; } catch { }
+            foreach (string part in info.ExpectedParts)
+            {
+                try { total += new FileInfo(Path.Combine(folder, part)).Length; } catch { }
+            }
+            return total;
+        }
+
+        static long DefaultFreeBytes(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(path));
+                if (string.IsNullOrEmpty(root)) return -1;
+                var di = new DriveInfo(root);
+                return di.AvailableFreeSpace;
+            }
+            catch { return -1; }
+        }
+
         public static string ValidateArchiveEntryPath(string destRoot, string entryPath)
         {
             if (IsUnsafeRelative(entryPath))
@@ -761,19 +1420,135 @@ namespace Psylaunch
             }
         }
 
+        static int RunStreamingProcess(
+            string fileName,
+            string[] args,
+            bool useShellExecute,
+            string workingDir,
+            Action<double, string> onProgress,
+            Func<bool> isCancelled,
+            Dictionary<string, string> uiStrings,
+            out string stderrText)
+        {
+            stderrText = "";
+            if (isCancelled != null && isCancelled())
+                throw new InstallerCanceledException(ManifestLoader.UiText(uiStrings, "ui.installer.canceled"));
+            var psi = new ProcessStartInfo(fileName, useShellExecute ? string.Join(" ", args) : GameAdapterRunner.JoinQuotedArgs(args))
+            {
+                WorkingDirectory = workingDir,
+                UseShellExecute = useShellExecute,
+                RedirectStandardOutput = !useShellExecute,
+                RedirectStandardError = !useShellExecute,
+                CreateNoWindow = !useShellExecute,
+            };
+            if (!useShellExecute)
+            {
+                string toolDir = Path.GetDirectoryName(fileName);
+                if (!string.IsNullOrEmpty(toolDir))
+                {
+                    string curPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+                    psi.EnvironmentVariables["PATH"] = curPath.Length > 0 ? toolDir + Path.PathSeparator + curPath : toolDir;
+                }
+            }
+            using (var job = new ProcessJobHandle())
+            using (var proc = Process.Start(psi))
+            {
+                if (proc == null) throw new InvalidOperationException("Failed to start " + fileName);
+                job.Assign(proc);
+                string errBuf = "";
+                System.Threading.Thread errThread = null;
+                if (!useShellExecute)
+                {
+                    errThread = new System.Threading.Thread(() =>
+                    {
+                        try { errBuf = proc.StandardError.ReadToEnd(); } catch { }
+                    }) { IsBackground = true };
+                    errThread.Start();
+                }
+                double frac = 0.15;
+                if (!useShellExecute)
+                {
+                    string line;
+                    while ((line = proc.StandardOutput.ReadLine()) != null)
+                    {
+                        if (isCancelled != null && isCancelled())
+                        {
+                            ProcessTreeKiller.TerminateTree(proc, job);
+                            if (errThread != null) errThread.Join(500);
+                            throw new InstallerCanceledException(ManifestLoader.UiText(uiStrings, "ui.installer.canceled"));
+                        }
+                        string trimmed = line.Trim();
+                        if (onProgress != null && trimmed.Length > 0 && (trimmed.StartsWith("- \"", StringComparison.Ordinal) || trimmed.IndexOf("Extracting", StringComparison.OrdinalIgnoreCase) >= 0))
+                        {
+                            frac = Math.Min(0.92, frac + 0.005);
+                            int pct = (int)Math.Round(frac * 100.0);
+                            onProgress(frac, ManifestLoader.UiText(uiStrings, "ui.installer.extracting_progress", new KeyValuePair<string, string>("percent", pct.ToString(CultureInfo.InvariantCulture))));
+                        }
+                    }
+                    proc.WaitForExit();
+                }
+                else
+                {
+                    while (!proc.WaitForExit(150))
+                    {
+                        if (isCancelled != null && isCancelled())
+                        {
+                            ProcessTreeKiller.TerminateTree(proc, job);
+                            if (errThread != null) errThread.Join(500);
+                            throw new InstallerCanceledException(ManifestLoader.UiText(uiStrings, "ui.installer.canceled"));
+                        }
+                    }
+                }
+                if (errThread != null) errThread.Join(1000);
+                stderrText = errBuf;
+                if (isCancelled != null && isCancelled())
+                    throw new InstallerCanceledException(ManifestLoader.UiText(uiStrings, "ui.installer.canceled"));
+                return proc.ExitCode;
+            }
+        }
+
         public static string ExtractGogInstaller(
             string installerPath,
             ResolvedManifest manifest,
             string destDir = null,
-            Func<string, string[], int> runInstaller = null)
+            Func<string, string[], int> runInstaller = null,
+            string appDir = null,
+            Action<double, string> onProgress = null,
+            Func<bool> isCancelled = null,
+            Func<string, long> freeBytesFn = null)
         {
             var info = InspectGogInstaller(installerPath, manifest);
             if (!info.Found) throw new InvalidOperationException("Selected file or folder does not contain a matching GOG installer (.exe).");
             if (!info.Complete) throw new InvalidOperationException("Missing GOG installer parts: " + string.Join(", ", info.MissingParts.ToArray()));
+            if (isCancelled != null && isCancelled())
+                throw new InstallerCanceledException(Ui(manifest, "ui.installer.canceled"));
 
             string target = string.IsNullOrEmpty(destDir) ? DefaultGogInstallDir(manifest) : destDir;
             string parent = Path.GetDirectoryName(target) ?? ".";
             Directory.CreateDirectory(parent);
+
+            var inst = InstallerCap(manifest);
+            object reqObj;
+            long declaredReq = inst != null && inst.TryGetValue("requiredBytes", out reqObj) && MiniJson.IsNumber(reqObj)
+                ? Convert.ToInt64(reqObj, CultureInfo.InvariantCulture) : 0L;
+            long estReq = (long)(InstallerTotalBytes(info) * 2.2);
+            long requiredBytes = Math.Max(declaredReq, estReq);
+            if (requiredBytes > 0)
+            {
+                Func<string, long> availFn = freeBytesFn ?? DefaultFreeBytes;
+                long avail = availFn(parent);
+                if (avail >= 0 && avail < requiredBytes)
+                {
+                    throw new InvalidOperationException(ManifestLoader.UiText(
+                        manifest.UiStrings,
+                        "ui.installer.low_disk_space",
+                        new KeyValuePair<string, string>("required", FormatBytes(requiredBytes)),
+                        new KeyValuePair<string, string>("available", FormatBytes(avail))));
+                }
+            }
+
+            if (onProgress != null) onProgress(0.05, Ui(manifest, "ui.installer.extracting"));
+
             string staging = Path.Combine(parent, "." + Path.GetFileName(target) + ".extracting-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(staging);
             try
@@ -788,10 +1563,14 @@ namespace Psylaunch
                     "/DIR=\"" + staging + "\"",
                 };
                 int rc;
-                string inno = runInstaller == null ? FindOnPath("innoextract.exe") : null;
+                string inno = runInstaller == null ? FindExtractorTool("innoextract", appDir) : null;
                 if (runInstaller != null)
                 {
+                    if (isCancelled != null && isCancelled())
+                        throw new InstallerCanceledException(Ui(manifest, "ui.installer.canceled"));
                     rc = runInstaller(info.InstallerExe, args);
+                    if (isCancelled != null && isCancelled())
+                        throw new InstallerCanceledException(Ui(manifest, "ui.installer.canceled"));
                 }
                 else if (!string.IsNullOrEmpty(inno))
                 {
@@ -803,25 +1582,39 @@ namespace Psylaunch
                         Match lm = Regex.Match(rawLine.Trim(), "^-\\s+\"([^\"]+)\"");
                         if (lm.Success) ValidateArchiveEntryPath(staging, lm.Groups[1].Value);
                     }
-                    string extOut, extErr;
-                    rc = RunCaptureProcess(inno, new[] { "--extract", "--output-dir", staging, info.InstallerExe }, out extOut, out extErr);
+                    if (onProgress != null)
+                    {
+                        onProgress(0.15, ManifestLoader.UiText(manifest.UiStrings, "ui.installer.extracting_progress", new KeyValuePair<string, string>("percent", "15")));
+                    }
+                    string extErr;
+                    rc = RunStreamingProcess(
+                        inno,
+                        new[] { "--extract", "--output-dir", staging, info.InstallerExe },
+                        false,
+                        Path.GetDirectoryName(info.InstallerExe) ?? "",
+                        onProgress,
+                        isCancelled,
+                        manifest.UiStrings,
+                        out extErr);
                     if (rc != 0) throw new InvalidOperationException("innoextract --extract failed (" + rc + "): " + extErr.Trim());
                 }
                 else
                 {
-                    var psi = new ProcessStartInfo(info.InstallerExe, string.Join(" ", args))
-                    {
-                        WorkingDirectory = Path.GetDirectoryName(info.InstallerExe),
-                        UseShellExecute = true,
-                    };
-                    using (var proc = Process.Start(psi))
-                    {
-                        if (proc == null) throw new InvalidOperationException("Failed to start GOG installer.");
-                        proc.WaitForExit();
-                        rc = proc.ExitCode;
-                    }
+                    string extErr;
+                    rc = RunStreamingProcess(
+                        info.InstallerExe,
+                        args,
+                        true,
+                        Path.GetDirectoryName(info.InstallerExe) ?? "",
+                        onProgress,
+                        isCancelled,
+                        manifest.UiStrings,
+                        out extErr);
                 }
                 if (rc != 0) throw new InvalidOperationException("GOG installer exited with code " + rc);
+
+                if (isCancelled != null && isCancelled())
+                    throw new InstallerCanceledException(Ui(manifest, "ui.installer.canceled"));
 
                 ValidateExtractedTree(staging);
                 string candidate = staging;
@@ -851,6 +1644,7 @@ namespace Psylaunch
                 {
                     try { Directory.Delete(backup, true); } catch { }
                 }
+                if (onProgress != null) onProgress(1.0, Ui(manifest, "ui.installer.complete"));
                 return target;
             }
             finally

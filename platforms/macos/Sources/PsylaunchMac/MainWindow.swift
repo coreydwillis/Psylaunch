@@ -48,6 +48,210 @@ struct MainLauncherView: View {
         .sheet(isPresented: $vm.showingPrep, onDismiss: { vm.onPrepSheetDismissed() }) {
             prepSheet
         }
+        .sheet(isPresented: $vm.showingChooseGame) {
+            chooseGameSheet(snapshotDemo: false)
+        }
+        .sheet(isPresented: $vm.showingSnapshots) {
+            snapshotsSheet
+        }
+        .sheet(isPresented: $vm.showingExtractProgress) {
+            extractProgressSheet
+        }
+    }
+
+    private var extractProgressSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(vm.ui("ui.home.choose_game"))
+                .font(.headline)
+            Text(vm.extractMessage.isEmpty ? vm.ui("ui.installer.extracting") : vm.extractMessage)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            ProgressView(value: vm.extractProgress)
+                .progressViewStyle(.linear)
+            HStack {
+                Spacer()
+                Button(vm.ui("ui.prep.cancel")) {
+                    vm.cancelExtract()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func chooseGameSheet(snapshotDemo: Bool) -> some View {
+        let installerEnabled = vm.manifest.capabilityEnabled("installer")
+        let activePath = snapshotDemo ? "<GAME_DIR>" : vm.effectiveGameDir.path
+        let activeReady = snapshotDemo ? true : vm.editionStatus.ready
+        let installs = vm.mergedKnownInstalls(snapshotDemo: snapshotDemo)
+        let runtimes = vm.manifest.installerRuntimes
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(vm.ui("ui.home.choose_game"))
+                .font(.headline)
+            if !installs.isEmpty {
+                Text(vm.ui("ui.onboarding.detected_installs"))
+                    .font(.subheadline.weight(.semibold))
+                let rowsView = VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(installs.enumerated()), id: \.offset) { _, item in
+                        let isActive = activeReady && item.path == activePath
+                        let disp = snapshotDemo ? item.path : GameInstaller.displayGamePath(URL(fileURLWithPath: item.path))
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(disp)
+                                    .font(.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(item.source)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if isActive {
+                                Text(vm.ui("ui.onboarding.active_copy"))
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(accentOverrideColor.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(accentOverrideColor)
+                            } else {
+                                Button(vm.ui("ui.onboarding.use_copy")) {
+                                    vm.useKnownInstall(item.path)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+                if snapshotDemo {
+                    rowsView
+                } else {
+                    ScrollView {
+                        rowsView
+                    }
+                    .frame(maxHeight: 160)
+                }
+            }
+            if runtimes.count >= 2 {
+                HStack(spacing: 10) {
+                    Text(vm.ui("ui.onboarding.runtime_label"))
+                        .font(.subheadline)
+                    Spacer()
+                    Picker(
+                        vm.ui("ui.onboarding.runtime_label"),
+                        selection: Binding(
+                            get: {
+                                let cur = vm.preferredRuntime
+                                if runtimes.contains(where: { String(describing: $0.value) == cur }) {
+                                    return cur
+                                }
+                                return String(describing: runtimes[0].value)
+                            },
+                            set: { vm.updatePreferredRuntime($0) }
+                        )
+                    ) {
+                        ForEach(Array(runtimes.enumerated()), id: \.offset) { _, opt in
+                            Text(opt.label).tag(String(describing: opt.value))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+            if !snapshotDemo && installerEnabled && !vm.discoveredInstallers.isEmpty {
+                Text(vm.ui("ui.onboarding.detected_installers"))
+                    .font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(vm.discoveredInstallers.enumerated()), id: \.offset) { _, info in
+                        if let exe = info.installerExe {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(exe.lastPathComponent)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(GameInstaller.displayGamePath(exe.deletingLastPathComponent()))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                                Button(vm.ui("ui.onboarding.unpack_installer")) {
+                                    vm.showingChooseGame = false
+                                    vm.selectGameFolder(exe)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button(vm.ui("ui.installer.choose_folder")) {
+                    if !snapshotDemo { vm.pickGameFolderFromDialog() }
+                }
+                .buttonStyle(.borderedProminent)
+                if installerEnabled {
+                    Button(vm.ui("ui.installer.choose_installer")) {
+                        if !snapshotDemo { vm.pickGogInstallerFromDialog() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Spacer()
+                Button(vm.ui("ui.prep.close")) {
+                    if !snapshotDemo { vm.showingChooseGame = false }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private var snapshotsSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(vm.ui("ui.snapshots.title"))
+                .font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if vm.snapshots.isEmpty {
+                        Text(vm.ui("ui.snapshots.empty"))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ForEach(vm.snapshots, id: \.id) { snap in
+                            HStack(spacing: 8) {
+                                Text(ManifestLoader.uiText(vm.manifest.uiStrings, "ui.snapshots.item_summary", [
+                                    "date": snap.createdAtUtc,
+                                    "count": String(snap.fileCount),
+                                ]))
+                                .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button(vm.ui("ui.snapshots.restore")) {
+                                    vm.restoreSnapshotItem(snap.id)
+                                }
+                                .buttonStyle(.bordered)
+                                Button(vm.ui("ui.snapshots.delete")) {
+                                    vm.deleteSnapshotItem(snap.id)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 120, maxHeight: 240)
+            HStack(spacing: 8) {
+                Button(vm.ui("ui.snapshots.create")) {
+                    vm.createNewSnapshot()
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+                Button(vm.ui("ui.prep.close")) {
+                    vm.showingSnapshots = false
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
     }
 
     private var whatsNewSheet: some View {
@@ -172,16 +376,7 @@ struct MainLauncherView: View {
         case "rebind":
             RebindSheetView(desc: snapshotRebindDescriptor(), vm: vm)
         case "choose-game":
-            VStack(alignment: .leading, spacing: 12) {
-                Text(vm.ui("ui.home.choose_game"))
-                    .font(.headline)
-                Button(vm.ui("ui.installer.choose_folder")) {}
-                    .buttonStyle(.bordered)
-                Button(vm.ui("ui.installer.choose_installer")) {}
-                    .buttonStyle(.bordered)
-            }
-            .padding(20)
-            .frame(width: 380)
+            chooseGameSheet(snapshotDemo: true)
         case "prep":
             prepSheet
         default:
@@ -461,11 +656,18 @@ struct MainLauncherView: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor).opacity(0.6)))
 
+                if !vm.isHeadlessOrDemo && !status.ready {
+                    onboardingCard
+                }
+
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(status.title).font(.subheadline.weight(.semibold))
                         if !status.subtitle.isEmpty {
-                            Text(status.subtitle).font(.caption).foregroundStyle(.secondary)
+                            Text(status.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer()
@@ -494,6 +696,82 @@ struct MainLauncherView: View {
             }
             return true
         }
+    }
+
+    private var onboardingCard: some View {
+        let installerEnabled = vm.manifest.capabilityEnabled("installer")
+        let installs = vm.mergedKnownInstalls(snapshotDemo: false)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(vm.ui("ui.onboarding.title"))
+                .font(.headline)
+            Text(vm.ui(installerEnabled ? "ui.onboarding.subtitle_installer" : "ui.onboarding.subtitle_folder"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !installs.isEmpty {
+                Text(vm.ui("ui.onboarding.detected_installs"))
+                    .font(.subheadline.weight(.semibold))
+                ForEach(Array(installs.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(GameInstaller.displayGamePath(URL(fileURLWithPath: item.path)))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(item.source)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(vm.ui("ui.onboarding.use_copy")) {
+                            vm.useKnownInstall(item.path)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            if installerEnabled && !vm.discoveredInstallers.isEmpty {
+                Text(vm.ui("ui.onboarding.detected_installers"))
+                    .font(.subheadline.weight(.semibold))
+                ForEach(Array(vm.discoveredInstallers.enumerated()), id: \.offset) { _, info in
+                    if let exe = info.installerExe {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(exe.lastPathComponent)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(GameInstaller.displayGamePath(exe.deletingLastPathComponent()))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button(vm.ui("ui.onboarding.unpack_installer")) {
+                                vm.selectGameFolder(exe)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button(vm.ui("ui.installer.choose_folder")) {
+                    vm.pickGameFolderFromDialog()
+                }
+                .buttonStyle(.borderedProminent)
+                if installerEnabled {
+                    Button(vm.ui("ui.installer.choose_installer")) {
+                        vm.pickGogInstallerFromDialog()
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Button(vm.ui("ui.onboarding.rescan")) {
+                    vm.startOnboardingScan()
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor).opacity(0.6)))
     }
 
     private static func hexColor(_ raw: String?) -> Color? {

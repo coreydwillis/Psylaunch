@@ -2503,4 +2503,348 @@ final class GoldenContractTests: XCTestCase {
             XCTFail("custom radialWheel load failed: \(error)")
         }
     }
+
+    func testDiscoveryOnboardingRecoveryRegistryLegacyAndSnapshots() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("psylaunch-79-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let fm = FileManager.default
+        let home = tmp.appendingPathComponent("home", isDirectory: true)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+
+        // 1. displayGamePath shortenHome
+        let sampleGame = home.appendingPathComponent("Games/MyGame", isDirectory: true)
+        XCTAssertEqual(GameInstaller.displayGamePath(sampleGame, shortenHome: true, homeDir: home), "~/Games/MyGame")
+
+        // 2. Expanded discovery: glob, maxDepth, skipDirs, $REMOVABLE, registry locators, built-in Steam/GOG labels, case-insensitive markers
+        let manifestDir = tmp.appendingPathComponent("manifest", isDirectory: true)
+        try fm.copyItem(at: demoDir, to: manifestDir)
+        let mURL = manifestDir.appendingPathComponent("launcher.json")
+        var rawM = try JSONSerialization.jsonObject(with: Data(contentsOf: mURL)) as! [String: Any]
+
+        func makeGame(_ rel: String, upper: Bool = false) throws -> URL {
+            let dir = tmp.appendingPathComponent(rel, isDirectory: true)
+            let dataFolder = dir.appendingPathComponent(upper ? "DATA" : "data", isDirectory: true)
+            try fm.createDirectory(at: dataFolder, withIntermediateDirectories: true)
+            try Data("ok".utf8).write(to: dataFolder.appendingPathComponent(upper ? "CORE.PAK" : "core.pak"))
+            return dir
+        }
+
+        let instRem = try makeGame("sd/DeckGame", upper: true)
+        let instSkip = try makeGame("scan/node_modules/SkipGame")
+        let instDeep = try makeGame("scan/bucket-1/DeepGame")
+        let instSteam = try makeGame("reg/SteamCopy")
+        let instGog = try makeGame("reg/GogCopy")
+        let instCustom = try makeGame("reg/CustomCopy")
+        try Data("exe".utf8).write(to: instCustom.appendingPathComponent("game.exe"))
+
+        var caps = (rawM["capabilities"] as? [String: Any]) ?? [:]
+        caps["installer"] = [
+            "enabled": true,
+            "fileMarkers": ["data/core.pak"],
+            "steamAppId": "424242",
+            "gogGameIds": ["987654"],
+            "gogInstallerPrefix": "setup_demo_",
+            "requiredBytes": 50000,
+            "scanRemovableMedia": true,
+            "runtimes": [
+                ["id": "native", "labelKey": "ui.nav.home"],
+                ["id": "rosetta", "labelKey": "ui.nav.home"],
+            ],
+            "locators": [
+                [
+                    "source": "native",
+                    "paths": [tmp.appendingPathComponent("scan/bucket-*").path, "$REMOVABLE/DeckGame"],
+                    "maxDepth": 1,
+                    "skipDirs": ["node_modules"],
+                    "allowRemovable": true,
+                ],
+                [
+                    "source": "native",
+                    "registry": [
+                        ["hive": "HKLM", "key": "SOFTWARE\\Example\\Demo", "value": "Dir", "kind": "path", "view": "registry32"],
+                        ["hive": "HKLM", "key": "DemoApp.exe", "kind": "app_paths", "stripFilename": true],
+                    ],
+                ],
+            ],
+        ]
+        caps["snapshots"] = [
+            "enabled": true,
+            "maxSnapshots": 2,
+            "includeLauncherSettings": true,
+            "targets": [
+                ["id": "saves", "labelKey": "ui.snapshots.title", "base": "saved_games", "path": "DemoSaves", "optional": true],
+                ["id": "cfg", "labelKey": "ui.snapshots.title", "base": "documents", "path": "demo.ini", "optional": true],
+            ],
+        ]
+        rawM["capabilities"] = caps
+        rawM["adapter"] = ["enabled": false]
+        let mData = try JSONSerialization.data(withJSONObject: rawM, options: [.sortedKeys])
+        try mData.write(to: mURL)
+        let m = try ManifestLoader.load(manifestDir: manifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertEqual(m.installerRuntimes.map { String(describing: $0.value) }, ["native", "rosetta"])
+
+        let roots = SearchRoots(
+            homeDir: home,
+            platform: "macos",
+            removableRoots: [tmp.appendingPathComponent("sd", isDirectory: true)],
+            registryValues: [
+                "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 424242\\InstallLocation": instSteam.path,
+                "HKLM\\SOFTWARE\\GOG.com\\Games\\987654\\path": instGog.path,
+                "HKLM\\SOFTWARE\\WOW6432Node\\Example\\Demo\\Dir": instCustom.path,
+                "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\DemoApp.exe\\(Default)": "\"\(instCustom.appendingPathComponent("game.exe").path)\"",
+            ]
+        )
+        let found = GameInstaller.discoverGameInstalls(manifest: m, roots: roots)
+        var byPath: [String: String] = [:]
+        for c in found { byPath[c.url.standardizedFileURL.resolvingSymlinksInPath().path] = c.source }
+        XCTAssertNotNil(byPath[instRem.standardizedFileURL.resolvingSymlinksInPath().path])
+        XCTAssertNotNil(byPath[instDeep.standardizedFileURL.resolvingSymlinksInPath().path])
+        XCTAssertNil(byPath[instSkip.standardizedFileURL.resolvingSymlinksInPath().path])
+        XCTAssertEqual(byPath[instSteam.standardizedFileURL.resolvingSymlinksInPath().path], "steam")
+        XCTAssertEqual(byPath[instGog.standardizedFileURL.resolvingSymlinksInPath().path], "gog")
+        XCTAssertNotNil(byPath[instCustom.standardizedFileURL.resolvingSymlinksInPath().path])
+        XCTAssertTrue(GameInstaller.verifyGameEdition(gameDir: instRem, manifest: m).ready)
+
+        // 3. GOG auto-discovery, bundled tool lookup, low disk space, and cancel
+        let dlSub = home.appendingPathComponent("Downloads/gog_pack", isDirectory: true)
+        try fm.createDirectory(at: dlSub, withIntermediateDirectories: true)
+        let gogExe = dlSub.appendingPathComponent("setup_demo_1.0.exe")
+        try Data("fake-gog".utf8).write(to: gogExe)
+        let installers = GameInstaller.discoverGogInstallers(manifest: m, roots: SearchRoots(homeDir: home, platform: "macos"))
+        XCTAssertEqual(installers.count, 1)
+        XCTAssertEqual(installers[0].installerExe?.standardizedFileURL.resolvingSymlinksInPath().path, gogExe.standardizedFileURL.resolvingSymlinksInPath().path)
+
+        let appDir = tmp.appendingPathComponent("app", isDirectory: true)
+        let toolBin = appDir.appendingPathComponent("tools/innoextract")
+        try fm.createDirectory(at: toolBin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: toolBin)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toolBin.path)
+        XCTAssertEqual(GameInstaller.findExtractorTool("innoextract", appDir: appDir, whichFn: { _ in "/usr/bin/innoextract" }), toolBin.path)
+
+        XCTAssertThrowsError(try GameInstaller.extractGogInstaller(
+            at: gogExe,
+            manifest: m,
+            destDir: tmp.appendingPathComponent("out_low", isDirectory: true),
+            appDir: appDir,
+            runCmd: { _ in (0, "", "") },
+            freeBytesFn: { _ in 1024 }
+        ))
+        let cancel = PrepareCancelHandle()
+        cancel.cancel()
+        XCTAssertThrowsError(try GameInstaller.extractGogInstaller(
+            at: gogExe,
+            manifest: m,
+            destDir: tmp.appendingPathComponent("out_cancel", isDirectory: true),
+            appDir: appDir,
+            runCmd: { _ in (0, "", "") },
+            cancelHandle: cancel,
+            freeBytesFn: { _ in 1_000_000_000 }
+        )) { err in
+            XCTAssertTrue(err is InstallerCanceledError)
+        }
+
+        // 4. JsonStoreDriver corruption recovery vs strict throw vs future schemaVersion
+        let badJson = tmp.appendingPathComponent("bad.json")
+        try Data("{not json".utf8).write(to: badJson)
+        XCTAssertThrowsError(try JsonStoreDriver(url: badJson, targetVersion: 1, recoverCorrupt: false))
+        let rec = try JsonStoreDriver(url: badJson, targetVersion: 1, recoverCorrupt: true)
+        XCTAssertTrue(rec.recoveredFromCorruption)
+        XCTAssertNotNil(rec.corruptBackupURL)
+        XCTAssertTrue(fm.fileExists(atPath: rec.corruptBackupURL!.path))
+
+        let futureJson = tmp.appendingPathComponent("future.json")
+        try Data("{\"schemaVersion\":99,\"settings\":{}}".utf8).write(to: futureJson)
+        XCTAssertThrowsError(try JsonStoreDriver(url: futureJson, targetVersion: 1, recoverCorrupt: true))
+
+        if geteuid() != 0 {
+            let unreadableJson = tmp.appendingPathComponent("unreadable.json")
+            try Data("{\"schemaVersion\":1,\"keep\":true}".utf8).write(to: unreadableJson)
+            try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableJson.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadableJson.path) }
+            XCTAssertThrowsError(try JsonStoreDriver(url: unreadableJson, targetVersion: 1, recoverCorrupt: true))
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadableJson.path)
+            let intact = try String(contentsOf: unreadableJson, encoding: .utf8)
+            XCTAssertTrue(intact.contains("\"keep\":true"))
+            let entries = (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
+            XCTAssertFalse(entries.contains(where: { $0.hasPrefix("unreadable.json.corrupt-") }))
+        }
+
+        // 4b. In-tree symlinked marker and SHA-256 fingerprint files must be rejected
+        let symGame = tmp.appendingPathComponent("sym_game", isDirectory: true)
+        try fm.createDirectory(at: symGame, withIntermediateDirectories: true)
+        let realBin = symGame.appendingPathComponent("real.bin")
+        try Data("exe".utf8).write(to: realBin)
+        let symMarker = symGame.appendingPathComponent("GAME.DAT")
+        try fm.createSymbolicLink(at: symMarker, withDestinationURL: realBin)
+        let hExe = SHA256.hash(data: Data("exe".utf8)).map { String(format: "%02x", $0) }.joined()
+        let symManifestDir = tmp.appendingPathComponent("sym_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: symManifestDir)
+        var rawSym = rawM
+        var symCaps = (rawSym["capabilities"] as? [String: Any]) ?? [:]
+        var symInst = (symCaps["installer"] as? [String: Any]) ?? [:]
+        symInst["fileMarkers"] = ["GAME.DAT"]
+        symInst["editions"] = [["id": "sym_ed", "labelKey": "ui.nav.home", "status": "supported", "sha256": ["GAME.DAT": hExe]]]
+        symCaps["installer"] = symInst
+        rawSym["capabilities"] = symCaps
+        let symMURL = symManifestDir.appendingPathComponent("launcher.json")
+        try JSONSerialization.data(withJSONObject: rawSym, options: [.sortedKeys]).write(to: symMURL)
+        let mSym = try ManifestLoader.load(manifestDir: symManifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertFalse(GameInstaller.hasFileMarkers(at: symGame, manifest: mSym).ok)
+        XCTAssertFalse(GameInstaller.verifyGameEdition(gameDir: symGame, manifest: mSym).ready)
+        symInst["fileMarkers"] = ["real.bin"]
+        symCaps["installer"] = symInst
+        rawSym["capabilities"] = symCaps
+        try JSONSerialization.data(withJSONObject: rawSym, options: [.sortedKeys]).write(to: symMURL)
+        let mSymFp = try ManifestLoader.load(manifestDir: symManifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let edSymFp = GameInstaller.verifyGameEdition(gameDir: symGame, manifest: mSymFp)
+        XCTAssertEqual(edSymFp.status, "unknown")
+        XCTAssertNil(edSymFp.editionId)
+
+        // 5. RegistryConfigDriver, expanded INI bases, source preservation, and snapshots
+        let regURL = tmp.appendingPathComponent("reg-store.json")
+        let regDrv = RegistryConfigDriver(url: regURL)
+        try regDrv.setTyped(hive: "HKCU", view: "registry32", key: "Software\\Demo", valueName: "Flag", value: true, valueType: "bool_dword")
+        try regDrv.setTyped(hive: "HKCU", view: "registry32", key: "Software\\Demo", valueName: "Count", value: 7, valueType: "dword")
+        try regDrv.setTyped(hive: "HKCU", view: "registry32", key: "Software\\Demo", valueName: "Name", value: "Alice", valueType: "string")
+        try regDrv.save()
+        let regDrv2 = RegistryConfigDriver(url: regURL)
+        XCTAssertEqual(regDrv2.getTyped(hive: "HKCU", view: "registry32", key: "Software\\Demo", valueName: "Flag", valueType: "bool_dword") as? Bool, true)
+        XCTAssertEqual(regDrv2.getTyped(hive: "HKCU", view: "registry32", key: "Software\\Demo", valueName: "Count", valueType: "dword") as? Int, 7)
+        XCTAssertEqual(regDrv2.getTyped(hive: "HKCU", view: "registry32", key: "Software\\Demo", valueName: "Name", valueType: "string") as? String, "Alice")
+        XCTAssertThrowsError(try regDrv2.setTyped(hive: "HKLM", view: "registry32", key: "Software\\Demo", valueName: "X", value: 1, valueType: "dword"))
+
+        let dataDir = tmp.appendingPathComponent("data", isDirectory: true)
+        let docsDir = tmp.appendingPathComponent("docs", isDirectory: true)
+        let savesDir = tmp.appendingPathComponent("saves", isDirectory: true)
+        try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: savesDir.appendingPathComponent("DemoSaves", isDirectory: true), withIntermediateDirectories: true)
+        try Data("save-v1".utf8).write(to: savesDir.appendingPathComponent("DemoSaves/slot1.sav"))
+        try Data("[User]\nName=V1\n".utf8).write(to: docsDir.appendingPathComponent("demo.ini"))
+
+        var tabs = (rawM["tabs"] as? [[String: Any]]) ?? []
+        tabs.append([
+            "id": "regtest",
+            "kind": "settings",
+            "titleKey": "ui.nav.home",
+            "icon": "settings",
+            "restoreDefaults": true,
+            "sections": [[
+                "id": "regsec",
+                "titleKey": "ui.nav.home",
+                "controls": [
+                    [
+                        "id": "reg_flag",
+                        "type": "toggle",
+                        "titleKey": "ui.nav.home",
+                        "default": false,
+                        "bind": ["driver": "registry", "hive": "HKCU", "view": "registry32", "key": "Software\\Demo", "value": "Flag", "valueType": "bool_dword"],
+                    ],
+                    [
+                        "id": "doc_name",
+                        "type": "text",
+                        "titleKey": "ui.nav.home",
+                        "default": "Default",
+                        "bind": ["driver": "ini", "base": "documents", "file": "demo.ini", "section": "User", "key": "Name", "format": "string"],
+                    ],
+                ],
+            ]],
+        ])
+        rawM["tabs"] = tabs
+        try JSONSerialization.data(withJSONObject: rawM, options: [.sortedKeys]).write(to: mURL)
+        let m2 = try ManifestLoader.load(manifestDir: manifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let session = try RuntimeSession(
+            manifest: m2,
+            dataDir: dataDir,
+            gameDir: instSteam,
+            userDirs: ["documents": docsDir, "saved_games": savesDir],
+            registryStoreURL: dataDir.appendingPathComponent("registry-store.json")
+        )
+        session.launcherState.addKnownInstall(instSteam.standardizedFileURL.resolvingSymlinksInPath().path, source: "steam", label: "Steam Copy")
+        session.setGameDir(instSteam)
+        let matchKi = session.launcherState.knownInstalls.first { $0["path"] == instSteam.standardizedFileURL.resolvingSymlinksInPath().path }
+        XCTAssertEqual(matchKi?["source"], "steam")
+        XCTAssertEqual(matchKi?["label"], "Steam Copy")
+
+        try session.setValue("reg_flag", value: true)
+        XCTAssertEqual(session.getValue("reg_flag") as? Bool, true)
+        XCTAssertEqual(session.getValue("doc_name") as? String, "V1")
+        try session.setValue("doc_name", value: "V2")
+        try session.restoreTabDefaults("regtest")
+        XCTAssertEqual(session.getValue("reg_flag") as? Bool, false)
+        XCTAssertEqual(session.getValue("doc_name") as? String, "Default")
+
+        // 6. Snapshots: create, prune, restore, tamper check, delete
+        let s1 = try session.createSnapshot(label: "first")
+        Thread.sleep(forTimeInterval: 0.05)
+        try Data("save-v2".utf8).write(to: savesDir.appendingPathComponent("DemoSaves/slot1.sav"))
+        try Data("[User]\nName=Mutated\n".utf8).write(to: docsDir.appendingPathComponent("demo.ini"))
+        let s2 = try session.createSnapshot(label: "second")
+        Thread.sleep(forTimeInterval: 0.05)
+        let s3 = try session.createSnapshot(label: "third")
+        let list = session.listSnapshots()
+        XCTAssertEqual(list.count, 2)
+        XCTAssertFalse(list.contains(where: { $0.id == s1.id }))
+        XCTAssertEqual(list.first?.id, s3.id)
+
+        try Data("save-v3".utf8).write(to: savesDir.appendingPathComponent("DemoSaves/slot1.sav"))
+        try Data("[User]\nName=After\n".utf8).write(to: docsDir.appendingPathComponent("demo.ini"))
+        try session.restoreSnapshot(s2.id)
+        XCTAssertEqual(try Data(contentsOf: savesDir.appendingPathComponent("DemoSaves/slot1.sav")), Data("save-v2".utf8))
+        XCTAssertEqual(session.getValue("doc_name") as? String, "Mutated")
+
+        let savedCopy = dataDir.appendingPathComponent("snapshots/\(s2.id)/files/saves/slot1.sav")
+        try Data("corrupted".utf8).write(to: savedCopy)
+        XCTAssertThrowsError(try session.restoreSnapshot(s2.id))
+
+        // Symlink tampering inside snapshot files dir and metadata file must be rejected
+        let s3Dir = dataDir.appendingPathComponent("snapshots/\(s3.id)", isDirectory: true)
+        let s3Saves = s3Dir.appendingPathComponent("files/saves", isDirectory: true)
+        try fm.removeItem(at: s3Saves)
+        try fm.createSymbolicLink(at: s3Saves, withDestinationURL: savesDir.appendingPathComponent("DemoSaves", isDirectory: true))
+        XCTAssertThrowsError(try session.restoreSnapshot(s3.id))
+        try fm.removeItem(at: s3Saves)
+        let s3MetaExt = tmp.appendingPathComponent("ext_snapshot.json")
+        let s3Meta = s3Dir.appendingPathComponent("snapshot.json")
+        try fm.copyItem(at: s3Meta, to: s3MetaExt)
+        try fm.removeItem(at: s3Meta)
+        try fm.createSymbolicLink(at: s3Meta, withDestinationURL: s3MetaExt)
+        XCTAssertThrowsError(try session.restoreSnapshot(s3.id))
+
+        XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: dataDir, snapshotId: "../escape", resolveBase: session.resolveBaseDir))
+        XCTAssertTrue(try session.deleteSnapshot(s3.id))
+        XCTAssertEqual(session.listSnapshots().count, 1)
+
+        var rawNoSnap = rawM
+        var nsCaps = (rawNoSnap["capabilities"] as? [String: Any]) ?? [:]
+        var nsSnap = (nsCaps["snapshots"] as? [String: Any]) ?? [:]
+        nsSnap["enabled"] = false
+        nsCaps["snapshots"] = nsSnap
+        rawNoSnap["capabilities"] = nsCaps
+        let noSnapDir = tmp.appendingPathComponent("no_snap_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: noSnapDir)
+        try JSONSerialization.data(withJSONObject: rawNoSnap, options: [.sortedKeys]).write(to: noSnapDir.appendingPathComponent("launcher.json"))
+        let mNoSnap = try ManifestLoader.load(manifestDir: noSnapDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: mNoSnap, dataDir: tmp.appendingPathComponent("no_snap_data"), resolveBase: session.resolveBaseDir))
+
+        let symData = tmp.appendingPathComponent("sym_data", isDirectory: true)
+        try fm.createDirectory(at: symData, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symData.appendingPathComponent("snapshots"), withDestinationURL: dataDir.appendingPathComponent("snapshots"))
+        XCTAssertTrue(SnapshotManager.listSnapshots(dataDir: symData).isEmpty)
+        XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: m2, dataDir: symData, resolveBase: session.resolveBaseDir))
+        XCTAssertThrowsError(try SnapshotManager.deleteSnapshot(dataDir: symData, snapshotId: s2.id))
+        XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: symData, snapshotId: s2.id, resolveBase: session.resolveBaseDir))
+
+        var rawBadTid = rawM
+        var btCaps = (rawBadTid["capabilities"] as? [String: Any]) ?? [:]
+        var btSnap = (btCaps["snapshots"] as? [String: Any]) ?? [:]
+        btSnap["targets"] = [["id": "../escape", "labelKey": "ui.snapshots.title", "base": "documents", "path": "demo.ini", "optional": true]]
+        btCaps["snapshots"] = btSnap
+        rawBadTid["capabilities"] = btCaps
+        let badTidDir = tmp.appendingPathComponent("bad_tid_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: badTidDir)
+        try JSONSerialization.data(withJSONObject: rawBadTid, options: [.sortedKeys]).write(to: badTidDir.appendingPathComponent("launcher.json"))
+        let mBadTid = try ManifestLoader.load(manifestDir: badTidDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: mBadTid, dataDir: tmp.appendingPathComponent("bad_tid_data"), resolveBase: session.resolveBaseDir))
+    }
 }

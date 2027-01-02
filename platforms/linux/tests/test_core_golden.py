@@ -2006,6 +2006,493 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(tw.slot_count, 6)
             self.assertAlmostEqual(tw.deadzone, 0.4, places=3)
 
+    def test_discovery_onboarding_recovery_registry_legacy_and_snapshots(self) -> None:
+        import shutil
+        import threading
+        from psylaunch_core import (
+            InstallerCanceledError,
+            RegistryConfigDriver,
+            SearchEnvironment,
+            create_snapshot,
+            delete_snapshot,
+            discover_game_installs,
+            discover_gog_installers,
+            display_game_path,
+            extract_gog_installer,
+            find_extractor_tool,
+            has_file_markers,
+            list_snapshots,
+            restore_snapshot,
+            verify_game_edition,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            home = base / "home"
+            home.mkdir()
+
+            # 1. Portal host-path display (direct + nested subdir)
+            portal_root = Path("/run/user/1000/doc/abc123/MyGame")
+            portal_sub = portal_root / "sub/dir"
+
+            def _fake_xattr(p: Path, attr: str) -> bytes:
+                if attr == "user.document-portal.host-path" and str(p) == str(portal_root):
+                    return b"/home/tester/Games/MyGame\x00"
+                raise OSError("missing xattr")
+
+            self.assertEqual(display_game_path(portal_root, xattr_fn=_fake_xattr), "/home/tester/Games/MyGame")
+            self.assertEqual(display_game_path(portal_sub, xattr_fn=_fake_xattr), "/home/tester/Games/MyGame/sub/dir")
+
+            # 2. Expanded discovery: glob, maxDepth, skipDirs, $REMOVABLE, registry locators, built-in Steam/GOG labels, case-insensitive markers
+            manifest_dir = base / "manifest"
+            shutil.copytree(DEMO_DIR, manifest_dir)
+            raw_m = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            inst_game_rem = base / "sd" / "DeckGame"
+            inst_game_rem.mkdir(parents=True)
+            (inst_game_rem / "DATA").mkdir()
+            (inst_game_rem / "DATA" / "CORE.PAK").write_bytes(b"case-ok")
+            inst_skip = base / "scan" / "node_modules" / "SkipGame"
+            inst_skip.mkdir(parents=True)
+            (inst_skip / "data").mkdir()
+            (inst_skip / "data" / "core.pak").write_bytes(b"skip")
+            inst_deep = base / "scan" / "bucket-1" / "DeepGame"
+            inst_deep.mkdir(parents=True)
+            (inst_deep / "data").mkdir()
+            (inst_deep / "data" / "core.pak").write_bytes(b"deep")
+            inst_steam = base / "reg" / "SteamCopy"
+            inst_steam.mkdir(parents=True)
+            (inst_steam / "data").mkdir()
+            (inst_steam / "data" / "core.pak").write_bytes(b"steam")
+            inst_gog = base / "reg" / "GogCopy"
+            inst_gog.mkdir(parents=True)
+            (inst_gog / "data").mkdir()
+            (inst_gog / "data" / "core.pak").write_bytes(b"gog")
+            inst_custom_reg = base / "reg" / "CustomCopy"
+            inst_custom_reg.mkdir(parents=True)
+            (inst_custom_reg / "data").mkdir()
+            (inst_custom_reg / "data" / "core.pak").write_bytes(b"custom")
+            (inst_custom_reg / "game.exe").write_bytes(b"exe")
+
+            raw_m["capabilities"]["installer"] = {
+                "enabled": True,
+                "fileMarkers": ["data/core.pak"],
+                "steamAppId": "424242",
+                "gogGameIds": ["987654"],
+                "gogInstallerPrefix": "setup_demo_",
+                "requiredBytes": 50000,
+                "scanRemovableMedia": True,
+                "runtimes": [
+                    {"id": "native", "labelKey": "ui.nav.home"},
+                    {"id": "proton", "labelKey": "ui.nav.home"},
+                ],
+                "locators": [
+                    {
+                        "source": "native",
+                        "paths": [f"{base / 'scan' / 'bucket-*'}", "$REMOVABLE/DeckGame"],
+                        "maxDepth": 1,
+                        "skipDirs": ["node_modules"],
+                        "allowRemovable": True,
+                    },
+                    {
+                        "source": "native",
+                        "registry": [
+                            {"hive": "HKLM", "key": "SOFTWARE\\Example\\Demo", "value": "Dir", "kind": "path", "view": "registry32"},
+                            {"hive": "HKLM", "key": "DemoApp.exe", "kind": "app_paths", "stripFilename": True},
+                        ],
+                    },
+                ],
+            }
+            raw_m["capabilities"]["snapshots"] = {
+                "enabled": True,
+                "maxSnapshots": 2,
+                "includeLauncherSettings": True,
+                "targets": [
+                    {"id": "saves", "labelKey": "ui.snapshots.title", "base": "saved_games", "path": "DemoSaves", "optional": True},
+                    {"id": "cfg", "labelKey": "ui.snapshots.title", "base": "documents", "path": "demo.ini", "optional": True},
+                ],
+            }
+            raw_m["adapter"] = {"enabled": False}
+            (manifest_dir / "launcher.json").write_text(json.dumps(raw_m), encoding="utf-8")
+            m = load_manifest(manifest_dir, platform="linux", environment="native")
+            self.assertEqual([str(r.value) for r in m.installer_runtimes], ["native", "proton"])
+
+            env = SearchEnvironment(
+                home_dir=home,
+                platform="linux",
+                removable_roots=[base / "sd"],
+                registry_values={
+                    "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 424242\\InstallLocation": str(inst_steam),
+                    "HKLM\\SOFTWARE\\GOG.com\\Games\\987654\\path": str(inst_gog),
+                    "HKLM\\SOFTWARE\\WOW6432Node\\Example\\Demo\\Dir": str(inst_custom_reg),
+                    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\DemoApp.exe\\(Default)": f"\"{inst_custom_reg / 'game.exe'}\"",
+                },
+            )
+            found = discover_game_installs(m, env)
+            by_path = {str(c.path): c.source for c in found}
+            self.assertIn(str(inst_game_rem.resolve()), by_path)
+            self.assertIn(str(inst_deep.resolve()), by_path)
+            self.assertNotIn(str(inst_skip.resolve()), by_path)
+            self.assertEqual(by_path.get(str(inst_steam.resolve())), "steam")
+            self.assertEqual(by_path.get(str(inst_gog.resolve())), "gog")
+            self.assertIn(str(inst_custom_reg.resolve()), by_path)
+
+            ed = verify_game_edition(inst_game_rem, m)
+            self.assertTrue(ed.ready)
+
+            # 3. GOG auto-discovery, bundled tool lookup, low disk space, and cancel
+            dl_sub = home / "Downloads" / "gog_pack"
+            dl_sub.mkdir(parents=True)
+            gog_exe = dl_sub / "setup_demo_1.0.exe"
+            gog_exe.write_bytes(b"fake-gog")
+            (home / "Desktop").mkdir(parents=True)
+            (home / "Documents").mkdir(parents=True)
+            installers = discover_gog_installers(m, SearchEnvironment(home_dir=home))
+            self.assertEqual(len(installers), 1)
+            self.assertEqual(installers[0].installer_exe, gog_exe.resolve())
+
+            app_dir = base / "app"
+            tool_bin = app_dir / "tools" / "innoextract"
+            tool_bin.parent.mkdir(parents=True)
+            tool_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(tool_bin, 0o755)
+            found_tool = find_extractor_tool("innoextract", app_dir=app_dir, which_fn=lambda _n: "/usr/bin/innoextract")
+            self.assertEqual(found_tool, str(tool_bin))
+
+            with self.assertRaises(RuntimeError):
+                extract_gog_installer(
+                    gog_exe,
+                    m,
+                    dest_dir=base / "out_low",
+                    free_bytes_fn=lambda _p: 1024,
+                    app_dir=app_dir,
+                    run_cmd=lambda _cmd: (0, "", ""),
+                )
+
+            cancel_ev = threading.Event()
+            cancel_ev.set()
+            with self.assertRaises(InstallerCanceledError):
+                extract_gog_installer(
+                    gog_exe,
+                    m,
+                    dest_dir=base / "out_cancel",
+                    cancel_event=cancel_ev,
+                    free_bytes_fn=lambda _p: 10**9,
+                    app_dir=app_dir,
+                    run_cmd=lambda _cmd: (0, "", ""),
+                )
+            self.assertFalse((base / "out_cancel").exists())
+
+            # 4. JsonStoreDriver corruption recovery vs default strict throw vs future schemaVersion
+            bad_json = base / "bad.json"
+            bad_json.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                JsonStoreDriver(bad_json, target_version=1, recover_corrupt=False)
+            rec = JsonStoreDriver(bad_json, target_version=1, recover_corrupt=True)
+            self.assertTrue(rec.recovered_from_corruption)
+            self.assertIsNotNone(rec.corrupt_backup_path)
+            self.assertTrue(rec.corrupt_backup_path.is_file())
+            self.assertEqual(rec.data, {"schemaVersion": 1})
+
+            future_json = base / "future.json"
+            future_json.write_text(json.dumps({"schemaVersion": 99, "settings": {}}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                JsonStoreDriver(future_json, target_version=1, recover_corrupt=True)
+
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                unreadable_json = base / "unreadable.json"
+                unreadable_json.write_text(json.dumps({"schemaVersion": 1, "keep": True}), encoding="utf-8")
+                os.chmod(unreadable_json, 0)
+                try:
+                    with self.assertRaises(OSError):
+                        JsonStoreDriver(unreadable_json, target_version=1, recover_corrupt=True)
+                finally:
+                    os.chmod(unreadable_json, 0o600)
+                self.assertEqual(json.loads(unreadable_json.read_text(encoding="utf-8")), {"schemaVersion": 1, "keep": True})
+                self.assertEqual(list(base.glob("unreadable.json.corrupt-*")), [])
+
+            # 4b. In-tree symlinked marker and SHA-256 fingerprint files must be rejected
+            import hashlib
+            sym_game = base / "sym_game"
+            sym_game.mkdir()
+            real_bin = sym_game / "real.bin"
+            real_bin.write_bytes(b"exe")
+            sym_marker = sym_game / "GAME.DAT"
+            sym_marker.symlink_to(real_bin)
+            h_exe = hashlib.sha256(b"exe").hexdigest()
+            raw_sym = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_sym["capabilities"]["installer"]["fileMarkers"] = ["GAME.DAT"]
+            raw_sym["capabilities"]["installer"]["editions"] = [
+                {"id": "sym_ed", "labelKey": "ui.nav.home", "status": "supported", "sha256": {"GAME.DAT": h_exe}}
+            ]
+            sym_m_dir = base / "sym_manifest"
+            shutil.copytree(manifest_dir, sym_m_dir)
+            (sym_m_dir / "launcher.json").write_text(json.dumps(raw_sym), encoding="utf-8")
+            m_sym = load_manifest(sym_m_dir, platform="linux", environment="native")
+            ok_sym, _ = has_file_markers(sym_game, m_sym)
+            self.assertFalse(ok_sym)
+            self.assertFalse(verify_game_edition(sym_game, m_sym).ready)
+            raw_sym["capabilities"]["installer"]["fileMarkers"] = ["real.bin"]
+            (sym_m_dir / "launcher.json").write_text(json.dumps(raw_sym), encoding="utf-8")
+            m_sym_fp = load_manifest(sym_m_dir, platform="linux", environment="native")
+            ed_sym_fp = verify_game_edition(sym_game, m_sym_fp)
+            self.assertEqual(ed_sym_fp.status, "unknown")
+            self.assertIsNone(ed_sym_fp.edition_id)
+
+            # 5. RegistryConfigDriver, expanded INI bases, LauncherState source preservation, preferredRuntime in launch plan
+            reg_path = base / "reg-store.json"
+            reg_drv = RegistryConfigDriver(reg_path)
+            reg_drv.set_typed("HKCU", "registry32", "Software\\Demo", "Flag", True, "bool_dword")
+            reg_drv.set_typed("HKCU", "registry32", "Software\\Demo", "Count", 7, "dword")
+            reg_drv.set_typed("HKCU", "registry32", "Software\\Demo", "Name", "Alice", "string")
+            reg_drv.save()
+            reg_drv2 = RegistryConfigDriver(reg_path)
+            self.assertTrue(reg_drv2.get_typed("HKCU", "registry32", "Software\\Demo", "Flag", "bool_dword"))
+            self.assertEqual(reg_drv2.get_typed("HKCU", "registry32", "Software\\Demo", "Count", "dword"), 7)
+            self.assertEqual(reg_drv2.get_typed("HKCU", "registry32", "Software\\Demo", "Name", "string"), "Alice")
+            with self.assertRaises(PermissionError):
+                reg_drv2.set_typed("HKLM", "registry32", "Software\\Demo", "X", 1, "dword")
+
+            data_dir = base / "data"
+            data_dir.mkdir()
+            docs_dir = base / "docs"
+            saves_dir = base / "saves"
+            docs_dir.mkdir()
+            saves_dir.mkdir()
+            (saves_dir / "DemoSaves").mkdir()
+            (saves_dir / "DemoSaves" / "slot1.sav").write_bytes(b"save-v1")
+            (docs_dir / "demo.ini").write_text("[User]\nName=V1\n", encoding="utf-8")
+
+            raw_m2 = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_m2["tabs"].append({
+                "id": "regtest",
+                "kind": "settings",
+                "titleKey": "ui.nav.home",
+                "icon": "settings",
+                "restoreDefaults": True,
+                "sections": [{
+                    "id": "regsec",
+                    "titleKey": "ui.nav.home",
+                    "controls": [
+                        {
+                            "id": "reg_flag",
+                            "type": "toggle",
+                            "titleKey": "ui.nav.home",
+                            "default": False,
+                            "bind": {"driver": "registry", "hive": "HKCU", "view": "registry32", "key": "Software\\Demo", "value": "Flag", "valueType": "bool_dword"},
+                        },
+                        {
+                            "id": "doc_name",
+                            "type": "text",
+                            "titleKey": "ui.nav.home",
+                            "default": "Default",
+                            "bind": {"driver": "ini", "base": "documents", "file": "demo.ini", "section": "User", "key": "Name", "format": "string"},
+                        },
+                    ],
+                }],
+            })
+            (manifest_dir / "launcher.json").write_text(json.dumps(raw_m2), encoding="utf-8")
+            m2 = load_manifest(manifest_dir, platform="linux", environment="native")
+            session = RuntimeSession(
+                m2,
+                data_dir,
+                inst_steam,
+                user_dirs={"documents": docs_dir, "saved_games": saves_dir},
+                registry_store_path=data_dir / "registry-store.json",
+            )
+            session.launcher_state.add_known_install(str(inst_steam), source="steam", label="Steam Copy")
+            session.set_game_dir(inst_steam)
+            match_ki = next(x for x in session.launcher_state.known_installs if x["path"] == str(inst_steam.resolve()))
+            self.assertEqual(match_ki["source"], "steam")
+            self.assertEqual(match_ki["label"], "Steam Copy")
+            session.set_value("reg_flag", True)
+            self.assertTrue(session.get_value("reg_flag"))
+            self.assertEqual(session.get_value("doc_name"), "V1")
+            session.set_value("doc_name", "V2")
+            self.assertEqual(session.get_value("doc_name"), "V2")
+            session.restore_tab_defaults("regtest")
+            self.assertFalse(session.get_value("reg_flag"))
+            self.assertEqual(session.get_value("doc_name"), "Default")
+
+            # 6. Snapshots: create, list, tamper rejection, restore (dir + single file), prune, delete
+            snap1 = session.create_snapshot("first")
+            time.sleep(0.05)
+            (saves_dir / "DemoSaves" / "slot1.sav").write_bytes(b"save-v2")
+            (docs_dir / "demo.ini").write_text("[User]\nName=Mutated\n", encoding="utf-8")
+            snap2 = session.create_snapshot("second")
+            time.sleep(0.05)
+            snap3 = session.create_snapshot("third")
+            snaps = session.list_snapshots()
+            self.assertEqual(len(snaps), 2)
+            self.assertNotIn(snap1.id, [s.id for s in snaps])
+            self.assertEqual(snaps[0].id, snap3.id)
+
+            # Restore snap2 brings back save-v2 and Name=Mutated
+            (saves_dir / "DemoSaves" / "slot1.sav").write_bytes(b"save-v3")
+            (docs_dir / "demo.ini").write_text("[User]\nName=After\n", encoding="utf-8")
+            session.restore_snapshot(snap2.id)
+            self.assertEqual((saves_dir / "DemoSaves" / "slot1.sav").read_bytes(), b"save-v2")
+            self.assertEqual(session.get_value("doc_name"), "Mutated")
+
+            # Tamper check
+            saved_copy = data_dir / "snapshots" / snap2.id / "files" / "saves" / "slot1.sav"
+            saved_copy.write_bytes(b"corrupted")
+            with self.assertRaises(ManifestError):
+                session.restore_snapshot(snap2.id)
+
+            # Symlink tampering inside snapshot files dir and metadata file must be rejected
+            s3_dir = data_dir / "snapshots" / snap3.id
+            s3_saves = s3_dir / "files" / "saves"
+            shutil.rmtree(s3_saves)
+            s3_saves.symlink_to(saves_dir / "DemoSaves")
+            with self.assertRaises(ManifestError):
+                session.restore_snapshot(snap3.id)
+            s3_saves.unlink()
+            s3_meta_ext = base / "ext_snapshot.json"
+            s3_meta = s3_dir / "snapshot.json"
+            shutil.copy2(s3_meta, s3_meta_ext)
+            s3_meta.unlink()
+            s3_meta.symlink_to(s3_meta_ext)
+            with self.assertRaises(ManifestError):
+                session.restore_snapshot(snap3.id)
+
+            # Traversal rejection + delete
+            with self.assertRaises(ManifestError):
+                restore_snapshot(data_dir, "../escape", session.resolve_base_dir)
+            self.assertTrue(delete_snapshot(data_dir, snap3.id))
+            self.assertEqual(len(list_snapshots(data_dir)), 1)
+
+            # 7. One-time import_legacy_config hook (deferred until gameDir ready) + preferredRuntime payload
+            adapter_py = base / "legacy_adapter.py"
+            adapter_py.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "hook = req.get('hook')\n"
+                "if hook == 'import_legacy_config':\n"
+                "    gr = bool((req.get('payload') or {}).get('gameReady'))\n"
+                "    if not gr:\n"
+                "        print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'deferUntilGameDir': True}}))\n"
+                "    else:\n"
+                "        print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'settings': {'reg_flag': True}, 'message': 'Legacy OK'}}))\n"
+                "elif hook == 'build_launch_plan':\n"
+                "    rt = (req.get('payload') or {}).get('runtime', '')\n"
+                "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': '/bin/echo', 'args': [rt]}}))\n"
+                "else:\n"
+                "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {}}))\n",
+                encoding="utf-8",
+            )
+            runner = GameAdapterRunner(
+                [sys.executable, str(adapter_py)],
+                manifest_dir=base,
+                platform="linux",
+                environment="native",
+                supported_hooks=frozenset({"import_legacy_config", "build_launch_plan"}),
+            )
+            leg_data = base / "leg_data"
+            leg_data.mkdir()
+            empty_game = base / "empty_game"
+            empty_game.mkdir()
+            leg_sess = RuntimeSession(m2, leg_data, empty_game, adapter_runner=runner)
+            self.assertFalse(leg_sess.launcher_state.legacy_config_imported)
+            self.assertFalse(leg_sess.legacy_config_imported_this_session)
+            leg_sess.set_game_dir(inst_steam)
+            self.assertTrue(leg_sess.launcher_state.legacy_config_imported)
+            self.assertTrue(leg_sess.legacy_config_imported_this_session)
+            self.assertEqual(leg_sess.legacy_import_message, "Legacy OK")
+            self.assertTrue(leg_sess.get_value("reg_flag"))
+            leg_sess.set_value("reg_flag", False)
+            self.assertFalse(leg_sess.import_legacy_config_if_needed())
+            self.assertFalse(leg_sess.get_value("reg_flag"))
+            leg_sess.launcher_state.set_preferred_runtime("proton")
+            plan = leg_sess.assemble_launch_plan(runner)
+            self.assertEqual(plan.args, ["proton"])
+
+            # Disabled snapshots capability must reject create_snapshot
+            raw_no_snap = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_no_snap["capabilities"]["snapshots"]["enabled"] = False
+            no_snap_dir = base / "no_snap_manifest"
+            shutil.copytree(manifest_dir, no_snap_dir)
+            (no_snap_dir / "launcher.json").write_text(json.dumps(raw_no_snap), encoding="utf-8")
+            m_no_snap = load_manifest(no_snap_dir, platform="linux", environment="native")
+            with self.assertRaises(ManifestError):
+                create_snapshot(m_no_snap, base / "no_snap_data", session.resolve_base_dir)
+
+            sym_data = base / "sym_data"
+            sym_data.mkdir()
+            (sym_data / "snapshots").symlink_to(data_dir / "snapshots")
+            self.assertEqual(list_snapshots(sym_data), [])
+            with self.assertRaises(ManifestError):
+                create_snapshot(m2, sym_data, session.resolve_base_dir)
+            with self.assertRaises(ManifestError):
+                delete_snapshot(sym_data, snap2.id)
+            with self.assertRaises(ManifestError):
+                restore_snapshot(sym_data, snap2.id, session.resolve_base_dir)
+
+            # Unsafe target id must be rejected before staging
+            raw_bad_tid = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_bad_tid["capabilities"]["snapshots"]["targets"] = [
+                {"id": "../escape", "labelKey": "ui.snapshots.title", "base": "documents", "path": "demo.ini", "optional": True}
+            ]
+            bad_tid_dir = base / "bad_tid_manifest"
+            shutil.copytree(manifest_dir, bad_tid_dir)
+            (bad_tid_dir / "launcher.json").write_text(json.dumps(raw_bad_tid), encoding="utf-8")
+            m_bad_tid = load_manifest(bad_tid_dir, platform="linux", environment="native")
+            with self.assertRaises(ManifestError):
+                create_snapshot(m_bad_tid, base / "bad_tid_data", session.resolve_base_dir)
+
+            # HKLM legacy import failure must not abort startup or mark import complete
+            raw_hklm = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_hklm["tabs"][-1]["sections"][0]["controls"][0]["bind"]["hive"] = "HKLM"
+            hklm_dir = base / "hklm_manifest"
+            shutil.copytree(manifest_dir, hklm_dir)
+            (hklm_dir / "launcher.json").write_text(json.dumps(raw_hklm), encoding="utf-8")
+            m_hklm = load_manifest(hklm_dir, platform="linux", environment="native")
+            hklm_data = base / "hklm_data"
+            hklm_data.mkdir()
+            hklm_sess = RuntimeSession(m_hklm, hklm_data, inst_steam, adapter_runner=runner)
+            self.assertFalse(hklm_sess.launcher_state.legacy_config_imported)
+            self.assertFalse(hklm_sess.legacy_config_imported_this_session)
+
+            # Unwritable INI file during legacy import must not abort startup or mark import complete
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                ro_docs = base / "ro_docs"
+                ro_docs.mkdir()
+                ro_ini = ro_docs / "demo.ini"
+                ro_ini.write_text("[User]\nName=Locked\n", encoding="utf-8")
+                os.chmod(ro_ini, 0o444)
+                os.chmod(ro_docs, 0o555)
+                ro_adapter = base / "ro_ini_adapter.py"
+                ro_adapter.write_text(
+                    "import json, sys\n"
+                    "req = json.loads(sys.stdin.read())\n"
+                    "if req.get('hook') == 'import_legacy_config':\n"
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'settings': {'doc_name': 'Updated'}}}))\n"
+                    "else:\n"
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {}}))\n",
+                    encoding="utf-8",
+                )
+                ro_runner = GameAdapterRunner(
+                    [sys.executable, str(ro_adapter)],
+                    manifest_dir=base,
+                    platform="linux",
+                    environment="native",
+                    supported_hooks=frozenset({"import_legacy_config"}),
+                )
+                ro_data = base / "ro_data"
+                ro_data.mkdir()
+                try:
+                    ro_sess = RuntimeSession(
+                        m2,
+                        ro_data,
+                        inst_steam,
+                        user_dirs={"documents": ro_docs, "saved_games": saves_dir},
+                        adapter_runner=ro_runner,
+                    )
+                    self.assertFalse(ro_sess.launcher_state.legacy_config_imported)
+                    self.assertFalse(ro_sess.legacy_config_imported_this_session)
+                finally:
+                    os.chmod(ro_docs, 0o755)
+                    os.chmod(ro_ini, 0o644)
+
 
 if __name__ == "__main__":
     unittest.main()

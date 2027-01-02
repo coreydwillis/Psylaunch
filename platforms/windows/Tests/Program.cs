@@ -1922,6 +1922,123 @@ namespace PsylaunchTests
             Console.WriteLine("PASS wave1_audit_regressions");
         }
 
+        static void TestWave1ContractsAndSharedLogRead(string demoDir, string stdPath)
+        {
+            var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+            var now = new DateTimeOffset(2027, 1, 1, 5, 0, 0, TimeSpan.Zero);
+            long nowUnix = now.ToUnixTimeSeconds();
+            var ep = new PsyNetEndpoint { Host = "127.0.0.1", Port = 27779, Source = "default", IsCustom = false };
+
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var sess = new RuntimeSession(manifest, dataDir, gameDir);
+                sess.SetHostingRoomName("Co-op Test");
+                sess.SetHostingVisibility("anyone");
+                sess.SetHostingPort(27780);
+                sess.SetHostingSaveSlot("slot_2");
+
+                var hostPayload = sess.BuildLaunchSessionPayload("multiplayer_host", null, ep, now);
+                Assert(hostPayload != null, "hostPayload null");
+                var hostRoom = (IDictionary<string, object>)hostPayload["room"];
+                Assert(Equals(hostRoom["public"], true), "anyone must set room.public=true");
+                Assert(Convert.ToInt64(hostPayload["createdAtUnix"]) == nowUnix, "createdAtUnix mismatch");
+                Assert(Convert.ToInt64(hostPayload["ttlSeconds"]) == (long)PsyNetFiles.SessionTtlSeconds, "ttlSeconds mismatch");
+                var hdoc = (IDictionary<string, object>)hostPayload["hosting"];
+                Assert(Equals(hdoc["visibility"], "anyone"), "hosting.visibility mismatch");
+                Assert(Convert.ToInt64(hdoc["port"]) == 27780L, "hosting.port mismatch");
+                Assert(Equals(hdoc["saveSlot"], "slot_2"), "hosting.saveSlot mismatch");
+                Assert(PsyNetFiles.ValidateSession(hostPayload, 300, now) != null, "hostPayload must validate");
+
+                foreach (string vis in new[] { "friends", "local" })
+                {
+                    sess.SetHostingVisibility(vis);
+                    var vp = sess.BuildLaunchSessionPayload("multiplayer_host", null, ep, now);
+                    var vroom = (IDictionary<string, object>)vp["room"];
+                    Assert(Equals(vroom["public"], false), vis + " must set room.public=false");
+                }
+
+                var menuPayload = sess.BuildLaunchSessionPayload("multiplayer_menu", null, ep, now);
+                Assert(menuPayload != null && Equals(menuPayload["role"], "menu"), "menu role mismatch");
+                Assert(!menuPayload.ContainsKey("server") && !menuPayload.ContainsKey("room"), "menu must omit server/room");
+                Assert(PsyNetFiles.ValidateSession(menuPayload, 300, now) != null, "menuPayload must validate");
+
+                var norm = PsyNetFiles.ValidateStatus(new Dictionary<string, object>
+                {
+                    { "schemaVersion", 1L },
+                    { "game_id", "skyline_demo" },
+                    { "state", "connected" },
+                    { "room_code", "ROOM9" },
+                    { "players", 0L },
+                    { "max_players", 0L },
+                    { "error_code", "" },
+                    { "updated_at_unix", nowUnix },
+                }, 60, now);
+                Assert(norm != null, "snake_case status should validate");
+                Assert(Equals(norm["gameId"], "skyline_demo"), "gameId norm");
+                Assert(Equals(norm["roomCode"], "ROOM9"), "roomCode norm");
+                Assert(Convert.ToInt64(norm["maxPlayers"]) == 0L, "maxPlayers norm");
+                Assert(Convert.ToInt64(norm["updatedAtUnix"]) == nowUnix, "updatedAtUnix norm");
+
+                Assert(PsyNetFiles.ValidateStatus(new Dictionary<string, object> { { "schemaVersion", 1L }, { "state", "connected" }, { "players", 0L }, { "maxPlayers", -1L }, { "updatedAtUnix", nowUnix } }, 60, now) == null, "negative maxPlayers must fail");
+                Assert(PsyNetFiles.ValidateStatus(new Dictionary<string, object> { { "schemaVersion", 1L }, { "state", "connected" }, { "players", 0L }, { "maxPlayers", 0L }, { "updated_at_unix", nowUnix - 120 } }, 60, now) == null, "stale updated_at_unix must fail");
+                Assert(PsyNetFiles.ValidateStatus(new Dictionary<string, object> { { "schemaVersion", 1L }, { "state", "connected" }, { "players", 0L }, { "maxPlayers", 0L }, { "token", "x" }, { "updatedAtUnix", nowUnix } }, 60, now) == null, "sensitive key must fail");
+
+                var ui = manifest.UiStrings;
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "connecting" } }, ui).Contains("Connecting"), "fmt connecting");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "hosting" }, { "roomCode", "ABCD" }, { "players", 1L }, { "maxPlayers", 4L } }, ui).Contains("ABCD"), "fmt hosting");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "in_room" }, { "roomCode", "ABCD" }, { "players", 2L }, { "maxPlayers", 4L } }, ui).Contains("ABCD"), "fmt in_room");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "connected" }, { "players", 2L }, { "maxPlayers", 4L } }, ui).Contains("2/4"), "fmt connected");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "error" }, { "errorCode", "timeout" } }, ui).Contains("timeout"), "fmt error");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "failed" } }, ui).Contains("failed"), "fmt failed");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "idle" } }, ui) == "", "fmt idle");
+                Assert(PsyNetFiles.FormatStatus(new Dictionary<string, object> { { "state", "disconnected" } }, ui) == "", "fmt disconnected");
+                Assert(PsyNetFiles.FormatStatus(null, ui) == "", "fmt null");
+
+                sess.SetValue("access_token", "top-secret-wave1");
+                string secScript = Path.Combine(td, "sec_env.py");
+                File.WriteAllText(secScript,
+                    "import json, sys\n" +
+                    "req = json.loads(sys.stdin.read())\n" +
+                    "s = req['payload']['secrets']['access_token']\n" +
+                    "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'secretEnv': {'GAME_TOKEN': s}, 'preflightWarnings': []}}))\n",
+                    new UTF8Encoding(false));
+                var plan = sess.AssembleLaunchPlan(new GameAdapterRunner(new[] { "python3", secScript }, td, "windows", "native", 10000));
+                Assert(plan.SecretEnv.ContainsKey("GAME_TOKEN") && plan.SecretEnv["GAME_TOKEN"] == "top-secret-wave1", "secretEnv missing");
+                Assert(!plan.Env.ContainsKey("GAME_TOKEN"), "secretEnv leaked into env");
+
+                string leakEnv = Path.Combine(td, "leak_env.py");
+                File.WriteAllText(leakEnv,
+                    "import json, sys\n" +
+                    "req = json.loads(sys.stdin.read())\n" +
+                    "s = req['payload']['secrets']['access_token']\n" +
+                    "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {'GAME_TOKEN': s}, 'preflightWarnings': []}}))\n",
+                    new UTF8Encoding(false));
+                bool threw = false;
+                try { sess.AssembleLaunchPlan(new GameAdapterRunner(new[] { "python3", leakEnv }, td, "windows", "native", 10000)); }
+                catch (InvalidOperationException) { threw = true; }
+                Assert(threw, "Expected leaked env secret to throw");
+
+                var prCap = (IDictionary<string, object>)manifest.Capabilities["problemReport"];
+                prCap["logFiles"] = new List<object> { "launcher.log" };
+                string logPath = Path.Combine(dataDir, "launcher.log");
+                using (var fs = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var bytes = Encoding.UTF8.GetBytes("shared-log-line\n");
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush();
+                    string report = ProblemReportGenerator.Generate(
+                        manifest, dataDir, gameDir, "supported", "Verified",
+                        sess.AllSettingsSnapshot(false), sess.CollectSecretValues());
+                    Assert(report.Contains("shared-log-line"), "ProblemReportGenerator should read shared log");
+                }
+            });
+            Console.WriteLine("PASS wave1_contracts_and_shared_log_read");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -1968,6 +2085,7 @@ namespace PsylaunchTests
                 TestMockConsumerContracts(root, stdPath);
                 TestNintendoAndControllerHid(root, stdPath);
                 TestWave1AuditRegressions(demoDir, stdPath);
+                TestWave1ContractsAndSharedLogRead(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

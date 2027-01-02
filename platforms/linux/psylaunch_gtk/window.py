@@ -39,7 +39,6 @@ from psylaunch_core import (  # noqa: E402
     build_ui_tree,
     check_for_updates,
     compute_players_online,
-    detect_game_edition_status,
     detect_install_mode,
     discover_psynet_server,
     error_key_for_code,
@@ -47,6 +46,7 @@ from psylaunch_core import (  # noqa: E402
     extract_gog_installer,
     extract_invite_arg,
     format_players_online,
+    format_psynet_status,
     generate_problem_report,
     import_hosting_setup,
     inspect_gog_installer,
@@ -234,6 +234,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._controller_connected = False
         self._controller_style = "none"
         self._pad_source: int | None = None
+        self._is_headless = not enable_pad_poll
+        self._last_psynet_status = ""
+        self._edition_cache_dir: str | None = None
+        self._edition_cache_val: Any = None
 
         self._build_ui()
         self.connect("notify::is-active", self._on_active_changed)
@@ -242,9 +246,28 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if enable_pad_poll:
             self._pad_source = GLib.timeout_add(30, self._poll_controller)
 
+    def _invalidate_edition_cache(self) -> None:
+        self._edition_cache_dir = None
+        self._edition_cache_val = None
+
+    def _get_edition_verification(self, *, force_refresh: bool = False) -> Any:
+        gd_str = str(self.session.game_dir)
+        if not force_refresh and self._edition_cache_val is not None and self._edition_cache_dir == gd_str:
+            return self._edition_cache_val
+        invoke_adapter = (not self._is_demo and not self._is_headless and self.runner is not None)
+        res = verify_game_edition(
+            self.session.game_dir,
+            self.manifest,
+            adapter_runner=(self.runner if invoke_adapter else None),
+            data_dir=(self.session.data_dir if invoke_adapter else None),
+            invoke_adapter=invoke_adapter,
+        )
+        self._edition_cache_dir = gd_str
+        self._edition_cache_val = res
+        return res
+
     def _game_ready(self) -> bool:
-        ready, _, _ = detect_game_edition_status(self.session)
-        return ready
+        return bool(self._get_edition_verification().ready)
 
     def _build_ui(self) -> None:
         root_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -940,7 +963,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._rebuild_hosting_page()
 
     def _refresh_all(self) -> None:
-        ready, status_title, status_sub = detect_game_edition_status(self.session)
+        ed = self._get_edition_verification()
+        ready, status_title, status_sub = ed.ready, ed.title, ed.subtitle
         self.footer_row.set_title(status_title)
         self.footer_row.set_subtitle(status_sub)
         self.footer_row.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION], [status_title, status_sub])
@@ -1300,6 +1324,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             if res.result.get("message"):
                 self._set_status(str(res.result["message"]))
             if res.result.get("refreshSettings"):
+                self._invalidate_edition_cache()
                 self.session.reload_all_stores()
                 self._refresh_all()
         elif not res.ok:
@@ -1335,6 +1360,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 if res.result.get("message"):
                     self._set_status(str(res.result["message"]))
                 if res.result.get("refreshSettings"):
+                    self._invalidate_edition_cache()
                     self.session.reload_all_stores()
                     self._refresh_all()
             elif not res.ok:
@@ -1441,7 +1467,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         dlg.present()
 
     def _on_generate_problem_report(self) -> None:
-        ed = verify_game_edition(self.session.game_dir, self.manifest, invoke_adapter=False)
+        ed = self._get_edition_verification()
         report = generate_problem_report(
             self.manifest,
             data_dir=self.session.data_dir,
@@ -1710,7 +1736,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     bar.set_fraction(1.0)
                     self._prep_dialog = None
                     dlg.close()
+                    self._invalidate_edition_cache()
                     self._set_status(self.ui["ui.home.status.ready"])
+                    self._refresh_all()
                 elif res.canceled:
                     self._prep_dialog = None
                     dlg.close()
@@ -1735,90 +1763,58 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         )
         dlg.present(self)
 
-    def _write_launch_session_if_needed(self, launch_mode: str, invite: dict[str, Any] | None) -> None:
-        if launch_mode not in ("multiplayer_host", "multiplayer_join") or self._is_demo:
-            return
-        mp = self.manifest.capabilities.get("multiplayer") or {}
-        if mp.get("enabled") is not True:
-            return
-        game_id = str(mp.get("psynetGameId") or "").strip()
-        if not game_id:
-            return
-        pv = max(1, int(mp.get("protocolVersion") or 1))
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        role = "host" if launch_mode == "multiplayer_host" else "join"
-        ep = discover_psynet_server(self.manifest.capabilities, data_dir=self.session.data_dir)
-        host = ""
-        port = 0
-        if role == "join" and isinstance(invite, dict):
-            h = str(invite.get("host") or "").strip()
-            p = invite.get("port")
-            if h and isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535:
-                host, port = h, p
-        if not host or port <= 0:
-            if ep is not None:
-                host, port = ep.host, ep.port
-            elif role == "host":
-                hp = int(self.session.get_hosting_port() or 0)
-                host = "127.0.0.1"
-                port = hp if 1 <= hp <= 65535 else PSYNET_DEFAULT_PORT
-        if not host or not (1 <= port <= 65535):
-            return
-        room: dict[str, Any] = {}
-        code = (
-            str(invite.get("code") or "").strip()
-            if (role == "join" and isinstance(invite, dict))
-            else self.session.get_hosting_room_code().strip()
-        )
-        if code and len(code) <= 32:
-            room["code"] = code
-        if role == "host":
-            rname = self.session.get_hosting_room_name().strip()
-            if rname:
-                room["name"] = rname[:64]
-            room["public"] = self.session.get_hosting_visibility() == "public"
-            room["hasPassword"] = bool(self.session.get_hosting_password())
-        else:
-            if self.session.get_hosting_password():
-                room["hasPassword"] = True
-            if isinstance(invite, dict):
-                fp = str(invite.get("fingerprint") or "").strip()
-                if fp:
-                    room["fingerprint"] = fp
-        payload: dict[str, Any] = {
-            "schemaVersion": 1,
-            "gameId": game_id,
-            "protocolVersion": pv,
-            "role": role,
-            "server": {"host": host, "port": port},
-            "room": room,
-            "createdAtUtc": now_str,
-        }
+    def _write_launch_session_if_needed(self, launch_mode: str, invite: dict[str, Any] | None) -> bool:
+        if self._is_demo or self._is_headless:
+            return False
+        payload = self.session.build_launch_session_payload(launch_mode, invite=invite)
+        if payload is None:
+            return False
+        PsyNetFiles.write_session(self.session.data_dir, payload)
+        return True
+
+    def _delete_launch_session_quietly(self) -> None:
         try:
-            PsyNetFiles.write_session(self.session.data_dir, payload)
+            PsyNetFiles.delete_session(self.session.data_dir)
         except Exception:
             pass
 
     def _start_game(self, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
         if self._launch_state != "idle":
             return
-        ready, _, status_sub = detect_game_edition_status(self.session)
-        if not ready:
-            self._set_status(status_sub or self.ui["ui.home.status.missing_game"])
+        ed = self._get_edition_verification()
+        if not ed.ready:
+            self._set_status(ed.subtitle or self.ui["ui.home.status.missing_game"])
+            return
+        try:
+            wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+        except Exception as exc:
+            self._set_status(str(exc))
             return
         try:
             plan = self.session.assemble_launch_plan(self.runner, launch_mode=launch_mode, invite=invite)
         except Exception as exc:
+            if wrote_session:
+                self._delete_launch_session_quietly()
             self._set_status(str(exc))
             return
         if not plan.executable:
+            if wrote_session:
+                self._delete_launch_session_quietly()
             return
         if plan.preflight_warnings:
-            self._confirm_preflight_warnings(plan, launch_mode=launch_mode, invite=invite)
+            self._confirm_preflight_warnings(plan, launch_mode=launch_mode, invite=invite, wrote_session=wrote_session)
             return
-        self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite)
+        self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite, wrote_session=wrote_session)
 
-    def _confirm_preflight_warnings(self, plan: Any, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
+    def _confirm_preflight_warnings(
+        self,
+        plan: Any,
+        launch_mode: str = "default",
+        invite: dict[str, Any] | None = None,
+        *,
+        wrote_session: bool = False,
+    ) -> None:
+        continued = [False]
         dlg = Gtk.Window(
             title=self.ui["ui.launch.warnings.title"],
             transient_for=self,
@@ -1841,19 +1837,53 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         cancel_btn.connect("clicked", lambda _b: dlg.close())
         cont_btn = Gtk.Button(label=self.ui["ui.launch.warnings.continue"])
         cont_btn.add_css_class("suggested-action")
-        cont_btn.connect("clicked", lambda _b: (dlg.close(), self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite)))
+
+        def _on_continue(_b: Gtk.Button) -> None:
+            continued[0] = True
+            dlg.close()
+            self._spawn_launch_plan(plan, launch_mode=launch_mode, invite=invite, wrote_session=wrote_session)
+
+        cont_btn.connect("clicked", _on_continue)
+        if wrote_session:
+            def _on_close_req(_dlg: Gtk.Window) -> bool:
+                if not continued[0]:
+                    self._delete_launch_session_quietly()
+                return False
+
+            dlg.connect("close-request", _on_close_req)
         btns.append(cancel_btn)
         btns.append(cont_btn)
         box.append(btns)
         dlg.set_child(box)
         dlg.present()
 
-    def _spawn_launch_plan(self, plan: Any, launch_mode: str = "default", invite: dict[str, Any] | None = None) -> None:
+    def _spawn_launch_plan(
+        self,
+        plan: Any,
+        launch_mode: str = "default",
+        invite: dict[str, Any] | None = None,
+        *,
+        wrote_session: bool = False,
+    ) -> None:
         exe = resolve_launch_executable(plan.executable, plan.cwd)
         env = os.environ.copy()
         env.update(plan.env)
+        if "PSYLAUNCH_DATA_DIR" not in plan.env:
+            env["PSYLAUNCH_DATA_DIR"] = str(self.session.data_dir)
+        if "PSYNET_SESSION_PATH" not in plan.env:
+            env["PSYNET_SESSION_PATH"] = str(self.session.data_dir / PsyNetFiles.SESSION_FILENAME)
+        if "PSYNET_STATUS_PATH" not in plan.env:
+            env["PSYNET_STATUS_PATH"] = str(self.session.data_dir / PsyNetFiles.STATUS_FILENAME)
+        env.update(plan.secret_env)
         self._active_launch_mode = launch_mode
-        self._write_launch_session_if_needed(launch_mode, invite)
+        self._last_psynet_status = ""
+        if not wrote_session:
+            try:
+                wrote_session = self._write_launch_session_if_needed(launch_mode, invite)
+            except Exception as exc:
+                self._active_launch_mode = "default"
+                self._set_status(str(exc))
+                return
         self._launch_state = "starting"
         self._refresh_all()
         try:
@@ -1861,10 +1891,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         except OSError as exc:
             self._launch_state = "idle"
             self._active_launch_mode = "default"
-            try:
-                PsyNetFiles.delete_session(self.session.data_dir)
-            except Exception:
-                pass
+            if wrote_session:
+                self._delete_launch_session_quietly()
             self._set_status(str(exc))
             self._refresh_all()
             return
@@ -1874,15 +1902,18 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
     def _poll_game_process(self) -> bool:
         if self._game_proc is not None and self._game_proc.poll() is None:
+            st = PsyNetFiles.read_status(self.session.data_dir)
+            text = format_psynet_status(st, self.ui)
+            if text and text != self._last_psynet_status:
+                self._last_psynet_status = text
+                self._set_status(text)
             return True
         self._game_proc = None
         self._launch_state = "idle"
         self._active_launch_mode = "default"
+        self._last_psynet_status = ""
         self._watch_source = None
-        try:
-            PsyNetFiles.delete_session(self.session.data_dir)
-        except Exception:
-            pass
+        self._delete_launch_session_quietly()
         self._refresh_all()
         return False
 

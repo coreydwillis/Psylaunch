@@ -73,6 +73,9 @@ namespace Psylaunch.Shell
         string _updateMessage = "";
         ReleaseUpdate _availableUpdate;
         bool _updateInProgress;
+        string _lastPsyNetStatus = "";
+        string _editionCacheDir;
+        EditionVerification _editionCacheVal;
 
         bool CanSelfInstallUpdate(out ReleaseAsset asset)
         {
@@ -294,12 +297,33 @@ namespace Psylaunch.Shell
             return _session.GameDir;
         }
 
+        void InvalidateEditionCache()
+        {
+            _editionCacheDir = null;
+            _editionCacheVal = null;
+        }
+
+        EditionVerification GetEditionVerification(bool forceRefresh = false)
+        {
+            string gd = EffectiveGameDir() ?? "";
+            if (!forceRefresh && _editionCacheVal != null && string.Equals(_editionCacheDir, gd, StringComparison.Ordinal))
+                return _editionCacheVal;
+            bool isDemo = Array.IndexOf(Environment.GetCommandLineArgs(), "--demo") >= 0;
+            bool invokeAdapter = !isDemo && !IsSnapshotOrDump() && _runner != null;
+            var res = GameInstaller.VerifyGameEdition(
+                gd,
+                _manifest,
+                invokeAdapter ? _runner : null,
+                invokeAdapter ? _session.DataDir : null,
+                invokeAdapter);
+            _editionCacheDir = gd;
+            _editionCacheVal = res;
+            return res;
+        }
+
         bool GameReady()
         {
-            bool ready;
-            string t, s;
-            UITreeBuilder.DetectGameEditionStatus(_session, out ready, out t, out s);
-            return ready;
+            return GetEditionVerification().Ready;
         }
 
         static string NavGlyph(string icon)
@@ -570,9 +594,8 @@ namespace Psylaunch.Shell
 
         void RefreshAll()
         {
-            bool ready;
-            string statusTitle, statusSub;
-            UITreeBuilder.DetectGameEditionStatus(_session, out ready, out statusTitle, out statusSub);
+            var ed = GetEditionVerification();
+            string statusTitle = ed.Title, statusSub = ed.Subtitle;
             _homePanel.UpdateStatus(statusTitle, statusSub, _launchState, _updateVisible, _updateMessage, _session.IsVisible);
 
             string firstVisibleTab = null;
@@ -1434,6 +1457,7 @@ namespace Psylaunch.Shell
                     SetStatus(msg.ToString());
                 if (res.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool && (bool)refObj)
                 {
+                    InvalidateEditionCache();
                     _session.ReloadAllStores();
                     RefreshAll();
                 }
@@ -1471,6 +1495,7 @@ namespace Psylaunch.Shell
                         SetStatus(msg.ToString());
                     if (res.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool && (bool)refObj)
                     {
+                        InvalidateEditionCache();
                         _session.ReloadAllStores();
                         RefreshAll();
                     }
@@ -1482,7 +1507,7 @@ namespace Psylaunch.Shell
 
         void GenerateProblemReport()
         {
-            var ed = GameInstaller.VerifyGameEdition(EffectiveGameDir(), _manifest, null, null, false);
+            var ed = GetEditionVerification();
             string report = ProblemReportGenerator.Generate(
                 _manifest,
                 _session.DataDir,
@@ -1634,6 +1659,8 @@ namespace Psylaunch.Shell
             {
                 if (_activePrepDialog == dlg) _activePrepDialog = null;
                 if (!dlg.IsDisposed) dlg.Dispose();
+                InvalidateEditionCache();
+                RefreshAll();
             };
             dlg.Show(this);
         }
@@ -1767,125 +1794,59 @@ namespace Psylaunch.Shell
             _statusBar.Visible = !string.IsNullOrEmpty(message);
         }
 
-        void WriteLaunchSessionIfNeeded(string launchMode, IDictionary<string, object> invite)
+        bool WriteLaunchSessionIfNeeded(string launchMode, IDictionary<string, object> invite)
         {
-            if (launchMode != "multiplayer_host" && launchMode != "multiplayer_join") return;
-            if (IsDemoOrSnapshot()) return;
-            object mpObj;
-            if (_manifest.Capabilities == null || !_manifest.Capabilities.TryGetValue("multiplayer", out mpObj)) return;
-            var mp = mpObj as IDictionary<string, object>;
-            object enObj;
-            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
-            object gidObj;
-            string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
-            if (string.IsNullOrEmpty(gameId)) return;
-            long pv = 1;
-            object pvObj;
-            if (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
-                pv = Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture));
-            string role = launchMode == "multiplayer_host" ? "host" : "join";
-            var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir);
-            string host = "";
-            int port = 0;
-            if (role == "join" && invite != null)
-            {
-                object hObj, pObj;
-                if (invite.TryGetValue("host", out hObj) && hObj is string && invite.TryGetValue("port", out pObj) && MiniJson.IsNumber(pObj))
-                {
-                    string h = ((string)hObj).Trim();
-                    int p = Convert.ToInt32(pObj, CultureInfo.InvariantCulture);
-                    if (!string.IsNullOrEmpty(h) && p >= 1 && p <= 65535)
-                    {
-                        host = h;
-                        port = p;
-                    }
-                }
-            }
-            if (string.IsNullOrEmpty(host) || port <= 0)
-            {
-                if (ep != null)
-                {
-                    host = ep.Host;
-                    port = ep.Port;
-                }
-                else if (role == "host")
-                {
-                    int hp = _session.GetHostingPort();
-                    host = "127.0.0.1";
-                    port = (hp >= 1 && hp <= 65535) ? hp : PsyNetClient.DefaultPort;
-                }
-            }
-            if (string.IsNullOrEmpty(host) || port < 1 || port > 65535) return;
-            var room = new Dictionary<string, object>(StringComparer.Ordinal);
-            string code = "";
-            if (role == "join" && invite != null)
-            {
-                object cObj;
-                if (invite.TryGetValue("code", out cObj) && cObj is string) code = ((string)cObj).Trim();
-            }
-            else
-            {
-                code = (_session.GetHostingRoomCode() ?? "").Trim();
-            }
-            if (!string.IsNullOrEmpty(code) && code.Length <= 32)
-                room["code"] = code;
-            if (role == "host")
-            {
-                string rname = (_session.GetHostingRoomName() ?? "").Trim();
-                if (!string.IsNullOrEmpty(rname))
-                    room["name"] = rname.Length > 64 ? rname.Substring(0, 64) : rname;
-                room["public"] = _session.GetHostingVisibility() == "public";
-                room["hasPassword"] = !string.IsNullOrEmpty(_session.GetHostingPassword());
-            }
-            else
-            {
-                if (!string.IsNullOrEmpty(_session.GetHostingPassword()))
-                    room["hasPassword"] = true;
-                if (invite != null)
-                {
-                    object fpObj;
-                    if (invite.TryGetValue("fingerprint", out fpObj) && fpObj is string)
-                    {
-                        string fp = ((string)fpObj).Trim();
-                        if (!string.IsNullOrEmpty(fp)) room["fingerprint"] = fp;
-                    }
-                }
-            }
-            var payload = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                { "schemaVersion", 1L },
-                { "gameId", gameId },
-                { "protocolVersion", pv },
-                { "role", role },
-                { "server", new Dictionary<string, object>(StringComparer.Ordinal) { { "host", host }, { "port", (long)port } } },
-                { "room", room },
-                { "createdAtUtc", DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) },
-            };
-            try { PsyNetFiles.WriteSession(_session.DataDir, payload); }
+            if (IsDemoOrSnapshot()) return false;
+            var payload = _session.BuildLaunchSessionPayload(launchMode, invite);
+            if (payload == null) return false;
+            PsyNetFiles.WriteSession(_session.DataDir, payload);
+            return true;
+        }
+
+        void DeleteLaunchSessionQuietly()
+        {
+            try { PsyNetFiles.DeleteSession(_session.DataDir); }
             catch (Exception) { }
         }
 
         void StartGame(string launchMode = "default", IDictionary<string, object> invite = null)
         {
             if (_launchState != "idle") return;
-            bool ready;
-            string statusTitle, statusSub;
-            UITreeBuilder.DetectGameEditionStatus(_session, out ready, out statusTitle, out statusSub);
-            if (!ready)
+            var ed = GetEditionVerification();
+            if (!ed.Ready)
             {
-                SetStatus(string.IsNullOrEmpty(statusSub) ? Ui("ui.home.status.missing_game") : statusSub);
+                SetStatus(string.IsNullOrEmpty(ed.Subtitle) ? Ui("ui.home.status.missing_game") : ed.Subtitle);
+                return;
+            }
+            bool wroteSession;
+            try { wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite); }
+            catch (Exception ex)
+            {
+                SetStatus(ex.Message);
                 return;
             }
             LaunchPlan plan;
             try { plan = _session.AssembleLaunchPlan(_runner, launchMode, invite); }
-            catch (Exception ex) { SetStatus(ex.Message); return; }
-            if (string.IsNullOrEmpty(plan.Executable)) return;
+            catch (Exception ex)
+            {
+                if (wroteSession) DeleteLaunchSessionQuietly();
+                SetStatus(ex.Message);
+                return;
+            }
+            if (string.IsNullOrEmpty(plan.Executable))
+            {
+                if (wroteSession) DeleteLaunchSessionQuietly();
+                return;
+            }
             if (plan.PreflightWarnings != null && plan.PreflightWarnings.Count > 0)
             {
                 if (!ConfirmPreflightWarnings(plan.PreflightWarnings))
+                {
+                    if (wroteSession) DeleteLaunchSessionQuietly();
                     return;
+                }
             }
-            SpawnLaunchPlan(plan, launchMode, invite);
+            SpawnLaunchPlan(plan, launchMode, invite, wroteSession);
         }
 
         bool ConfirmPreflightWarnings(IList<string> warnings)
@@ -1934,15 +1895,25 @@ namespace Psylaunch.Shell
             }
         }
 
-        void SpawnLaunchPlan(LaunchPlan plan, string launchMode = "default", IDictionary<string, object> invite = null)
+        void SpawnLaunchPlan(LaunchPlan plan, string launchMode = "default", IDictionary<string, object> invite = null, bool wroteSession = false)
         {
             string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
             {
+                if (wroteSession) DeleteLaunchSessionQuietly();
                 SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.launch.exe_not_found", new KeyValuePair<string, string>("executable", plan.Executable)));
                 return;
             }
-            WriteLaunchSessionIfNeeded(launchMode, invite);
+            if (!wroteSession)
+            {
+                try { wroteSession = WriteLaunchSessionIfNeeded(launchMode, invite); }
+                catch (Exception ex)
+                {
+                    SetStatus(ex.Message);
+                    return;
+                }
+            }
+            _lastPsyNetStatus = "";
             _launchState = "starting";
             RefreshAll();
             try
@@ -1954,12 +1925,18 @@ namespace Psylaunch.Shell
                     Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
                 };
                 foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+                if (!plan.Env.ContainsKey("PSYLAUNCH_DATA_DIR"))
+                    psi.EnvironmentVariables["PSYLAUNCH_DATA_DIR"] = _session.DataDir;
+                if (!plan.Env.ContainsKey("PSYNET_SESSION_PATH"))
+                    psi.EnvironmentVariables["PSYNET_SESSION_PATH"] = Path.Combine(_session.DataDir, PsyNetFiles.SessionFilename);
+                if (!plan.Env.ContainsKey("PSYNET_STATUS_PATH"))
+                    psi.EnvironmentVariables["PSYNET_STATUS_PATH"] = Path.Combine(_session.DataDir, PsyNetFiles.StatusFilename);
+                foreach (var kv in plan.SecretEnv) psi.EnvironmentVariables[kv.Key] = kv.Value;
                 _gameProc = Process.Start(psi);
                 if (_gameProc == null)
                 {
                     _launchState = "idle";
-                    try { PsyNetFiles.DeleteSession(_session.DataDir); }
-                    catch (Exception) { }
+                    if (wroteSession) DeleteLaunchSessionQuietly();
                     RefreshAll();
                     return;
                 }
@@ -1969,8 +1946,7 @@ namespace Psylaunch.Shell
             catch (Exception ex)
             {
                 _launchState = "idle";
-                try { PsyNetFiles.DeleteSession(_session.DataDir); }
-                catch (Exception) { }
+                if (wroteSession) DeleteLaunchSessionQuietly();
                 SetStatus(ex.Message);
             }
             RefreshAll();
@@ -1978,12 +1954,22 @@ namespace Psylaunch.Shell
 
         void PollGameProcess()
         {
-            if (_gameProc != null && !_gameProc.HasExited) return;
+            if (_gameProc != null && !_gameProc.HasExited)
+            {
+                var st = PsyNetFiles.ReadStatus(_session.DataDir);
+                string text = PsyNetFiles.FormatStatus(st, _manifest.UiStrings);
+                if (!string.IsNullOrEmpty(text) && !string.Equals(text, _lastPsyNetStatus, StringComparison.Ordinal))
+                {
+                    _lastPsyNetStatus = text;
+                    SetStatus(text);
+                }
+                return;
+            }
             _procTimer.Stop();
             _gameProc = null;
             _launchState = "idle";
-            try { PsyNetFiles.DeleteSession(_session.DataDir); }
-            catch (Exception) { }
+            _lastPsyNetStatus = "";
+            DeleteLaunchSessionQuietly();
             RefreshAll();
         }
 

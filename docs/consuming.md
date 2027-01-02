@@ -41,11 +41,13 @@ To upgrade to a new tagged Psylaunch release:
 
 ```bash
 python3 tools/psylaunch_fetch.py update --version 0.2.0 --lock psylaunch.lock.json
+# Or track the latest release on a channel:
+python3 tools/psylaunch_fetch.py update --latest --channel stable --lock psylaunch.lock.json
 ```
 
 To roll back, revert `psylaunch.lock.json` to the previous commit and re-run `psylaunch_fetch.py fetch`.
 
-For automated updates, copy `packaging/workflows/update-psylaunch.yml` into your consumer repository's `.github/workflows/`. It runs on a schedule or manual dispatch using your repository's own `GITHUB_TOKEN`, updates `psylaunch.lock.json`, runs UI-tree diffs, and maintains a single open draft PR.
+For automated updates, copy `packaging/workflows/update-psylaunch.yml` into your consumer repository's `.github/workflows/` and set `manifest_dir` (and optional `lock_path`, `channel`, or `check_command`). It calls `coreydwillis/Psylaunch/.github/workflows/reusable-sync-consumer.yml` on a daily schedule, manual dispatch, or `psylaunch-release` repository dispatch, updates `psylaunch.lock.json`, verifies Gate 1 manifest linting (and your optional check command), and maintains a single PR with release notes.
 
 ## 4. Minimum Supported Versions
 

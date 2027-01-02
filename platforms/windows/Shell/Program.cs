@@ -61,6 +61,13 @@ namespace Psylaunch.Shell
                 Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
             };
             foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+            if (!plan.Env.ContainsKey("PSYLAUNCH_DATA_DIR"))
+                psi.EnvironmentVariables["PSYLAUNCH_DATA_DIR"] = session.DataDir;
+            if (!plan.Env.ContainsKey("PSYNET_SESSION_PATH"))
+                psi.EnvironmentVariables["PSYNET_SESSION_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.SessionFilename);
+            if (!plan.Env.ContainsKey("PSYNET_STATUS_PATH"))
+                psi.EnvironmentVariables["PSYNET_STATUS_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.StatusFilename);
+            foreach (var kv in plan.SecretEnv) psi.EnvironmentVariables[kv.Key] = kv.Value;
             using (var proc = Process.Start(psi))
             {
                 if (proc == null) return 1;

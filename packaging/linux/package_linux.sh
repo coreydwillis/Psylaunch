@@ -50,6 +50,7 @@ cp -R "$PSYLAUNCH_DIR/platforms/linux/psylaunch_core" "$STAGE/psylaunch_core"
 cp -R "$PSYLAUNCH_DIR/platforms/linux/psylaunch_gtk" "$STAGE/psylaunch_gtk"
 cp -R "$MANIFEST_DIR/." "$STAGE/"
 cp "$PSYLAUNCH_DIR/core/std_controls.json" "$STAGE/std_controls.json"
+cp "$PSYLAUNCH_DIR/core/theme_tokens.json" "$STAGE/theme_tokens.json"
 cp "$PSYLAUNCH_DIR/LICENSE" "$STAGE/LICENSE"
 cp "$PSYLAUNCH_DIR/THIRD_PARTY_NOTICES.md" "$STAGE/THIRD_PARTY_NOTICES.md"
 find "$STAGE" -name "__pycache__" -type d -exec rm -rf {} +

@@ -10,10 +10,21 @@
     "gameId",
     "protocolVersion",
     "role",
-    "server",
-    "room",
     "createdAtUtc"
   ],
+  "if": {
+    "properties": {
+      "role": {
+        "enum": ["host", "join"]
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "server",
+      "room"
+    ]
+  },
   "properties": {
     "schemaVersion": {
       "const": 1
@@ -27,7 +38,7 @@
       "minimum": 1
     },
     "role": {
-      "enum": ["host", "join"]
+      "enum": ["host", "join", "menu"]
     },
     "server": {
       "type": "object",
@@ -79,6 +90,9 @@
       "properties": {
         "mode": { "type": "string", "minLength": 1 },
         "world": { "type": "string" },
+        "visibility": { "enum": ["anyone", "friends", "local"] },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "saveSlot": { "type": "string", "maxLength": 64 },
         "rules": {
           "type": "object",
           "propertyNames": {
@@ -92,6 +106,16 @@
     "createdAtUtc": {
       "type": "string",
       "format": "date-time"
+    },
+    "createdAtUnix": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ttlSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 300
     }
   }
 }

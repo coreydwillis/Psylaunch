@@ -30,6 +30,7 @@ namespace Psylaunch
         public List<string> Args { get; set; }
         public string Cwd { get; set; }
         public Dictionary<string, string> Env { get; set; }
+        public Dictionary<string, string> SecretEnv { get; set; }
         public List<string> PreflightWarnings { get; set; }
 
         public LaunchPlan()
@@ -38,6 +39,7 @@ namespace Psylaunch
             Args = new List<string>();
             Cwd = "";
             Env = new Dictionary<string, string>(StringComparer.Ordinal);
+            SecretEnv = new Dictionary<string, string>(StringComparer.Ordinal);
             PreflightWarnings = new List<string>();
         }
     }

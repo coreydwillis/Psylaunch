@@ -199,7 +199,7 @@ jobs:
         shell: pwsh
         run: |
           ./packaging/windows/package_windows.ps1 -ManifestDir demo-game -OutDir "$env:RUNNER_TEMP/pkg-win"
-          $exe = Join-Path $env:RUNNER_TEMP "pkg-win\skyline_sample-0.1.0-windows-x64\skyline_sample-0.1.0-windows-x64.exe"
+          $exe = Join-Path $env:RUNNER_TEMP "pkg-win\skyline_sample-0.1.0-windows-x64\skyline_sample.exe"
           $dd = Join-Path $env:RUNNER_TEMP "pkg-win-data"
           $gd = Join-Path $env:RUNNER_TEMP "pkg-win-game"
           New-Item -ItemType Directory -Force -Path $dd, $gd | Out-Null

@@ -1388,6 +1388,122 @@ public final class RuntimeSession {
         ]
     }
 
+    public func buildLaunchSessionPayload(
+        launchMode: String = "default",
+        invite: [String: Any]? = nil,
+        endpoint: PsyNetEndpoint? = nil,
+        now: Date = Date()
+    ) -> [String: Any]? {
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              (mp["enabled"] as? Bool) == true else { return nil }
+        let role: String
+        if launchMode == "multiplayer_host" {
+            role = "host"
+        } else if launchMode == "multiplayer_join" || invite != nil {
+            role = "join"
+        } else if launchMode == "multiplayer_menu" {
+            role = "menu"
+        } else {
+            return nil
+        }
+        guard let gameId = (mp["psynetGameId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !gameId.isEmpty else { return nil }
+        let pv = max(1, (mp["protocolVersion"] as? Int) ?? 1)
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        var payload: [String: Any] = [
+            "schemaVersion": 1,
+            "gameId": gameId,
+            "protocolVersion": pv,
+            "role": role,
+            "createdAtUtc": fmt.string(from: now),
+            "createdAtUnix": Int(now.timeIntervalSince1970),
+            "ttlSeconds": Int(PsyNetFiles.sessionTtlSeconds)
+        ]
+        if role != "menu" {
+            let ep = endpoint ?? PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: dataDir)
+            var host = ""
+            var port = 0
+            if role == "join", let inv = invite,
+               let h = (inv["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !h.isEmpty,
+               let p = JsonValues.asInt(inv["port"]), p >= 1, p <= 65535 {
+                host = h
+                port = p
+            }
+            if host.isEmpty || port <= 0 {
+                if let ep = ep {
+                    host = ep.host
+                    port = ep.port
+                } else if role == "host" {
+                    let hp = getHostingPort()
+                    host = "127.0.0.1"
+                    port = (hp >= 1 && hp <= 65535) ? hp : PsyNetClient.defaultPort
+                }
+            }
+            guard !host.isEmpty, port >= 1, port <= 65535 else { return nil }
+            var room: [String: Any] = [:]
+            let code: String
+            if role == "join", let inv = invite, let c = inv["code"] as? String {
+                code = c.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                code = getHostingRoomCode().trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !code.isEmpty && code.count <= 32 {
+                room["code"] = code
+            }
+            if role == "host" {
+                let rname = getHostingRoomName().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rname.isEmpty { room["name"] = String(rname.prefix(64)) }
+                room["public"] = getHostingVisibility() == "anyone"
+                room["hasPassword"] = !getHostingPassword().isEmpty
+            } else {
+                if !getHostingPassword().isEmpty {
+                    room["hasPassword"] = true
+                }
+                if let inv = invite,
+                   let fp = (inv["fingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !fp.isEmpty {
+                    room["fingerprint"] = fp
+                }
+            }
+            payload["server"] = ["host": host, "port": port]
+            payload["room"] = room
+        }
+        if role == "host", let hctx = buildHostingContext() {
+            let mode = (hctx["mode"] as? String) ?? ""
+            if !mode.isEmpty {
+                var safeRules: [String: Any] = [:]
+                if let rules = hctx["rules"] as? [String: Any] {
+                    for (k, v) in rules {
+                        if !PsyNetFiles.hasSensitiveKey([k: v]) {
+                            safeRules[k] = v
+                        }
+                    }
+                }
+                var hdoc: [String: Any] = [
+                    "mode": mode,
+                    "world": (hctx["world"] as? String) ?? "",
+                    "rules": safeRules
+                ]
+                let vis = (hctx["visibility"] as? String) ?? ""
+                if vis == "anyone" || vis == "friends" || vis == "local" {
+                    hdoc["visibility"] = vis
+                }
+                let hport = getHostingPort()
+                if hport >= 1 && hport <= 65535 {
+                    hdoc["port"] = hport
+                }
+                let slot = getHostingSaveSlot().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !slot.isEmpty {
+                    hdoc["saveSlot"] = String(slot.prefix(64))
+                }
+                payload["hosting"] = hdoc
+            }
+        }
+        return payload
+    }
+
     public func assembleLaunchPlan(
         adapterRunner: GameAdapterRunner?,
         launchMode: String = "default",
@@ -1397,6 +1513,7 @@ public final class RuntimeSession {
         var args: [String] = []
         var cwd = gameDir.path
         var env: [String: String] = [:]
+        var secretEnv: [String: String] = [:]
         var warnings: [String] = []
 
         if let adapterRunner {
@@ -1422,6 +1539,9 @@ public final class RuntimeSession {
             var rawEnv: [String: String] = [:]
             if let bodyEnv = body["env"] as? [String: Any] {
                 for (k, v) in bodyEnv { rawEnv[k] = String(describing: v) }
+            }
+            if let bodySecretEnv = body["secretEnv"] as? [String: Any] {
+                for (k, v) in bodySecretEnv { secretEnv[k] = String(describing: v) }
             }
             func secretLeaked(_ secVal: String, in cand: String) -> Bool {
                 if secVal.count >= 4 {
@@ -1516,7 +1636,14 @@ public final class RuntimeSession {
                 }
             }
         }
-        return LaunchPlan(executable: executable, args: args, cwd: cwd, env: env, preflightWarnings: warnings)
+        return LaunchPlan(
+            executable: executable,
+            args: args,
+            cwd: cwd,
+            env: env,
+            preflightWarnings: warnings,
+            secretEnv: secretEnv
+        )
     }
 }
 
@@ -1526,10 +1653,18 @@ public enum PsyNetFiles {
     public static let maxBytes = 65536
     public static let sessionTtlSeconds: TimeInterval = 300
     public static let statusTtlSeconds: TimeInterval = 60
-    public static let validRoles: Set<String> = ["host", "join"]
-    public static let validStates: Set<String> = ["idle", "connecting", "in_room", "hosting", "error", "disconnected"]
+    public static let validRoles: Set<String> = ["host", "join", "menu"]
+    public static let validStates: Set<String> = ["idle", "connecting", "in_room", "hosting", "connected", "error", "failed", "disconnected"]
+    public static let validVisibilities: Set<String> = ["anyone", "friends", "local"]
+    private static let statusKeyAliases: [String: String] = [
+        "game_id": "gameId",
+        "room_code": "roomCode",
+        "max_players": "maxPlayers",
+        "error_code": "errorCode",
+        "updated_at_unix": "updatedAtUnix"
+    ]
 
-    private static func hasSensitiveKey(_ obj: Any) -> Bool {
+    static func hasSensitiveKey(_ obj: Any) -> Bool {
         if let dict = obj as? [String: Any] {
             for (k, v) in dict {
                 let kl = k.lowercased()
@@ -1558,73 +1693,164 @@ public enum PsyNetFiles {
         return fmt.date(from: trimmed)
     }
 
-    private static let allowedSessionKeys: Set<String> = ["schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"]
-    private static let allowedStatusKeys: Set<String> = ["schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"]
+    private static let allowedSessionKeys: Set<String> = [
+        "schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc", "createdAtUnix", "ttlSeconds"
+    ]
+    private static let allowedHostingKeys: Set<String> = ["mode", "world", "rules", "visibility", "port", "saveSlot"]
+    private static let allowedStatusRawKeys: Set<String> = [
+        "schemaVersion", "gameId", "game_id", "state", "roomCode", "room_code", "players", "maxPlayers", "max_players", "errorCode", "error_code", "updatedAtUtc", "updatedAtUnix", "updated_at_unix"
+    ]
 
-    private static func isValidGameId(_ gameId: String) -> Bool {
-        guard !gameId.isEmpty && gameId.count <= 16 else { return false }
+    private static func isValidGameId(_ gameId: String, maxLen: Int = 16) -> Bool {
+        guard !gameId.isEmpty && gameId.count <= maxLen else { return false }
         return gameId.unicodeScalars.allSatisfy { sc in
             (sc.value >= 97 && sc.value <= 122) || (sc.value >= 48 && sc.value <= 57) || sc == "_" || sc == "-"
         }
     }
 
-    public static func validateSession(_ doc: Any?, maxAgeSeconds: TimeInterval = sessionTtlSeconds, now: Date = Date()) -> [String: Any]? {
+    public static func validateSession(
+        _ doc: Any?,
+        maxAgeSeconds: TimeInterval = sessionTtlSeconds,
+        now: Date = Date(),
+        requireCreatedUtc: Bool = false
+    ) -> [String: Any]? {
         guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
         guard Set(dict.keys).isSubset(of: allowedSessionKeys) else { return nil }
         guard JsonValues.asInt(dict["schemaVersion"]) == 1 else { return nil }
-        guard let gameId = dict["gameId"] as? String, isValidGameId(gameId) else { return nil }
+        guard let gameId = dict["gameId"] as? String, isValidGameId(gameId, maxLen: 16) else { return nil }
         guard let pv = JsonValues.asInt(dict["protocolVersion"]), pv >= 1 else { return nil }
         guard let role = dict["role"] as? String, validRoles.contains(role) else { return nil }
-        guard let server = dict["server"] as? [String: Any] else { return nil }
-        guard let host = server["host"] as? String, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        guard let port = JsonValues.asInt(server["port"]), port >= 1 && port <= 65535 else { return nil }
-        guard let room = dict["room"] as? [String: Any] else { return nil }
-        let allowedRoomKeys: Set<String> = ["code", "name", "public", "hasPassword", "fingerprint"]
-        guard Set(room.keys).isSubset(of: allowedRoomKeys) else { return nil }
-        if let code = room["code"] {
-            guard let s = code as? String, !s.isEmpty, s.count <= 32 else { return nil }
+        let needServerRoom = (role == "host" || role == "join")
+        if needServerRoom || dict["server"] != nil {
+            guard let server = dict["server"] as? [String: Any] else { return nil }
+            guard let host = server["host"] as? String, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            guard let port = JsonValues.asInt(server["port"]), port >= 1 && port <= 65535 else { return nil }
         }
-        if let name = room["name"] {
-            guard let s = name as? String, !s.isEmpty, s.count <= 64 else { return nil }
-        }
-        if let pub = room["public"] {
-            guard pub is Bool else { return nil }
-        }
-        if let hasPw = room["hasPassword"] {
-            guard hasPw is Bool else { return nil }
-        }
-        if let fpObj = room["fingerprint"] {
-            guard let fp = fpObj as? String, !fp.isEmpty, fp.count <= 128 else { return nil }
-            let ok = fp.unicodeScalars.allSatisfy { s in
-                (s.value >= 65 && s.value <= 90) || (s.value >= 97 && s.value <= 122) ||
-                (s.value >= 48 && s.value <= 57) || s.value == 58 || s.value == 95 || s.value == 45
+        if needServerRoom || dict["room"] != nil {
+            guard let room = dict["room"] as? [String: Any] else { return nil }
+            let allowedRoomKeys: Set<String> = ["code", "name", "public", "hasPassword", "fingerprint"]
+            guard Set(room.keys).isSubset(of: allowedRoomKeys) else { return nil }
+            if let code = room["code"] {
+                guard let s = code as? String, !s.isEmpty, s.count <= 32 else { return nil }
             }
-            if !ok { return nil }
+            if let name = room["name"] {
+                guard let s = name as? String, !s.isEmpty, s.count <= 64 else { return nil }
+            }
+            if let pub = room["public"] {
+                guard pub is Bool else { return nil }
+            }
+            if let hasPw = room["hasPassword"] {
+                guard hasPw is Bool else { return nil }
+            }
+            if let fpObj = room["fingerprint"] {
+                guard let fp = fpObj as? String, !fp.isEmpty, fp.count <= 128 else { return nil }
+                let ok = fp.unicodeScalars.allSatisfy { s in
+                    (s.value >= 65 && s.value <= 90) || (s.value >= 97 && s.value <= 122) ||
+                    (s.value >= 48 && s.value <= 57) || s.value == 58 || s.value == 95 || s.value == 45
+                }
+                if !ok { return nil }
+            }
         }
-        guard let created = parseUtc(dict["createdAtUtc"]) else { return nil }
-        if maxAgeSeconds > 0 && now.timeIntervalSince(created) > maxAgeSeconds {
-            return nil
+        if let hObj = dict["hosting"] {
+            guard let hosting = hObj as? [String: Any], Set(hosting.keys).isSubset(of: allowedHostingKeys) else { return nil }
+            guard let mode = hosting["mode"] as? String, !mode.isEmpty else { return nil }
+            guard hosting["world"] is String else { return nil }
+            guard hosting["rules"] is [String: Any] else { return nil }
+            if let visObj = hosting["visibility"] {
+                guard let vis = visObj as? String, validVisibilities.contains(vis) else { return nil }
+            }
+            if let portObj = hosting["port"] {
+                guard let hp = JsonValues.asInt(portObj), hp >= 1 && hp <= 65535 else { return nil }
+            }
+            if let slotObj = hosting["saveSlot"] {
+                guard let slot = slotObj as? String, slot.count <= 64 else { return nil }
+            }
+        }
+        var createdUnix: Int? = nil
+        if let cuObj = dict["createdAtUnix"] {
+            guard let cu = JsonValues.asInt(cuObj), cu >= 0 else { return nil }
+            createdUnix = cu
+        }
+        var ttlOverride: TimeInterval? = nil
+        if let tvObj = dict["ttlSeconds"] {
+            guard let tv = JsonValues.asInt(tvObj), tv >= 1 && tv <= 86400 else { return nil }
+            ttlOverride = TimeInterval(tv)
+        }
+        var created = parseUtc(dict["createdAtUtc"])
+        if requireCreatedUtc && created == nil { return nil }
+        if created == nil, let cu = createdUnix {
+            created = Date(timeIntervalSince1970: TimeInterval(cu))
+        }
+        guard let createdDate = created else { return nil }
+        if maxAgeSeconds > 0 {
+            let effectiveTtl = ttlOverride.map { min(maxAgeSeconds, $0) } ?? maxAgeSeconds
+            if now.timeIntervalSince(createdDate) > effectiveTtl {
+                return nil
+            }
         }
         return dict
     }
 
     public static func validateStatus(_ doc: Any?, maxAgeSeconds: TimeInterval = statusTtlSeconds, now: Date = Date()) -> [String: Any]? {
         guard let dict = doc as? [String: Any], !hasSensitiveKey(dict) else { return nil }
-        guard Set(dict.keys).isSubset(of: allowedStatusKeys) else { return nil }
-        guard JsonValues.asInt(dict["schemaVersion"]) == 1 else { return nil }
-        guard let state = dict["state"] as? String, validStates.contains(state) else { return nil }
-        guard let players = JsonValues.asInt(dict["players"]), players >= 0 else { return nil }
-        guard let maxPlayers = JsonValues.asInt(dict["maxPlayers"]), maxPlayers >= 1 else { return nil }
-        guard let updated = parseUtc(dict["updatedAtUtc"]) else { return nil }
-        if maxAgeSeconds > 0 && now.timeIntervalSince(updated) > maxAgeSeconds {
+        guard Set(dict.keys).isSubset(of: allowedStatusRawKeys) else { return nil }
+        var norm: [String: Any] = [:]
+        for (k, v) in dict {
+            let canon = statusKeyAliases[k] ?? k
+            if norm[canon] == nil || k == canon {
+                norm[canon] = v
+            }
+        }
+        guard JsonValues.asInt(norm["schemaVersion"]) == 1 else { return nil }
+        if let gidObj = norm["gameId"] {
+            guard let gid = gidObj as? String, isValidGameId(gid, maxLen: 32) else { return nil }
+        }
+        guard let state = norm["state"] as? String, validStates.contains(state) else { return nil }
+        guard let players = JsonValues.asInt(norm["players"]), players >= 0 else { return nil }
+        guard let maxPlayers = JsonValues.asInt(norm["maxPlayers"]), maxPlayers >= 0 else { return nil }
+        var updatedUnix: Int? = nil
+        if let uuObj = norm["updatedAtUnix"] {
+            guard let uu = JsonValues.asInt(uuObj), uu >= 0 else { return nil }
+            updatedUnix = uu
+        }
+        var updated = parseUtc(norm["updatedAtUtc"])
+        if updated == nil, let uu = updatedUnix {
+            updated = Date(timeIntervalSince1970: TimeInterval(uu))
+        }
+        guard let updatedDate = updated else { return nil }
+        if maxAgeSeconds > 0 && now.timeIntervalSince(updatedDate) > maxAgeSeconds {
             return nil
         }
-        return dict
+        return norm
+    }
+
+    public static func formatStatus(_ status: [String: Any]?, uiStrings: [String: String]) -> String {
+        guard let status else { return "" }
+        let state = (status["state"] as? String) ?? ""
+        let players = JsonValues.asInt(status["players"]).map(String.init) ?? "0"
+        let maxPlayers = JsonValues.asInt(status["maxPlayers"]).map(String.init) ?? "0"
+        let room = (status["roomCode"] as? String) ?? ""
+        switch state {
+        case "connecting":
+            return ManifestLoader.uiText(uiStrings, "ui.psynet.status.connecting")
+        case "hosting":
+            return ManifestLoader.uiText(uiStrings, "ui.psynet.status.hosting", ["room": room, "players": players, "max": maxPlayers])
+        case "in_room":
+            return ManifestLoader.uiText(uiStrings, "ui.psynet.status.in_room", ["room": room, "players": players, "max": maxPlayers])
+        case "connected":
+            return ManifestLoader.uiText(uiStrings, "ui.psynet.status.connected", ["players": players, "max": maxPlayers])
+        case "error", "failed":
+            let codeRaw = (status["errorCode"] as? String) ?? ""
+            let code = codeRaw.isEmpty ? state : codeRaw
+            return ManifestLoader.uiText(uiStrings, "ui.psynet.status.error", ["code": code])
+        default:
+            return ""
+        }
     }
 
     @discardableResult
     public static func writeSession(dataDir: URL, session: [String: Any]) throws -> URL {
-        guard validateSession(session, maxAgeSeconds: 0) != nil else {
+        guard validateSession(session, maxAgeSeconds: 0, requireCreatedUtc: true) != nil else {
             throw NSError(domain: "PsyNetFiles", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid psynet-session.json payload"])
         }
         let data = try JSONSerialization.data(withJSONObject: session, options: [.prettyPrinted, .sortedKeys])

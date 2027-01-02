@@ -454,6 +454,13 @@
             "type": "string"
           }
         },
+        "secretEnv": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Optional secret environment variables injected only into the spawned game process and never written to launch-plan dumps, logs, or problem reports."
+        },
         "preflightWarnings": {
           "type": "array",
           "items": {

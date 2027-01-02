@@ -1,0 +1,234 @@
+name: Reusable Consumer Sync
+
+on:
+  workflow_call:
+    inputs:
+      lock_path:
+        description: "Path to psylaunch.lock.json in the consumer repo"
+        required: false
+        type: string
+        default: "psylaunch.lock.json"
+      manifest_dir:
+        description: "Path to the manifest directory in the consumer repo"
+        required: true
+        type: string
+      channel:
+        description: "Release channel to track (stable or prerelease)"
+        required: false
+        type: string
+        default: "stable"
+      target_version:
+        description: "Optional explicit Psylaunch version (without or with leading v)"
+        required: false
+        type: string
+        default: ""
+      check_command:
+        description: "Optional shell command to run inside the consumer repo with PSYLAUNCH_DIR set"
+        required: false
+        type: string
+        default: ""
+      draft:
+        description: "Open newly created sync PRs as drafts"
+        required: false
+        type: boolean
+        default: false
+      pr_branch:
+        description: "Branch name for the single rolling sync PR"
+        required: false
+        type: string
+        default: "chore/update-psylaunch"
+      psylaunch_repo:
+        description: "GitHub owner/repo hosting Psylaunch releases"
+        required: false
+        type: string
+        default: "coreydwillis/Psylaunch"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-psylaunch:
+    name: Sync Psylaunch lockfile and validate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout consumer repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: consumer
+
+      - name: Checkout Psylaunch tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.psylaunch_repo }}
+          ref: main
+          path: .psylaunch-tools
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Check for Psylaunch update and update lockfile
+        id: upd
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCK_PATH: ${{ inputs.lock_path }}
+          CHANNEL: ${{ inputs.channel }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          PSYLAUNCH_REPO: ${{ inputs.psylaunch_repo }}
+        run: |
+          if [ -n "$TARGET_VERSION" ]; then
+            python3 .psylaunch-tools/tools/psylaunch_fetch.py update \
+              --repo "$PSYLAUNCH_REPO" \
+              --version "$TARGET_VERSION" \
+              --lock "consumer/$LOCK_PATH" \
+              --write-github-output "$GITHUB_OUTPUT"
+          else
+            python3 .psylaunch-tools/tools/psylaunch_fetch.py update \
+              --repo "$PSYLAUNCH_REPO" \
+              --latest \
+              --channel "$CHANNEL" \
+              --lock "consumer/$LOCK_PATH" \
+              --write-github-output "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch verified release tarball
+        if: steps.upd.outputs.changed == 'true'
+        env:
+          LOCK_PATH: ${{ inputs.lock_path }}
+        run: |
+          python3 .psylaunch-tools/tools/psylaunch_fetch.py fetch \
+            --lock "consumer/$LOCK_PATH" \
+            --dest "$PWD/.psylaunch-verified" \
+            --release
+
+      - name: Install jsonschema for Draft 2020-12 lint
+        if: steps.upd.outputs.changed == 'true'
+        run: python3 -m pip install --disable-pip-version-check jsonschema==4.26.0
+
+      - name: Run Gate 1 manifest lint
+        id: lint
+        if: steps.upd.outputs.changed == 'true'
+        continue-on-error: true
+        env:
+          MANIFEST_DIR: ${{ inputs.manifest_dir }}
+        run: |
+          set +e
+          python3 .psylaunch-verified/tools/lint_manifest.py \
+            "consumer/$MANIFEST_DIR" \
+            --schemas-dir .psylaunch-verified/schemas \
+            --std-catalog .psylaunch-verified/core/std_controls.json \
+            > lint-output.txt 2>&1
+          CODE=$?
+          cat lint-output.txt
+          if [ "$CODE" -eq 0 ]; then
+            echo "status=pass" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=fail" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$CODE"
+
+      - name: Run optional consumer check command
+        id: check
+        if: steps.upd.outputs.changed == 'true' && inputs.check_command != ''
+        continue-on-error: true
+        env:
+          CHECK_COMMAND: ${{ inputs.check_command }}
+          PSYLAUNCH_DIR: ${{ github.workspace }}/.psylaunch-verified
+        working-directory: consumer
+        run: |
+          set +e
+          bash -lc "$CHECK_COMMAND" > ../check-output.txt 2>&1
+          CODE=$?
+          cat ../check-output.txt
+          if [ "$CODE" -eq 0 ]; then
+            echo "status=pass" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=fail" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$CODE"
+
+      - name: Open or update rolling sync PR
+        if: steps.upd.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCK_PATH: ${{ inputs.lock_path }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          PR_DRAFT: ${{ inputs.draft }}
+          TAG: ${{ steps.upd.outputs.tag }}
+          PREV_VER: ${{ steps.upd.outputs.previous_version }}
+          PSYLAUNCH_REPO: ${{ inputs.psylaunch_repo }}
+          LINT_STATUS: ${{ steps.lint.outputs.status }}
+          CHECK_STATUS: ${{ steps.check.outputs.status }}
+          HAS_CHECK: ${{ inputs.check_command != '' }}
+        run: |
+          cd consumer
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$PR_BRANCH"
+          git add "$LOCK_PATH"
+          git commit -m "Update Psylaunch to $TAG"
+          git push -f origin "$PR_BRANCH"
+
+          NOTES="$(gh release view "$TAG" -R "$PSYLAUNCH_REPO" --json body --jq '.body // ""' 2>/dev/null || true)"
+          export NOTES
+          FAILED="$(python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          lock_path = os.environ.get("LOCK_PATH", "psylaunch.lock.json")
+          prev_ver = os.environ.get("PREV_VER") or "unpinned"
+          tag = os.environ.get("TAG", "")
+          lint_status = os.environ.get("LINT_STATUS") or "unknown"
+          check_status = os.environ.get("CHECK_STATUS") or "unknown"
+          has_check = os.environ.get("HAS_CHECK") == "true"
+          notes = (os.environ.get("NOTES") or "").strip() or "No release notes provided."
+
+          failed = lint_status != "pass"
+          validation = [f"- Gate 1 manifest lint: {lint_status}"]
+          if has_check:
+              validation.append(f"- Consumer check: {check_status}")
+              if check_status != "pass":
+                  failed = True
+
+          parts = [
+              f"Updates `{lock_path}` from `{prev_ver}` to `{tag}`.",
+              "",
+              "### Validation",
+              *validation,
+              "",
+              "### Release Notes",
+              notes,
+          ]
+
+          if failed:
+              lint_file = Path("../lint-output.txt")
+              if lint_file.is_file() and lint_status != "pass":
+                  tail = "\n".join(lint_file.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
+                  parts.extend(["", "#### Lint output", "```", tail, "```"])
+              check_file = Path("../check-output.txt")
+              if has_check and check_file.is_file() and check_status != "pass":
+                  tail = "\n".join(check_file.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
+                  parts.extend(["", "#### Check output", "```", tail, "```"])
+
+          Path("../pr-body.md").write_text("\n".join(parts) + "\n", encoding="utf-8")
+          print("1" if failed else "0")
+          PY
+          )"
+
+          EXISTING="$(gh pr list --state open --head "$PR_BRANCH" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "Update Psylaunch to $TAG" --body-file ../pr-body.md
+          else
+            ARGS=(--head "$PR_BRANCH" --title "Update Psylaunch to $TAG" --body-file ../pr-body.md)
+            if [ "$PR_DRAFT" = "true" ] || [ "$FAILED" -eq 1 ]; then
+              ARGS+=(--draft)
+            fi
+            gh pr create "${ARGS[@]}"
+          fi
+
+          if [ "$FAILED" -eq 1 ]; then
+            echo "Validation failed after opening/updating draft sync PR." >&2
+            exit 1
+          fi

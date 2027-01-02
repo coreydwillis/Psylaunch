@@ -1371,6 +1371,128 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                 self.assertEqual(res.error_code, expected_code)
                 self.assertEqual(res.error_string_key, expected_key)
 
+    def test_wave1_psynet_contracts_and_secret_env(self) -> None:
+        from datetime import datetime, timezone
+        from psylaunch_core import GameAdapterRunner, PsyNetEndpoint, PsyNetFiles, format_psynet_status
+
+        manifest = load_manifest(ROOT / "demo-game", platform="linux", environment="native", std_catalog_path=ROOT / "core" / "std_controls.json")
+        now = datetime(2027, 1, 1, 5, 0, 0, tzinfo=timezone.utc)
+        now_unix = int(now.timestamp())
+        ep = PsyNetEndpoint(host="127.0.0.1", port=27779, source="default", is_custom=False)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            sess = RuntimeSession(manifest, data_dir, game_dir)
+            sess.set_hosting_room_name("Co-op Test")
+            sess.set_hosting_visibility("anyone")
+            sess.set_hosting_port(27780)
+            sess.set_hosting_save_slot("slot_2")
+
+            host_payload = sess.build_launch_session_payload("multiplayer_host", endpoint=ep, now_utc=now)
+            self.assertIsNotNone(host_payload)
+            assert host_payload is not None
+            self.assertTrue(host_payload["room"]["public"])
+            self.assertEqual(host_payload["createdAtUnix"], now_unix)
+            self.assertEqual(host_payload["ttlSeconds"], PsyNetFiles.SESSION_TTL_SECONDS)
+            self.assertEqual(host_payload["hosting"]["visibility"], "anyone")
+            self.assertEqual(host_payload["hosting"]["port"], 27780)
+            self.assertEqual(host_payload["hosting"]["saveSlot"], "slot_2")
+            self.assertIsNotNone(PsyNetFiles.validate_session(host_payload, max_age_seconds=300, now_utc=now))
+
+            for vis in ("friends", "local"):
+                sess.set_hosting_visibility(vis)
+                vp = sess.build_launch_session_payload("multiplayer_host", endpoint=ep, now_utc=now)
+                assert vp is not None
+                self.assertFalse(vp["room"]["public"])
+                self.assertEqual(vp["hosting"]["visibility"], vis)
+
+            menu_payload = sess.build_launch_session_payload("multiplayer_menu", endpoint=ep, now_utc=now)
+            assert menu_payload is not None
+            self.assertEqual(menu_payload["role"], "menu")
+            self.assertNotIn("server", menu_payload)
+            self.assertNotIn("room", menu_payload)
+            self.assertIsNotNone(PsyNetFiles.validate_session(menu_payload, max_age_seconds=300, now_utc=now))
+
+            norm = PsyNetFiles.validate_status(
+                {
+                    "schemaVersion": 1,
+                    "game_id": "skyline_demo",
+                    "state": "connected",
+                    "room_code": "ROOM9",
+                    "players": 0,
+                    "max_players": 0,
+                    "error_code": "",
+                    "updated_at_unix": now_unix,
+                },
+                max_age_seconds=60,
+                now_utc=now,
+            )
+            self.assertIsNotNone(norm)
+            assert norm is not None
+            self.assertEqual(norm["gameId"], "skyline_demo")
+            self.assertEqual(norm["roomCode"], "ROOM9")
+            self.assertEqual(norm["maxPlayers"], 0)
+            self.assertEqual(norm["updatedAtUnix"], now_unix)
+
+            self.assertIsNone(
+                PsyNetFiles.validate_status(
+                    {"schemaVersion": 1, "state": "connected", "players": 0, "maxPlayers": -1, "updatedAtUnix": now_unix},
+                    now_utc=now,
+                )
+            )
+            self.assertIsNone(
+                PsyNetFiles.validate_status(
+                    {"schemaVersion": 1, "state": "connected", "players": 0, "maxPlayers": 0, "updated_at_unix": now_unix - 120},
+                    max_age_seconds=60,
+                    now_utc=now,
+                )
+            )
+            self.assertIsNone(
+                PsyNetFiles.validate_status(
+                    {"schemaVersion": 1, "state": "connected", "players": 0, "maxPlayers": 0, "token": "x", "updatedAtUnix": now_unix},
+                    now_utc=now,
+                )
+            )
+
+            ui = manifest.ui_strings
+            self.assertIn("Connecting", format_psynet_status({"state": "connecting"}, ui))
+            self.assertIn("ABCD", format_psynet_status({"state": "hosting", "roomCode": "ABCD", "players": 1, "maxPlayers": 4}, ui))
+            self.assertIn("ABCD", format_psynet_status({"state": "in_room", "roomCode": "ABCD", "players": 2, "maxPlayers": 4}, ui))
+            self.assertIn("2/4", format_psynet_status({"state": "connected", "players": 2, "maxPlayers": 4}, ui))
+            self.assertIn("timeout", format_psynet_status({"state": "error", "errorCode": "timeout"}, ui))
+            self.assertIn("failed", format_psynet_status({"state": "failed"}, ui))
+            self.assertEqual(format_psynet_status({"state": "idle"}, ui), "")
+            self.assertEqual(format_psynet_status({"state": "disconnected"}, ui), "")
+            self.assertEqual(format_psynet_status(None, ui), "")
+
+            sess.set_value("access_token", "top-secret-wave1")
+            sec_script = root / "sec_env.py"
+            sec_script.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "s = req['payload']['secrets']['access_token']\n"
+                "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'secretEnv': {'GAME_TOKEN': s}, 'preflightWarnings': []}}))\n",
+                encoding="utf-8",
+            )
+            plan = sess.assemble_launch_plan(GameAdapterRunner([sys.executable, str(sec_script)], root))
+            self.assertEqual(plan.secret_env.get("GAME_TOKEN"), "top-secret-wave1")
+            self.assertNotIn("GAME_TOKEN", plan.env)
+
+            leak_env = root / "leak_env.py"
+            leak_env.write_text(
+                "import json, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "s = req['payload']['secrets']['access_token']\n"
+                "print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {'GAME_TOKEN': s}, 'preflightWarnings': []}}))\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                sess.assemble_launch_plan(GameAdapterRunner([sys.executable, str(leak_env)], root))
+
 
 if __name__ == "__main__":
     unittest.main()

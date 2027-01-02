@@ -25,6 +25,7 @@ modules:
       - 'for f in strings*.json hosting-options.json; do [ ! -f "$f" ] || cp "$f" /app/share/psylaunch/; done'
       - '[ ! -d assets ] || cp -r assets /app/share/psylaunch/'
       - '[ ! -f /app/share/psylaunch/core/std_controls.json ] || cp /app/share/psylaunch/core/std_controls.json /app/share/psylaunch/std_controls.json'
+      - '[ ! -f /app/share/psylaunch/core/theme_tokens.json ] || cp /app/share/psylaunch/core/theme_tokens.json /app/share/psylaunch/theme_tokens.json'
       - install -Dm644 /app/share/psylaunch/LICENSE /app/share/licenses/psylaunch/LICENSE
       - install -Dm644 /app/share/psylaunch/THIRD_PARTY_NOTICES.md /app/share/licenses/psylaunch/THIRD_PARTY_NOTICES.md
       - |

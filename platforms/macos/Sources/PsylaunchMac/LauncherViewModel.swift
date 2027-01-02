@@ -48,6 +48,10 @@ final class LauncherViewModel: ObservableObject {
     private var activeObserver: NSObjectProtocol? = nil
     private let padNav = ControllerNavProcessor()
     private var padTimer: Timer? = nil
+    private var statusPollTimer: Timer? = nil
+    private var lastPsyNetStatus: String = ""
+    private var editionCacheDir: String? = nil
+    private var editionCacheVal: EditionVerification? = nil
     private var psynetPollInFlight = false
     private var browserRelayEndpoint: PsyNetEndpoint? = nil
 
@@ -88,6 +92,7 @@ final class LauncherViewModel: ObservableObject {
 
     deinit {
         padTimer?.invalidate()
+        statusPollTimer?.invalidate()
         if let obs = activeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -159,9 +164,35 @@ final class LauncherViewModel: ObservableObject {
         session.gameDir
     }
 
+    func invalidateEditionCache() {
+        editionCacheDir = nil
+        editionCacheVal = nil
+    }
+
+    func getEditionVerification(forceRefresh: Bool = false) -> EditionVerification {
+        let gdPath = effectiveGameDir.path
+        if !forceRefresh, let cached = editionCacheVal, editionCacheDir == gdPath {
+            return cached
+        }
+        let args = CommandLine.arguments
+        let headless = args.contains("--demo") || args.contains("--snapshot") || args.contains("--dump-ui-tree")
+        let invokeAdapter = !headless && adapterRunner != nil
+        let res = GameInstaller.verifyGameEdition(
+            gameDir: effectiveGameDir,
+            manifest: manifest,
+            adapterRunner: invokeAdapter ? adapterRunner : nil,
+            dataDir: invokeAdapter ? session.dataDir : nil,
+            invokeAdapter: invokeAdapter
+        )
+        editionCacheDir = gdPath
+        editionCacheVal = res
+        return res
+    }
+
     var editionStatus: (ready: Bool, title: String, subtitle: String) {
         let _ = revision
-        return UITreeBuilder.detectGameEditionStatus(session: session)
+        let ed = getEditionVerification()
+        return (ed.ready, ed.title, ed.subtitle)
     }
 
     var resolvedThemeName: String {
@@ -272,7 +303,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func generateProblemReport() {
-        let ed = GameInstaller.verifyGameEdition(gameDir: effectiveGameDir, manifest: manifest, invokeAdapter: false)
+        let ed = getEditionVerification()
         let report = ProblemReportGenerator.generate(
             manifest: manifest,
             dataDir: session.dataDir,
@@ -448,6 +479,7 @@ final class LauncherViewModel: ObservableObject {
                     self.prepProgress = 1.0
                     self.showingPrep = false
                     self.activePrep = nil
+                    self.invalidateEditionCache()
                     self.statusMessage = self.ui("ui.home.status.ready")
                 } else if res.canceled {
                     self.showingPrep = false
@@ -529,6 +561,7 @@ final class LauncherViewModel: ObservableObject {
                         statusMessage = msg
                     }
                     if JsonValues.asBool(res.result?["refreshSettings"]) == true {
+                        invalidateEditionCache()
                         session.reloadAllStores()
                         ensureActivePageVisible()
                         bump()
@@ -608,73 +641,39 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    private func writeLaunchSessionIfNeeded(launchMode: String, invite: [String: Any]?) {
-        guard launchMode == "multiplayer_host" || launchMode == "multiplayer_join" else { return }
-        if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--snapshot") { return }
-        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
-              (mp["enabled"] as? Bool) == true,
-              let gameId = (mp["psynetGameId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !gameId.isEmpty else { return }
-        let pv = max(1, (mp["protocolVersion"] as? Int) ?? 1)
-        let role = (launchMode == "multiplayer_host") ? "host" : "join"
-        let ep = PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: session.dataDir)
-        var host = ""
-        var port = 0
-        if role == "join", let inv = invite,
-           let h = (inv["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !h.isEmpty,
-           let p = JsonValues.asInt(inv["port"]), p >= 1, p <= 65535 {
-            host = h
-            port = p
+    @discardableResult
+    private func writeLaunchSessionIfNeeded(launchMode: String, invite: [String: Any]?) throws -> Bool {
+        let args = CommandLine.arguments
+        if args.contains("--demo") || args.contains("--snapshot") || args.contains("--dump-ui-tree") { return false }
+        guard let payload = session.buildLaunchSessionPayload(launchMode: launchMode, invite: invite) else {
+            return false
         }
-        if host.isEmpty || port <= 0 {
-            if let ep = ep {
-                host = ep.host
-                port = ep.port
-            } else if role == "host" {
-                let hp = session.getHostingPort()
-                host = "127.0.0.1"
-                port = (hp >= 1 && hp <= 65535) ? hp : PsyNetClient.defaultPort
+        try PsyNetFiles.writeSession(dataDir: session.dataDir, session: payload)
+        return true
+    }
+
+    private func startStatusPolling() {
+        statusPollTimer?.invalidate()
+        lastPsyNetStatus = ""
+        let dataDir = session.dataDir
+        statusPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.launchState == .running else { return }
+                let st = PsyNetFiles.readStatus(dataDir: dataDir)
+                let text = PsyNetFiles.formatStatus(st, uiStrings: self.manifest.uiStrings)
+                if !text.isEmpty && text != self.lastPsyNetStatus {
+                    self.lastPsyNetStatus = text
+                    self.statusMessage = text
+                    self.bump()
+                }
             }
         }
-        guard !host.isEmpty, port >= 1, port <= 65535 else { return }
-        var room: [String: Any] = [:]
-        let code: String
-        if role == "join", let inv = invite, let c = inv["code"] as? String {
-            code = c.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            code = session.getHostingRoomCode().trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if !code.isEmpty && code.count <= 32 {
-            room["code"] = code
-        }
-        if role == "host" {
-            let rname = session.getHostingRoomName().trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rname.isEmpty { room["name"] = String(rname.prefix(64)) }
-            room["public"] = session.getHostingVisibility() == "public"
-            room["hasPassword"] = !session.getHostingPassword().isEmpty
-        } else {
-            if !session.getHostingPassword().isEmpty {
-                room["hasPassword"] = true
-            }
-            if let inv = invite,
-               let fp = (inv["fingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !fp.isEmpty {
-                room["fingerprint"] = fp
-            }
-        }
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime]
-        let payload: [String: Any] = [
-            "schemaVersion": 1,
-            "gameId": gameId,
-            "protocolVersion": pv,
-            "role": role,
-            "server": ["host": host, "port": port],
-            "room": room,
-            "createdAtUtc": fmt.string(from: Date())
-        ]
-        _ = try? PsyNetFiles.writeSession(dataDir: session.dataDir, session: payload)
+    }
+
+    private func stopStatusPolling() {
+        statusPollTimer?.invalidate()
+        statusPollTimer = nil
+        lastPsyNetStatus = ""
     }
 
     func launchGame(launchMode: String = "default", invite: [String: Any]? = nil) {
@@ -684,9 +683,14 @@ final class LauncherViewModel: ObservableObject {
             statusMessage = status.subtitle.isEmpty ? ui("ui.home.status.missing_game") : status.subtitle
             return
         }
+        var wroteSession = false
         do {
+            wroteSession = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
             let plan = try session.assembleLaunchPlan(adapterRunner: adapterRunner, launchMode: launchMode, invite: invite)
-            guard !plan.executable.isEmpty else { return }
+            guard !plan.executable.isEmpty else {
+                if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+                return
+            }
             if !plan.preflightWarnings.isEmpty {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
@@ -694,23 +698,37 @@ final class LauncherViewModel: ObservableObject {
                 alert.informativeText = plan.preflightWarnings.joined(separator: "\n")
                 alert.addButton(withTitle: ui("ui.launch.warnings.continue"))
                 alert.addButton(withTitle: ui("ui.launch.warnings.cancel"))
-                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                guard alert.runModal() == .alertFirstButtonReturn else {
+                    if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+                    return
+                }
             }
-            try spawnLaunchPlan(plan, launchMode: launchMode, invite: invite)
+            try spawnLaunchPlan(plan, launchMode: launchMode, invite: invite, wroteSession: wroteSession)
         } catch {
+            if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+            stopStatusPolling()
             launchState = .idle
             statusMessage = error.localizedDescription
             bump()
         }
     }
 
-    private func spawnLaunchPlan(_ plan: LaunchPlan, launchMode: String = "default", invite: [String: Any]? = nil) throws {
+    private func spawnLaunchPlan(
+        _ plan: LaunchPlan,
+        launchMode: String = "default",
+        invite: [String: Any]? = nil,
+        wroteSession: Bool = false
+    ) throws {
         let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
         guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
+            if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
             statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.launch.exe_not_found", ["executable": plan.executable])
             return
         }
-        writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
+        var didWrite = wroteSession
+        if !didWrite {
+            didWrite = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
+        }
         launchState = .starting
         bump()
         let proc = Process()
@@ -719,11 +737,22 @@ final class LauncherViewModel: ObservableObject {
         proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
         var env = ProcessInfo.processInfo.environment
         for (k, v) in plan.env { env[k] = v }
+        if plan.env["PSYLAUNCH_DATA_DIR"] == nil {
+            env["PSYLAUNCH_DATA_DIR"] = session.dataDir.path
+        }
+        if plan.env["PSYNET_SESSION_PATH"] == nil {
+            env["PSYNET_SESSION_PATH"] = session.dataDir.appendingPathComponent(PsyNetFiles.sessionFilename).path
+        }
+        if plan.env["PSYNET_STATUS_PATH"] == nil {
+            env["PSYNET_STATUS_PATH"] = session.dataDir.appendingPathComponent(PsyNetFiles.statusFilename).path
+        }
+        for (k, v) in plan.secretEnv { env[k] = v }
         proc.environment = env
         let dataDirForCleanup = session.dataDir
         proc.terminationHandler = { [weak self] _ in
             _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup)
             Task { @MainActor in
+                self?.stopStatusPolling()
                 self?.gameProcess = nil
                 self?.launchState = .idle
                 self?.bump()
@@ -732,11 +761,13 @@ final class LauncherViewModel: ObservableObject {
         do {
             try proc.run()
         } catch {
-            _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup)
+            if didWrite { _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup) }
+            stopStatusPolling()
             throw error
         }
         gameProcess = proc
         launchState = .running
+        startStatusPolling()
         bump()
     }
 

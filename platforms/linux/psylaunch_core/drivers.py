@@ -1376,6 +1376,111 @@ class RuntimeSession:
             "rules": rules,
         }
 
+    def build_launch_session_payload(
+        self,
+        launch_mode: str = "default",
+        *,
+        invite: dict[str, Any] | None = None,
+        endpoint: Any = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        mp = self.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True:
+            return None
+        if launch_mode == "multiplayer_host":
+            role = "host"
+        elif launch_mode == "multiplayer_join" or invite is not None:
+            role = "join"
+        elif launch_mode == "multiplayer_menu":
+            role = "menu"
+        else:
+            return None
+        game_id = str(mp.get("psynetGameId") or "").strip()
+        if not game_id:
+            return None
+        pv = max(1, int(mp.get("protocolVersion") or 1))
+        now = now_utc or datetime.now(timezone.utc)
+        payload: dict[str, Any] = {
+            "schemaVersion": 1,
+            "gameId": game_id,
+            "protocolVersion": pv,
+            "role": role,
+            "createdAtUtc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "createdAtUnix": int(now.timestamp()),
+            "ttlSeconds": PsyNetFiles.SESSION_TTL_SECONDS,
+        }
+        if role != "menu":
+            if endpoint is None:
+                from .psynet_client import PSYNET_DEFAULT_PORT, discover_psynet_server
+
+                endpoint = discover_psynet_server(self.manifest.capabilities, data_dir=self.data_dir)
+                default_port = PSYNET_DEFAULT_PORT
+            else:
+                default_port = 27779
+            host = ""
+            port = 0
+            if role == "join" and isinstance(invite, dict):
+                h = str(invite.get("host") or "").strip()
+                p = invite.get("port")
+                if h and isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535:
+                    host, port = h, p
+            if not host or port <= 0:
+                if endpoint is not None:
+                    host, port = endpoint.host, endpoint.port
+                elif role == "host":
+                    hp = int(self.get_hosting_port() or 0)
+                    host = "127.0.0.1"
+                    port = hp if 1 <= hp <= 65535 else default_port
+            if not host or not (1 <= port <= 65535):
+                return None
+            room: dict[str, Any] = {}
+            code = (
+                str(invite.get("code") or "").strip()
+                if (role == "join" and isinstance(invite, dict))
+                else self.get_hosting_room_code().strip()
+            )
+            if code and len(code) <= 32:
+                room["code"] = code
+            if role == "host":
+                rname = self.get_hosting_room_name().strip()
+                if rname:
+                    room["name"] = rname[:64]
+                room["public"] = self.get_hosting_visibility() == "anyone"
+                room["hasPassword"] = bool(self.get_hosting_password())
+            else:
+                if self.get_hosting_password():
+                    room["hasPassword"] = True
+                if isinstance(invite, dict):
+                    fp = str(invite.get("fingerprint") or "").strip()
+                    if fp:
+                        room["fingerprint"] = fp
+            payload["server"] = {"host": host, "port": port}
+            payload["room"] = room
+        if role == "host":
+            hctx = self.build_hosting_context()
+            if hctx is not None:
+                safe_rules = {
+                    str(k): v for k, v in (hctx.get("rules") or {}).items()
+                    if not PsyNetFiles._has_sensitive_key({str(k): v})
+                }
+                hdoc: dict[str, Any] = {
+                    "mode": str(hctx.get("mode") or ""),
+                    "world": str(hctx.get("world") or ""),
+                    "rules": safe_rules,
+                }
+                vis = str(hctx.get("visibility") or "")
+                if vis in ("anyone", "friends", "local"):
+                    hdoc["visibility"] = vis
+                hport = hctx.get("port")
+                if isinstance(hport, int) and not isinstance(hport, bool) and 1 <= hport <= 65535:
+                    hdoc["port"] = hport
+                slot = str(hctx.get("saveSlot") or "").strip()
+                if slot:
+                    hdoc["saveSlot"] = slot[:64]
+                if hdoc["mode"]:
+                    payload["hosting"] = hdoc
+        return payload
+
     def assemble_launch_plan(
         self,
         adapter_runner: GameAdapterRunner | None = None,
@@ -1385,6 +1490,7 @@ class RuntimeSession:
     ) -> LaunchPlan:
         args: list[str] = []
         env: dict[str, str] = {}
+        secret_env: dict[str, str] = {}
         executable = ""
         cwd = str(self.game_dir)
         warnings: list[str] = []
@@ -1413,6 +1519,9 @@ class RuntimeSession:
             raw_args = [str(a) for a in result.result.get("args") or []]
             cwd = str(result.result.get("cwd") or cwd)
             raw_env = {str(k): str(v) for k, v in (result.result.get("env") or {}).items()}
+            raw_secret_env = result.result.get("secretEnv")
+            if isinstance(raw_secret_env, dict):
+                secret_env = {str(k): str(v) for k, v in raw_secret_env.items()}
             def _secret_leaked(sec_val: str, cand: str) -> bool:
                 if len(sec_val) >= 4:
                     return sec_val in cand
@@ -1490,7 +1599,14 @@ class RuntimeSession:
                         for tok in _split_arg_template(rendered):
                             args.append(tok)
 
-        return LaunchPlan(executable=executable, args=args, cwd=cwd, env=env, preflight_warnings=warnings)
+        return LaunchPlan(
+            executable=executable,
+            args=args,
+            cwd=cwd,
+            env=env,
+            preflight_warnings=warnings,
+            secret_env=secret_env,
+        )
 
 
 class PsyNetFiles:
@@ -1499,8 +1615,16 @@ class PsyNetFiles:
     MAX_BYTES = 65536
     SESSION_TTL_SECONDS = 300
     STATUS_TTL_SECONDS = 60
-    VALID_ROLES = ("host", "join")
-    VALID_STATES = ("idle", "connecting", "in_room", "hosting", "error", "disconnected")
+    VALID_ROLES = ("host", "join", "menu")
+    VALID_STATES = ("idle", "connecting", "in_room", "hosting", "connected", "error", "failed", "disconnected")
+    VALID_VISIBILITIES = ("anyone", "friends", "local")
+    STATUS_KEY_ALIASES = {
+        "game_id": "gameId",
+        "room_code": "roomCode",
+        "max_players": "maxPlayers",
+        "error_code": "errorCode",
+        "updated_at_unix": "updatedAtUnix",
+    }
 
     @staticmethod
     def _has_sensitive_key(obj: Any) -> bool:
@@ -1533,12 +1657,35 @@ class PsyNetFiles:
     def _is_int(val: Any) -> bool:
         return isinstance(val, int) and not isinstance(val, bool)
 
-    ALLOWED_SESSION_KEYS = frozenset({"schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"})
-    ALLOWED_STATUS_KEYS = frozenset({"schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"})
+    ALLOWED_SESSION_KEYS = frozenset({
+        "schemaVersion",
+        "gameId",
+        "protocolVersion",
+        "role",
+        "server",
+        "room",
+        "hosting",
+        "createdAtUtc",
+        "createdAtUnix",
+        "ttlSeconds",
+    })
+    ALLOWED_HOSTING_KEYS = frozenset({"mode", "world", "rules", "visibility", "port", "saveSlot"})
+    ALLOWED_STATUS_KEYS = frozenset({
+        "schemaVersion",
+        "gameId",
+        "state",
+        "roomCode",
+        "players",
+        "maxPlayers",
+        "errorCode",
+        "updatedAtUtc",
+        "updatedAtUnix",
+    })
+    ALLOWED_STATUS_RAW_KEYS = ALLOWED_STATUS_KEYS | frozenset(STATUS_KEY_ALIASES.keys())
 
     @staticmethod
-    def _is_valid_game_id(game_id: Any) -> bool:
-        if not isinstance(game_id, str) or not (1 <= len(game_id) <= 16):
+    def _is_valid_game_id(game_id: Any, max_len: int = 16) -> bool:
+        if not isinstance(game_id, str) or not (1 <= len(game_id) <= max_len):
             return False
         return all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ("_", "-") for ch in game_id)
 
@@ -1549,6 +1696,7 @@ class PsyNetFiles:
         *,
         max_age_seconds: int = SESSION_TTL_SECONDS,
         now_utc: datetime | None = None,
+        require_created_utc: bool = False,
     ) -> dict[str, Any] | None:
         if not isinstance(doc, dict) or cls._has_sensitive_key(doc):
             return None
@@ -1557,43 +1705,82 @@ class PsyNetFiles:
         sv = doc.get("schemaVersion")
         if not cls._is_int(sv) or sv != 1:
             return None
-        if not cls._is_valid_game_id(doc.get("gameId")):
+        if not cls._is_valid_game_id(doc.get("gameId"), max_len=16):
             return None
         pv = doc.get("protocolVersion")
         if not cls._is_int(pv) or pv < 1:
             return None
-        if doc.get("role") not in cls.VALID_ROLES:
+        role = doc.get("role")
+        if role not in cls.VALID_ROLES:
             return None
-        server = doc.get("server")
-        if not isinstance(server, dict):
-            return None
-        host = server.get("host")
-        port = server.get("port")
-        if not isinstance(host, str) or not host.strip() or not cls._is_int(port) or not (1 <= port <= 65535):
-            return None
-        room = doc.get("room")
-        if not isinstance(room, dict) or not set(room.keys()).issubset({"code", "name", "public", "hasPassword", "fingerprint"}):
-            return None
-        if "code" in room and (not isinstance(room["code"], str) or not (1 <= len(room["code"]) <= 32)):
-            return None
-        if "name" in room and (not isinstance(room["name"], str) or not (1 <= len(room["name"]) <= 64)):
-            return None
-        if "public" in room and not isinstance(room["public"], bool):
-            return None
-        if "hasPassword" in room and not isinstance(room["hasPassword"], bool):
-            return None
-        if "fingerprint" in room:
-            fp = room["fingerprint"]
-            if not isinstance(fp, str) or not (1 <= len(fp) <= 128) or not all(
-                ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in (":", "_", "-") for ch in fp
-            ):
+        if role in ("host", "join") or "server" in doc:
+            server = doc.get("server")
+            if not isinstance(server, dict):
                 return None
+            host = server.get("host")
+            port = server.get("port")
+            if not isinstance(host, str) or not host.strip() or not cls._is_int(port) or not (1 <= port <= 65535):
+                return None
+        if role in ("host", "join") or "room" in doc:
+            room = doc.get("room")
+            if not isinstance(room, dict) or not set(room.keys()).issubset({"code", "name", "public", "hasPassword", "fingerprint"}):
+                return None
+            if "code" in room and (not isinstance(room["code"], str) or not (1 <= len(room["code"]) <= 32)):
+                return None
+            if "name" in room and (not isinstance(room["name"], str) or not (1 <= len(room["name"]) <= 64)):
+                return None
+            if "public" in room and not isinstance(room["public"], bool):
+                return None
+            if "hasPassword" in room and not isinstance(room["hasPassword"], bool):
+                return None
+            if "fingerprint" in room:
+                fp = room["fingerprint"]
+                if not isinstance(fp, str) or not (1 <= len(fp) <= 128) or not all(
+                    ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in (":", "_", "-") for ch in fp
+                ):
+                    return None
+        if "hosting" in doc:
+            hosting = doc.get("hosting")
+            if not isinstance(hosting, dict) or not set(hosting.keys()).issubset(cls.ALLOWED_HOSTING_KEYS):
+                return None
+            if not isinstance(hosting.get("mode"), str) or not hosting["mode"]:
+                return None
+            if not isinstance(hosting.get("world"), str):
+                return None
+            if not isinstance(hosting.get("rules"), dict):
+                return None
+            if "visibility" in hosting and hosting["visibility"] not in cls.VALID_VISIBILITIES:
+                return None
+            if "port" in hosting and (not cls._is_int(hosting["port"]) or not (1 <= hosting["port"] <= 65535)):
+                return None
+            if "saveSlot" in hosting and (not isinstance(hosting["saveSlot"], str) or len(hosting["saveSlot"]) > 64):
+                return None
+        created_unix = None
+        if "createdAtUnix" in doc:
+            cu = doc.get("createdAtUnix")
+            if not cls._is_int(cu) or cu < 0:
+                return None
+            created_unix = cu
+        ttl_override = None
+        if "ttlSeconds" in doc:
+            tv = doc.get("ttlSeconds")
+            if not cls._is_int(tv) or not (1 <= tv <= 86400):
+                return None
+            ttl_override = tv
         created = cls._parse_utc(doc.get("createdAtUtc"))
+        if require_created_utc and created is None:
+            return None
+        if created is None and created_unix is not None:
+            try:
+                created = datetime.fromtimestamp(created_unix, tz=timezone.utc)
+            except (OSError, OverflowError, ValueError):
+                return None
         if created is None:
             return None
         if max_age_seconds > 0:
+            effective_ttl = min(max_age_seconds, ttl_override) if ttl_override is not None else max_age_seconds
             now = now_utc or datetime.now(timezone.utc)
-            if (now - created).total_seconds() > max_age_seconds:
+            if (now - created).total_seconds() > effective_ttl:
                 return None
         return doc
 
@@ -1607,31 +1794,49 @@ class PsyNetFiles:
     ) -> dict[str, Any] | None:
         if not isinstance(doc, dict) or cls._has_sensitive_key(doc):
             return None
-        if not set(doc.keys()).issubset(cls.ALLOWED_STATUS_KEYS):
+        if not set(doc.keys()).issubset(cls.ALLOWED_STATUS_RAW_KEYS):
             return None
-        sv = doc.get("schemaVersion")
+        norm: dict[str, Any] = {}
+        for k, v in doc.items():
+            canon = cls.STATUS_KEY_ALIASES.get(k, k)
+            if canon not in norm or k == canon:
+                norm[canon] = v
+        sv = norm.get("schemaVersion")
         if not cls._is_int(sv) or sv != 1:
             return None
-        if doc.get("state") not in cls.VALID_STATES:
+        if "gameId" in norm and not cls._is_valid_game_id(norm.get("gameId"), max_len=32):
             return None
-        players = doc.get("players")
-        max_players = doc.get("maxPlayers")
+        if norm.get("state") not in cls.VALID_STATES:
+            return None
+        players = norm.get("players")
+        max_players = norm.get("maxPlayers")
         if not cls._is_int(players) or players < 0:
             return None
-        if not cls._is_int(max_players) or max_players < 1:
+        if not cls._is_int(max_players) or max_players < 0:
             return None
-        updated = cls._parse_utc(doc.get("updatedAtUtc"))
+        updated_unix = None
+        if "updatedAtUnix" in norm:
+            uu = norm.get("updatedAtUnix")
+            if not cls._is_int(uu) or uu < 0:
+                return None
+            updated_unix = uu
+        updated = cls._parse_utc(norm.get("updatedAtUtc"))
+        if updated is None and updated_unix is not None:
+            try:
+                updated = datetime.fromtimestamp(updated_unix, tz=timezone.utc)
+            except (OSError, OverflowError, ValueError):
+                return None
         if updated is None:
             return None
         if max_age_seconds > 0:
             now = now_utc or datetime.now(timezone.utc)
             if (now - updated).total_seconds() > max_age_seconds:
                 return None
-        return doc
+        return norm
 
     @classmethod
     def write_session(cls, data_dir: str | Path, session: dict[str, Any], *, now_utc: datetime | None = None) -> Path:
-        if cls.validate_session(session, max_age_seconds=0, now_utc=now_utc) is None:
+        if cls.validate_session(session, max_age_seconds=0, now_utc=now_utc, require_created_utc=True) is None:
             raise ValueError("Invalid psynet-session.json payload")
         encoded = json.dumps(session, indent=2, ensure_ascii=False) + "\n"
         if len(encoded.encode("utf-8")) > cls.MAX_BYTES:
@@ -1697,6 +1902,27 @@ class PsyNetFiles:
     ) -> dict[str, Any] | None:
         doc = cls._read_bounded_json(Path(data_dir) / cls.STATUS_FILENAME)
         return cls.validate_status(doc, max_age_seconds=max_age_seconds, now_utc=now_utc)
+
+
+def format_psynet_status(status: dict[str, Any] | None, ui_strings: dict[str, str]) -> str:
+    if not isinstance(status, dict):
+        return ""
+    state = str(status.get("state") or "")
+    players = str(status.get("players") if status.get("players") is not None else 0)
+    max_players = str(status.get("maxPlayers") if status.get("maxPlayers") is not None else 0)
+    room = str(status.get("roomCode") or "")
+    if state == "connecting":
+        return ui_text(ui_strings, "ui.psynet.status.connecting")
+    if state == "hosting":
+        return ui_text(ui_strings, "ui.psynet.status.hosting", room=room, players=players, max=max_players)
+    if state == "in_room":
+        return ui_text(ui_strings, "ui.psynet.status.in_room", room=room, players=players, max=max_players)
+    if state == "connected":
+        return ui_text(ui_strings, "ui.psynet.status.connected", players=players, max=max_players)
+    if state in ("error", "failed"):
+        code = str(status.get("errorCode") or state)
+        return ui_text(ui_strings, "ui.psynet.status.error", code=code)
+    return ""
 
 
 def write_psynet_session(data_dir: str | Path, session: dict[str, Any], *, now_utc: datetime | None = None) -> Path:

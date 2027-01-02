@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ManifestDir,
     [Parameter(Mandatory = $false)][string]$PsylaunchDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [Parameter(Mandatory = $false)][string]$OutDir = (Join-Path (Get-Location) "dist-windows"),
-    [Parameter(Mandatory = $false)][string]$Arch = "x64"
+    [Parameter(Mandatory = $false)][string]$Arch = "x64",
+    [Parameter(Mandatory = $false)][string]$ExeName = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,18 +38,28 @@ $csc = Join-Path $vs "MSBuild\Current\Bin\Roslyn\csc.exe"
 if (-not (Test-Path $csc)) { throw "Roslyn csc.exe not found" }
 
 $fw = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319"
-$exeName = "$productId-$version-windows-$Arch.exe"
-$exeOut = Join-Path $stageDir $exeName
+if ([string]::IsNullOrWhiteSpace($ExeName)) {
+    $exeFile = "$productId.exe"
+} else {
+    if ($ExeName -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $ExeName.StartsWith('.') -or $ExeName.Contains('..')) {
+        throw "Invalid -ExeName '$ExeName': must be a plain .exe filename with only letters, digits, '.', '_', or '-'."
+    }
+    $exeFile = $ExeName
+}
+$exeOut = Join-Path $stageDir $exeFile
 $winDir = Join-Path $PsylaunchDir "platforms\windows"
 $manifestXml = Join-Path $winDir "app.manifest"
 $sources = @(Get-ChildItem -Path (Join-Path $winDir "Core"), (Join-Path $winDir "Shell") -Filter *.cs | ForEach-Object { $_.FullName })
+$numericVer = "$($version.Split('-')[0]).0"
 
 $asmInfo = Join-Path $stageDir "_AssemblyInfo.cs"
 @"
 using System.Reflection;
 [assembly: AssemblyTitle("$($appName.Replace('"', '\"'))")]
 [assembly: AssemblyProduct("$($appName.Replace('"', '\"'))")]
-[assembly: AssemblyVersion("$($version.Split('-')[0]).0")]
+[assembly: AssemblyVersion("$numericVer")]
+[assembly: AssemblyFileVersion("$numericVer")]
+[assembly: AssemblyInformationalVersion("$($version.Replace('"', '\"'))")]
 "@ | Set-Content -Path $asmInfo -Encoding UTF8
 
 $cscArgs = @(
@@ -66,13 +77,14 @@ $cscArgs += $sources
 if ($LASTEXITCODE -ne 0) { throw "csc.exe failed ($LASTEXITCODE)" }
 Remove-Item $asmInfo -Force
 
-# Copy manifest, std_controls, LICENSE, and THIRD_PARTY_NOTICES
+# Copy manifest, std_controls, theme_tokens, LICENSE, and THIRD_PARTY_NOTICES
 Copy-Item -Path (Join-Path $ManifestDir "*") -Destination $stageDir -Recurse -Force
 Copy-Item -Path (Join-Path $PsylaunchDir "core\std_controls.json") -Destination (Join-Path $stageDir "std_controls.json") -Force
+Copy-Item -Path (Join-Path $PsylaunchDir "core\theme_tokens.json") -Destination (Join-Path $stageDir "theme_tokens.json") -Force
 Copy-Item -Path (Join-Path $PsylaunchDir "LICENSE") -Destination (Join-Path $stageDir "LICENSE") -Force
 Copy-Item -Path (Join-Path $PsylaunchDir "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $stageDir "THIRD_PARTY_NOTICES.md") -Force
 
-# URI scheme and Discord join registration helpers
+# URI scheme and Discord join registration helpers (use runtime %~dp0, never build-machine paths)
 $uriScheme = $manifest.product.uriScheme
 $discordId = $manifest.product.discordAppId
 if (-not $discordId -and $manifest.capabilities -and $manifest.capabilities.multiplayer) {
@@ -82,24 +94,14 @@ $schemes = @()
 if ($uriScheme) { $schemes += [string]$uriScheme }
 if ($discordId) { $schemes += "discord-$discordId" }
 if ($schemes.Count -gt 0) {
-    $escapedExe = $exeOut.Replace("\", "\\")
-    $regLines = @("Windows Registry Editor Version 5.00", "")
     $unregLines = @("Windows Registry Editor Version 5.00", "")
-    $cmdLines = @("@echo off", "set `"EXE=%~dp0$exeName`"")
+    $cmdLines = @("@echo off", "set `"EXE=%~dp0$exeFile`"")
     foreach ($sch in $schemes) {
-        $regLines += "[HKEY_CURRENT_USER\Software\Classes\$sch]"
-        $regLines += "@=`"URL:$appName Protocol`""
-        $regLines += "`"URL Protocol`"=`"`""
-        $regLines += ""
-        $regLines += "[HKEY_CURRENT_USER\Software\Classes\$sch\shell\open\command]"
-        $regLines += "@=`"\`"$escapedExe\`" \`"%1\`"`""
-        $regLines += ""
         $unregLines += "[-HKEY_CURRENT_USER\Software\Classes\$sch]"
         $cmdLines += "reg add `"HKCU\Software\Classes\$sch`" /ve /d `"URL:$appName Protocol`" /f"
         $cmdLines += "reg add `"HKCU\Software\Classes\$sch`" /v `"URL Protocol`" /d `"`" /f"
         $cmdLines += "reg add `"HKCU\Software\Classes\$sch\shell\open\command`" /ve /d `"\`"%EXE%\`" \`"%1\`"`" /f"
     }
-    ($regLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "register_uri_scheme.reg") -Encoding UTF8
     ($unregLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "unregister_uri_scheme.reg") -Encoding UTF8
     ($cmdLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "register_uri_scheme.cmd") -Encoding ASCII
 }

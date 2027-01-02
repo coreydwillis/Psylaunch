@@ -110,6 +110,7 @@ class JsonSchemaTests(unittest.TestCase):
                         "args": [],
                         "cwd": "/tmp",
                         "env": {},
+                        "secretEnv": {"GAME_PASS": "s3cr3t"},
                         "preflightWarnings": [],
                     },
                 }
@@ -130,10 +131,86 @@ class JsonSchemaTests(unittest.TestCase):
         sess_validator = Draft202012Validator(sess_schema)
         sess_validator.validate(json.loads((golden_dir / "psynet_session_valid.json").read_text(encoding="utf-8")))
         sess_validator.validate(json.loads((golden_dir / "psynet_session_old.json").read_text(encoding="utf-8")))
+        sess_validator.validate(
+            {
+                "schemaVersion": 1,
+                "gameId": "skyline_demo",
+                "protocolVersion": 2,
+                "role": "menu",
+                "createdAtUtc": "2027-01-01T05:00:00Z",
+                "createdAtUnix": 1798779600,
+                "ttlSeconds": 300,
+            }
+        )
+        sess_validator.validate(
+            {
+                "schemaVersion": 1,
+                "gameId": "skyline_demo",
+                "protocolVersion": 2,
+                "role": "host",
+                "server": {"host": "127.0.0.1", "port": 27779},
+                "room": {"code": "ABCD", "public": True, "hasPassword": False},
+                "hosting": {
+                    "mode": "coop",
+                    "world": "hub",
+                    "visibility": "anyone",
+                    "port": 27780,
+                    "saveSlot": "slot_1",
+                    "rules": {"friendly_fire": False},
+                },
+                "createdAtUtc": "2027-01-01T05:00:00Z",
+                "createdAtUnix": 1798779600,
+                "ttlSeconds": 300,
+            }
+        )
+        self.assertFalse(
+            sess_validator.is_valid(
+                {
+                    "schemaVersion": 1,
+                    "gameId": "skyline_demo",
+                    "protocolVersion": 2,
+                    "role": "host",
+                    "createdAtUtc": "2027-01-01T05:00:00Z",
+                }
+            )
+        )
 
         status_schema = json.loads((SCHEMAS_DIR / "psynet-status.schema.json").read_text(encoding="utf-8"))
         status_validator = Draft202012Validator(status_schema)
         status_validator.validate(json.loads((golden_dir / "psynet_status_valid.json").read_text(encoding="utf-8")))
+        for st_name in ("connected", "failed"):
+            status_validator.validate(
+                {
+                    "schemaVersion": 1,
+                    "gameId": "skyline_demo",
+                    "state": st_name,
+                    "players": 0,
+                    "maxPlayers": 0,
+                    "updatedAtUtc": "2027-01-01T05:00:00Z",
+                    "updatedAtUnix": 1798779600,
+                }
+            )
+        status_validator.validate(
+            {
+                "schemaVersion": 1,
+                "gameId": "skyline_demo",
+                "state": "connected",
+                "players": 1,
+                "maxPlayers": 4,
+                "updatedAtUnix": 1798779600,
+            }
+        )
+        self.assertFalse(
+            status_validator.is_valid(
+                {
+                    "schemaVersion": 1,
+                    "gameId": "skyline_demo",
+                    "state": "connected",
+                    "players": 1,
+                    "maxPlayers": 4,
+                }
+            )
+        )
         self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_incomplete.json").read_text(encoding="utf-8"))))
         self.assertFalse(status_validator.is_valid(json.loads((golden_dir / "psynet_status_unknown_version.json").read_text(encoding="utf-8"))))
 

@@ -737,7 +737,15 @@ def build_control_widget(
             ctx.restore()
 
         def _draw_wheel(_area, ctx, w: int, h: int) -> None:
-            ctx.set_source_rgba(0x14 / 255.0, 0x16 / 255.0, 0x1A / 255.0, 0.96)
+            rw = session.manifest.radial_wheel_theme
+            sec_bg = _rgba_from_hex(rw.sector_background)
+            sel_bg = _rgba_from_hex(rw.selected_background)
+            border_c = _rgba_from_hex(rw.border)
+            sel_border_c = _rgba_from_hex(rw.selected_border)
+            icon_c = _rgba_from_hex(rw.icon)
+            sel_icon_c = _rgba_from_hex(rw.selected_icon)
+
+            ctx.set_source_rgba(sec_bg.red, sec_bg.green, sec_bg.blue, max(0.94, rw.sector_alpha))
             ctx.rectangle(0, 0, w, h)
             ctx.fill()
             if not _linked_wheel_enabled():
@@ -746,16 +754,20 @@ def build_control_widget(
                 layout.set_font_description(fd)
                 layout.set_text(ui["ui.radial_preview.off"], -1)
                 _ink, logical = layout.get_pixel_extents()
-                ctx.set_source_rgba(0xF2 / 255.0, 0xF2 / 255.0, 0xF5 / 255.0, 0.78)
+                ctx.set_source_rgba(icon_c.red, icon_c.green, icon_c.blue, 0.78)
                 ctx.move_to((w - logical.width) * 0.5, (h - logical.height) * 0.5)
                 PangoCairo.show_layout(ctx, layout)
                 return
 
             cx, cy = w * 0.5, h * 0.5
-            outer_r = max(48.0, min(w, h) * 0.44)
-            inner_r = outer_r * 0.34
-            slot_count = 8
-            lit = 1
+            min_dim = min(w, h)
+            scale = min_dim / 300.0
+            raw_diam = min_dim * (rw.diameter_viewport_ratio / 0.58) * 0.88
+            diam = max(rw.min_diameter * scale, min(rw.max_diameter * scale, raw_diam))
+            outer_r = max(44.0, min(min_dim * 0.46, diam * 0.5))
+            inner_r = outer_r * rw.inner_radius_ratio
+            slot_count = max(2, min(16, int(rw.slot_count)))
+            lit = min(1, slot_count - 1)
             step = (2.0 * math.pi) / slot_count
             gap = 0.04
             for i in range(slot_count):
@@ -767,15 +779,15 @@ def build_control_widget(
                 ctx.arc_negative(cx, cy, inner_r, a1, a0)
                 ctx.close_path()
                 if i == lit:
-                    ctx.set_source_rgba(0x2A / 255.0, 0x2E / 255.0, 0x36 / 255.0, 0.94)
+                    ctx.set_source_rgba(sel_bg.red, sel_bg.green, sel_bg.blue, rw.selected_alpha)
                 else:
-                    ctx.set_source_rgba(0x14 / 255.0, 0x16 / 255.0, 0x1A / 255.0, 0.88)
+                    ctx.set_source_rgba(sec_bg.red, sec_bg.green, sec_bg.blue, rw.sector_alpha)
                 ctx.fill_preserve()
                 if i == lit:
-                    ctx.set_source_rgba(1.0, 1.0, 1.0, 1.0)
-                    ctx.set_line_width(2.0)
+                    ctx.set_source_rgba(sel_border_c.red, sel_border_c.green, sel_border_c.blue, 1.0)
+                    ctx.set_line_width(rw.selected_border_width)
                 else:
-                    ctx.set_source_rgba(0x3C / 255.0, 0x40 / 255.0, 0x48 / 255.0, 0.9)
+                    ctx.set_source_rgba(border_c.red, border_c.green, border_c.blue, 0.9)
                     ctx.set_line_width(1.0)
                 ctx.stroke()
 
@@ -783,10 +795,10 @@ def build_control_widget(
                 ix = cx + math.cos(center_ang) * mid_r
                 iy = cy + math.sin(center_ang) * mid_r
                 if i == lit:
-                    ctx.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+                    ctx.set_source_rgba(sel_icon_c.red, sel_icon_c.green, sel_icon_c.blue, 1.0)
                 else:
-                    ctx.set_source_rgba(0xF2 / 255.0, 0xF2 / 255.0, 0xF5 / 255.0, 0.92)
-                _draw_wheel_icon(ctx, i, ix, iy, min(14.0, (outer_r - inner_r) * 0.24))
+                    ctx.set_source_rgba(icon_c.red, icon_c.green, icon_c.blue, 0.92)
+                _draw_wheel_icon(ctx, i % 8, ix, iy, min(14.0, (outer_r - inner_r) * 0.24))
 
         area.set_draw_func(_draw_wheel)
 

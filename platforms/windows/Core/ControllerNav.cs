@@ -313,6 +313,11 @@ namespace Psylaunch
             SelectedSlot = -1;
         }
 
+        public RadialWheelSelector(RadialWheelTheme theme)
+            : this(theme != null ? theme.SlotCount : 8, theme != null ? theme.Deadzone : 0.5)
+        {
+        }
+
         public static int SlotForStick(double rx, double ry, int slotCount = 8, double deadzone = 0.5)
         {
             if (rx * rx + ry * ry < deadzone * deadzone) return -1;

@@ -3000,7 +3000,7 @@ namespace PsylaunchTests
                 TestLoggingPrereleaseAndGitHubAuth(root, demoDir, stdPath);
                 TestStreamingUpdaterAndMultiFormatWindows();
                 TestWave3BLifecycleAndSetup(root, demoDir, stdPath);
-                TestGyroImuRadialAndModalCancel();
+                TestGyroImuRadialAndModalCancel(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }
@@ -3022,7 +3022,7 @@ namespace PsylaunchTests
             }
         }
 
-        static void TestGyroImuRadialAndModalCancel()
+        static void TestGyroImuRadialAndModalCancel(string demoDir, string stdPath)
         {
             // 1. Gyro resting-bias re-learning and deadzone
             var gyro = new GyroMotionProcessor();
@@ -3129,6 +3129,25 @@ namespace PsylaunchTests
             Assert(wheel.Update(true, 1.0, 1.0) == -1, "wheel aim slot 1");
             Assert(wheel.Update(false, 0.0, 0.0) == 1, "wheel release returns slot 1");
             Assert(wheel.Update(false, 0.0, 0.0) == -1, "wheel idle returns -1");
+
+            // 5. Custom radialWheel tokens loaded from theme_tokens.json
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-rw-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string customGame = Path.Combine(td, "demo");
+                CopyDirectory(demoDir, customGame);
+                File.WriteAllText(
+                    Path.Combine(customGame, "theme_tokens.json"),
+                    "{\"radialWheel\":{\"slotCount\":6,\"selectedBorder\":\"#4da3ff\",\"deadzone\":0.4}}",
+                    System.Text.Encoding.UTF8);
+                var cm = ManifestLoader.Load(customGame, "windows", "native", stdPath);
+                Assert(cm.RadialWheelTheme.SlotCount == 6, "custom radialWheel slotCount");
+                Assert(cm.RadialWheelTheme.SelectedBorder == "#4DA3FF", "custom radialWheel selectedBorder");
+                Assert(Math.Abs(cm.RadialWheelTheme.Deadzone - 0.4) < 0.001, "custom radialWheel deadzone");
+                var tw = new RadialWheelSelector(cm.RadialWheelTheme);
+                Assert(tw.SlotCount == 6 && Math.Abs(tw.Deadzone - 0.4) < 0.001, "RadialWheelSelector theme ctor");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
         }
     }
 }

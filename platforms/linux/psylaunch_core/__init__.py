@@ -49,6 +49,7 @@ from .manifest import (
     HostingSpec,
     HostingWorldSpec,
     ManifestError,
+    RadialWheelTheme,
     RebindActionSpec,
     RebindPresetSpec,
     ResolvedManifest,

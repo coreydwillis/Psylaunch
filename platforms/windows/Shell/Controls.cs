@@ -713,9 +713,22 @@ namespace Psylaunch.Shell
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             g.Clear(Theme.Card);
 
+            var rw = (_session != null && _session.Manifest != null && _session.Manifest.RadialWheelTheme != null)
+                ? _session.Manifest.RadialWheelTheme
+                : new RadialWheelTheme();
+            Color secBase = ControlsFactory.ParseHexColor(rw.SectorBackground);
+            Color selBase = ControlsFactory.ParseHexColor(rw.SelectedBackground);
+            Color borderBase = ControlsFactory.ParseHexColor(rw.Border);
+            Color selBorderBase = ControlsFactory.ParseHexColor(rw.SelectedBorder);
+            Color iconBase = ControlsFactory.ParseHexColor(rw.Icon);
+            Color selIconBase = ControlsFactory.ParseHexColor(rw.SelectedIcon);
+            int cardAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * Math.Max(0.94, rw.SectorAlpha))));
+            int secAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * rw.SectorAlpha)));
+            int selAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * rw.SelectedAlpha)));
+
             var rect = new RectangleF(0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f);
             using (var bgPath = new System.Drawing.Drawing2D.GraphicsPath())
-            using (var bgBrush = new SolidBrush(Color.FromArgb(245, 0x14, 0x16, 0x1A)))
+            using (var bgBrush = new SolidBrush(Color.FromArgb(cardAlpha, secBase.R, secBase.G, secBase.B)))
             {
                 AddRoundRect(bgPath, rect, Theme.S(8));
                 g.FillPath(bgBrush, bgPath);
@@ -725,7 +738,7 @@ namespace Psylaunch.Shell
             {
                 string offText = ManifestLoader.UiText(_ui, "ui.radial_preview.off");
                 using (var font = new Font(FontFamily.GenericSansSerif, 12f * Theme.Scale, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var fg = new SolidBrush(Color.FromArgb(199, 0xF2, 0xF2, 0xF5)))
+                using (var fg = new SolidBrush(Color.FromArgb(199, iconBase.R, iconBase.G, iconBase.B)))
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
                     g.DrawString(offText, font, fg, new RectangleF(Theme.S(16), 0, Math.Max(Theme.S(60), ClientSize.Width - Theme.S(32)), ClientSize.Height), sf);
@@ -737,10 +750,14 @@ namespace Psylaunch.Shell
             float h = ClientSize.Height;
             float cx = w * 0.5f;
             float cy = h * 0.5f;
-            float outerR = Math.Max(Theme.S(48), Math.Min(w, h) * 0.44f);
-            float innerR = outerR * 0.34f;
-            const int slotCount = 8;
-            const int lit = 1;
+            double minDim = Math.Min(w, h);
+            double scale = minDim / 300.0;
+            double rawDiam = minDim * (rw.DiameterViewportRatio / 0.58) * 0.88;
+            double diam = Math.Max(rw.MinDiameter * scale, Math.Min(rw.MaxDiameter * scale, rawDiam));
+            float outerR = Math.Max(Theme.S(44), Math.Min((float)(minDim * 0.46), (float)(diam * 0.5)));
+            float innerR = (float)(outerR * rw.InnerRadiusRatio);
+            int slotCount = Math.Max(2, Math.Min(16, rw.SlotCount));
+            int lit = Math.Min(1, slotCount - 1);
             double step = (2.0 * Math.PI) / slotCount;
             double gap = 0.04;
             for (int i = 0; i < slotCount; i++)
@@ -753,10 +770,15 @@ namespace Psylaunch.Shell
                     seg.AddArc(cx - outerR, cy - outerR, outerR * 2f, outerR * 2f, a0Deg, sweepDeg);
                     seg.AddArc(cx - innerR, cy - innerR, innerR * 2f, innerR * 2f, a0Deg + sweepDeg, -sweepDeg);
                     seg.CloseFigure();
-                    Color fill = i == lit ? Color.FromArgb(240, 0x2A, 0x2E, 0x36) : Color.FromArgb(224, 0x14, 0x16, 0x1A);
-                    Color border = i == lit ? Color.White : Color.FromArgb(230, 0x3C, 0x40, 0x48);
+                    Color fill = i == lit
+                        ? Color.FromArgb(selAlpha, selBase.R, selBase.G, selBase.B)
+                        : Color.FromArgb(secAlpha, secBase.R, secBase.G, secBase.B);
+                    Color border = i == lit
+                        ? Color.FromArgb(255, selBorderBase.R, selBorderBase.G, selBorderBase.B)
+                        : Color.FromArgb(230, borderBase.R, borderBase.G, borderBase.B);
+                    float penW = i == lit ? (float)rw.SelectedBorderWidth : 1f;
                     using (var br = new SolidBrush(fill))
-                    using (var pen = new Pen(border, i == lit ? 2f : 1f))
+                    using (var pen = new Pen(border, penW))
                     {
                         g.FillPath(br, seg);
                         g.DrawPath(pen, seg);
@@ -765,8 +787,10 @@ namespace Psylaunch.Shell
                 float midR = (outerR + innerR) * 0.5f;
                 float ix = cx + (float)Math.Cos(centerAng) * midR;
                 float iy = cy + (float)Math.Sin(centerAng) * midR;
-                Color iconColor = i == lit ? Color.White : Color.FromArgb(235, 0xF2, 0xF2, 0xF5);
-                DrawWeaponIcon(g, i, ix, iy, Math.Min(Theme.S(14), (outerR - innerR) * 0.24f), iconColor);
+                Color iconColor = i == lit
+                    ? Color.FromArgb(255, selIconBase.R, selIconBase.G, selIconBase.B)
+                    : Color.FromArgb(235, iconBase.R, iconBase.G, iconBase.B);
+                DrawWeaponIcon(g, i % 8, ix, iy, Math.Min(Theme.S(14), (outerR - innerR) * 0.24f), iconColor);
             }
         }
     }

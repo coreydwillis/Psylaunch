@@ -319,6 +319,110 @@ public struct HostingSpec {
     public let sessionFields: HostingSessionFields
 }
 
+public struct RadialWheelTheme {
+    public let sectorBackground: String
+    public let sectorAlpha: Double
+    public let selectedBackground: String
+    public let selectedAlpha: Double
+    public let border: String
+    public let selectedBorder: String
+    public let selectedBorderWidth: Double
+    public let icon: String
+    public let selectedIcon: String
+    public let diameterViewportRatio: Double
+    public let minDiameter: Double
+    public let maxDiameter: Double
+    public let innerRadiusRatio: Double
+    public let slotCount: Int
+    public let deadzone: Double
+
+    public init(
+        sectorBackground: String = "#14161A",
+        sectorAlpha: Double = 0.88,
+        selectedBackground: String = "#2A2E36",
+        selectedAlpha: Double = 0.94,
+        border: String = "#3C4048",
+        selectedBorder: String = "#FFFFFF",
+        selectedBorderWidth: Double = 2.0,
+        icon: String = "#F2F2F5",
+        selectedIcon: String = "#FFFFFF",
+        diameterViewportRatio: Double = 0.58,
+        minDiameter: Double = 280.0,
+        maxDiameter: Double = 720.0,
+        innerRadiusRatio: Double = 0.34,
+        slotCount: Int = 8,
+        deadzone: Double = 0.5
+    ) {
+        self.sectorBackground = sectorBackground
+        self.sectorAlpha = sectorAlpha
+        self.selectedBackground = selectedBackground
+        self.selectedAlpha = selectedAlpha
+        self.border = border
+        self.selectedBorder = selectedBorder
+        self.selectedBorderWidth = selectedBorderWidth
+        self.icon = icon
+        self.selectedIcon = selectedIcon
+        self.diameterViewportRatio = diameterViewportRatio
+        self.minDiameter = minDiameter
+        self.maxDiameter = maxDiameter
+        self.innerRadiusRatio = innerRadiusRatio
+        self.slotCount = slotCount
+        self.deadzone = deadzone
+    }
+
+    static func validHex(_ raw: Any?, fallback: String) -> String {
+        guard let str = raw as? String else { return fallback }
+        let s = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.count == 7, s.first == "#" else { return fallback }
+        let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        guard s.dropFirst().unicodeScalars.allSatisfy({ hexChars.contains($0) }) else { return fallback }
+        return s.uppercased()
+    }
+
+    static func clampedNum(_ raw: Any?, fallback: Double, min lo: Double, max hi: Double) -> Double {
+        guard let num = JsonValues.asNumber(raw) else { return fallback }
+        return max(lo, min(hi, num))
+    }
+
+    public static func load(manifestDir: URL, stdCatalogURL: URL) -> RadialWheelTheme {
+        let candidates = [
+            manifestDir.appendingPathComponent("theme_tokens.json"),
+            manifestDir.appendingPathComponent("core/theme_tokens.json"),
+            stdCatalogURL.deletingLastPathComponent().appendingPathComponent("theme_tokens.json"),
+        ]
+        var rawBlock: [String: Any]? = nil
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            if let data = try? Data(contentsOf: url),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let rw = obj["radialWheel"] as? [String: Any] {
+                rawBlock = rw
+                break
+            }
+        }
+        guard let block = rawBlock else { return RadialWheelTheme() }
+        let d = RadialWheelTheme()
+        let minD = clampedNum(block["minDiameter"], fallback: d.minDiameter, min: 120.0, max: 1200.0)
+        let maxD = clampedNum(block["maxDiameter"], fallback: d.maxDiameter, min: minD, max: 2000.0)
+        return RadialWheelTheme(
+            sectorBackground: validHex(block["sectorBackground"], fallback: d.sectorBackground),
+            sectorAlpha: clampedNum(block["sectorAlpha"], fallback: d.sectorAlpha, min: 0.0, max: 1.0),
+            selectedBackground: validHex(block["selectedBackground"], fallback: d.selectedBackground),
+            selectedAlpha: clampedNum(block["selectedAlpha"], fallback: d.selectedAlpha, min: 0.0, max: 1.0),
+            border: validHex(block["border"], fallback: d.border),
+            selectedBorder: validHex(block["selectedBorder"], fallback: d.selectedBorder),
+            selectedBorderWidth: clampedNum(block["selectedBorderWidth"], fallback: d.selectedBorderWidth, min: 1.0, max: 8.0),
+            icon: validHex(block["icon"], fallback: d.icon),
+            selectedIcon: validHex(block["selectedIcon"], fallback: d.selectedIcon),
+            diameterViewportRatio: clampedNum(block["diameterViewportRatio"], fallback: d.diameterViewportRatio, min: 0.2, max: 0.95),
+            minDiameter: minD,
+            maxDiameter: maxD,
+            innerRadiusRatio: clampedNum(block["innerRadiusRatio"], fallback: d.innerRadiusRatio, min: 0.1, max: 0.75),
+            slotCount: Int(clampedNum(block["slotCount"], fallback: Double(d.slotCount), min: 2.0, max: 16.0).rounded()),
+            deadzone: clampedNum(block["deadzone"], fallback: d.deadzone, min: 0.1, max: 0.95)
+        )
+    }
+}
+
 public struct ResolvedManifest {
     public let manifestDir: URL
     public let platform: String
@@ -346,6 +450,7 @@ public struct ResolvedManifest {
     public let supportedControllerTypes: [String]
     public let controllerDefaultLayout: String
     public let nintendoConfirmEast: Bool
+    public var radialWheelTheme: RadialWheelTheme = RadialWheelTheme()
 
     public func capabilityEnabled(_ name: String) -> Bool {
         if name == "controller_xbox" {
@@ -1039,7 +1144,8 @@ public enum ManifestLoader {
             availableLocales: availableLocales,
             supportedControllerTypes: supportedControllerTypes,
             controllerDefaultLayout: controllerDefaultLayout,
-            nintendoConfirmEast: nintendoConfirmEast
+            nintendoConfirmEast: nintendoConfirmEast,
+            radialWheelTheme: RadialWheelTheme.load(manifestDir: root, stdCatalogURL: stdCatalogURL)
         )
     }
 

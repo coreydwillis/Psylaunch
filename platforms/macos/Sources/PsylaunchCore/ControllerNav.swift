@@ -318,6 +318,10 @@ public final class RadialWheelSelector {
         self.deadzone = deadzone
     }
 
+    public convenience init(theme: RadialWheelTheme) {
+        self.init(slotCount: theme.slotCount, deadzone: theme.deadzone)
+    }
+
     public static func slotForStick(rx: Double, ry: Double, slotCount: Int = 8, deadzone: Double = 0.5) -> Int {
         if rx * rx + ry * ry < deadzone * deadzone { return -1 }
         var turns = atan2(rx, ry) / (2.0 * Double.pi)

@@ -226,6 +226,79 @@ class HostingSpec:
 
 
 @dataclass(frozen=True)
+class RadialWheelTheme:
+    sector_background: str = "#14161A"
+    sector_alpha: float = 0.88
+    selected_background: str = "#2A2E36"
+    selected_alpha: float = 0.94
+    border: str = "#3C4048"
+    selected_border: str = "#FFFFFF"
+    selected_border_width: float = 2.0
+    icon: str = "#F2F2F5"
+    selected_icon: str = "#FFFFFF"
+    diameter_viewport_ratio: float = 0.58
+    min_diameter: float = 280.0
+    max_diameter: float = 720.0
+    inner_radius_ratio: float = 0.34
+    slot_count: int = 8
+    deadzone: float = 0.5
+
+
+def _valid_hex_rgb(raw: Any, fallback: str) -> str:
+    if isinstance(raw, str):
+        s = raw.strip()
+        if len(s) == 7 and s[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in s[1:]):
+            return s.upper()
+    return fallback
+
+
+def _clamped_num(raw: Any, fallback: float, lo: float, hi: float) -> float:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return max(lo, min(hi, float(raw)))
+    return fallback
+
+
+def _load_radial_wheel_theme(manifest_root: Path, std_catalog_path: Path) -> RadialWheelTheme:
+    candidates = [
+        manifest_root / "theme_tokens.json",
+        manifest_root / "core" / "theme_tokens.json",
+        std_catalog_path.parent / "theme_tokens.json",
+    ]
+    raw_block: dict[str, Any] | None = None
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                doc = _load_json_file(cand)
+                if isinstance(doc, dict) and isinstance(doc.get("radialWheel"), dict):
+                    raw_block = doc["radialWheel"]
+                    break
+            except Exception:
+                continue
+    if raw_block is None:
+        return RadialWheelTheme()
+    d = RadialWheelTheme()
+    min_d = _clamped_num(raw_block.get("minDiameter"), d.min_diameter, 120.0, 1200.0)
+    max_d = _clamped_num(raw_block.get("maxDiameter"), d.max_diameter, min_d, 2000.0)
+    return RadialWheelTheme(
+        sector_background=_valid_hex_rgb(raw_block.get("sectorBackground"), d.sector_background),
+        sector_alpha=_clamped_num(raw_block.get("sectorAlpha"), d.sector_alpha, 0.0, 1.0),
+        selected_background=_valid_hex_rgb(raw_block.get("selectedBackground"), d.selected_background),
+        selected_alpha=_clamped_num(raw_block.get("selectedAlpha"), d.selected_alpha, 0.0, 1.0),
+        border=_valid_hex_rgb(raw_block.get("border"), d.border),
+        selected_border=_valid_hex_rgb(raw_block.get("selectedBorder"), d.selected_border),
+        selected_border_width=_clamped_num(raw_block.get("selectedBorderWidth"), d.selected_border_width, 1.0, 8.0),
+        icon=_valid_hex_rgb(raw_block.get("icon"), d.icon),
+        selected_icon=_valid_hex_rgb(raw_block.get("selectedIcon"), d.selected_icon),
+        diameter_viewport_ratio=_clamped_num(raw_block.get("diameterViewportRatio"), d.diameter_viewport_ratio, 0.2, 0.95),
+        min_diameter=min_d,
+        max_diameter=max_d,
+        inner_radius_ratio=_clamped_num(raw_block.get("innerRadiusRatio"), d.inner_radius_ratio, 0.1, 0.75),
+        slot_count=int(round(_clamped_num(raw_block.get("slotCount"), float(d.slot_count), 2.0, 16.0))),
+        deadzone=_clamped_num(raw_block.get("deadzone"), d.deadzone, 0.1, 0.95),
+    )
+
+
+@dataclass(frozen=True)
 class ResolvedManifest:
     manifest_dir: Path
     platform: str
@@ -253,6 +326,7 @@ class ResolvedManifest:
     supported_controller_types: tuple[str, ...] = ("xbox", "playstation")
     controller_default_layout: str = "auto"
     nintendo_confirm_east: bool = True
+    radial_wheel_theme: RadialWheelTheme = field(default_factory=RadialWheelTheme)
 
     def capability_enabled(self, name: str) -> bool:
         if name == "controller_xbox":
@@ -944,6 +1018,7 @@ def load_manifest(
         supported_controller_types=supported_ct or ("xbox", "playstation"),
         controller_default_layout=controller_default_layout,
         nintendo_confirm_east=nintendo_confirm_east,
+        radial_wheel_theme=_load_radial_wheel_theme(manifest_root, std_catalog_path),
     )
 
 

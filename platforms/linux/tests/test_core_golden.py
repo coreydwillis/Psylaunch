@@ -1980,6 +1980,32 @@ class LinuxCoreGoldenTests(unittest.TestCase):
         self.assertEqual(wheel.update(False, 0.0, 0.0), 1)
         self.assertEqual(wheel.update(False, 0.0, 0.0), -1)
 
+        # 5. Custom radialWheel tokens loaded from theme_tokens.json
+        with tempfile.TemporaryDirectory() as td:
+            custom_game = Path(td) / "demo"
+            import shutil
+
+            shutil.copytree(DEMO_DIR, custom_game)
+            (custom_game / "theme_tokens.json").write_text(
+                json.dumps(
+                    {
+                        "radialWheel": {
+                            "slotCount": 6,
+                            "selectedBorder": "#4da3ff",
+                            "deadzone": 0.4,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cm = load_manifest(custom_game, platform="linux", environment="native")
+            self.assertEqual(cm.radial_wheel_theme.slot_count, 6)
+            self.assertEqual(cm.radial_wheel_theme.selected_border, "#4DA3FF")
+            self.assertAlmostEqual(cm.radial_wheel_theme.deadzone, 0.4, places=3)
+            tw = RadialWheelSelector.from_theme(cm.radial_wheel_theme)
+            self.assertEqual(tw.slot_count, 6)
+            self.assertAlmostEqual(tw.deadzone, 0.4, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -212,6 +212,10 @@ class RadialWheelSelector:
         self.is_open = False
         self.selected_slot = -1
 
+    @classmethod
+    def from_theme(cls, theme: Any) -> "RadialWheelSelector":
+        return cls(slot_count=int(theme.slot_count), deadzone=float(theme.deadzone))
+
     @staticmethod
     def slot_for_stick(rx: float, ry: float, slot_count: int = 8, deadzone: float = 0.5) -> int:
         if rx * rx + ry * ry < deadzone * deadzone:

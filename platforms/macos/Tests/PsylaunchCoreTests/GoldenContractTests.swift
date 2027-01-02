@@ -2482,5 +2482,24 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(wheel.update(held: true, rx: 1, ry: 1), -1)
         XCTAssertEqual(wheel.update(held: false, rx: 0, ry: 0), 1)
         XCTAssertEqual(wheel.update(held: false, rx: 0, ry: 0), -1)
+
+        // 5. Custom radialWheel tokens loaded from theme_tokens.json
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("psylaunch-rw-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        do {
+            let customGame = tmp.appendingPathComponent("demo")
+            try FileManager.default.copyItem(at: demoDir, to: customGame)
+            let rwJson = "{\"radialWheel\":{\"slotCount\":6,\"selectedBorder\":\"#4da3ff\",\"deadzone\":0.4}}"
+            try Data(rwJson.utf8).write(to: customGame.appendingPathComponent("theme_tokens.json"))
+            let cm = try ManifestLoader.load(manifestDir: customGame, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            XCTAssertEqual(cm.radialWheelTheme.slotCount, 6)
+            XCTAssertEqual(cm.radialWheelTheme.selectedBorder, "#4DA3FF")
+            XCTAssertEqual(cm.radialWheelTheme.deadzone, 0.4, accuracy: 0.001)
+            let tw = RadialWheelSelector(theme: cm.radialWheelTheme)
+            XCTAssertEqual(tw.slotCount, 6)
+            XCTAssertEqual(tw.deadzone, 0.4, accuracy: 0.001)
+        } catch {
+            XCTFail("custom radialWheel load failed: \(error)")
+        }
     }
 }

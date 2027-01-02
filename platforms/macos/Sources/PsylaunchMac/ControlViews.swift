@@ -232,18 +232,24 @@ private struct RadialWheelPreviewRow: View {
     var body: some View {
         let _ = vm.revision
         let enabled = wheelEnabled
-        let bgCard = Color(red: Double(0x14) / 255.0, green: Double(0x16) / 255.0, blue: Double(0x1A) / 255.0)
+        let rw = vm.manifest.radialWheelTheme
+        let secBg = colorFromHex(rw.sectorBackground)
+        let selBg = colorFromHex(rw.selectedBackground)
+        let borderColor = colorFromHex(rw.border).opacity(0.9)
+        let selBorderColor = colorFromHex(rw.selectedBorder)
+        let iconColor = colorFromHex(rw.icon).opacity(0.92)
+        let selIconColor = colorFromHex(rw.selectedIcon)
         VStack(alignment: .leading, spacing: 6) {
             if !title.isEmpty {
                 Text(title).font(.headline)
             }
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(bgCard.opacity(0.96))
+                    .fill(secBg.opacity(max(0.94, rw.sectorAlpha)))
                 if !enabled {
                     Text(vm.ui("ui.radial_preview.off"))
                         .font(.callout)
-                        .foregroundStyle(Color(red: Double(0xF2) / 255.0, green: Double(0xF2) / 255.0, blue: Double(0xF5) / 255.0).opacity(0.78))
+                        .foregroundStyle(colorFromHex(rw.icon).opacity(0.78))
                         .multilineTextAlignment(.center)
                         .padding(12)
                 } else {
@@ -252,16 +258,18 @@ private struct RadialWheelPreviewRow: View {
                         let h = Double(size.height)
                         let cx = w * 0.5
                         let cy = h * 0.5
-                        let outerR = max(48.0, min(w, h) * 0.44)
-                        let innerR = outerR * 0.34
-                        let slotCount = 8
-                        let lit = 1
+                        let minDim = min(w, h)
+                        let scale = minDim / 300.0
+                        let rawDiam = minDim * (rw.diameterViewportRatio / 0.58) * 0.88
+                        let diam = max(rw.minDiameter * scale, min(rw.maxDiameter * scale, rawDiam))
+                        let outerR = max(44.0, min(minDim * 0.46, diam * 0.5))
+                        let innerR = outerR * rw.innerRadiusRatio
+                        let slotCount = max(2, min(16, rw.slotCount))
+                        let lit = min(1, slotCount - 1)
                         let step = (2.0 * Double.pi) / Double(slotCount)
                         let gap = 0.04
-                        let unselFill = bgCard.opacity(0.88)
-                        let selFill = Color(red: Double(0x2A) / 255.0, green: Double(0x2E) / 255.0, blue: Double(0x36) / 255.0).opacity(0.94)
-                        let unselBorder = Color(red: Double(0x3C) / 255.0, green: Double(0x40) / 255.0, blue: Double(0x48) / 255.0).opacity(0.9)
-                        let iconColor = Color(red: Double(0xF2) / 255.0, green: Double(0xF2) / 255.0, blue: Double(0xF5) / 255.0).opacity(0.92)
+                        let unselFill = secBg.opacity(rw.sectorAlpha)
+                        let selFill = selBg.opacity(rw.selectedAlpha)
                         for i in 0..<slotCount {
                             let centerAng = -Double.pi * 0.5 + Double(i) * step
                             let a0 = centerAng - step * 0.5 + gap
@@ -271,11 +279,11 @@ private struct RadialWheelPreviewRow: View {
                             seg.addArc(center: CGPoint(x: cx, y: cy), radius: innerR, startAngle: .radians(a1), endAngle: .radians(a0), clockwise: true)
                             seg.closeSubpath()
                             ctx.fill(seg, with: .color(i == lit ? selFill : unselFill))
-                            ctx.stroke(seg, with: .color(i == lit ? .white : unselBorder), lineWidth: i == lit ? 2.0 : 1.0)
+                            ctx.stroke(seg, with: .color(i == lit ? selBorderColor : borderColor), lineWidth: i == lit ? rw.selectedBorderWidth : 1.0)
                             let midR = (outerR + innerR) * 0.5
                             let ix = cx + cos(centerAng) * midR
                             let iy = cy + sin(centerAng) * midR
-                            drawWeaponIcon(ctx: &ctx, idx: i, cx: ix, cy: iy, r: min(14.0, (outerR - innerR) * 0.24), strokeColor: i == lit ? .white : iconColor)
+                            drawWeaponIcon(ctx: &ctx, idx: i % 8, cx: ix, cy: iy, r: min(14.0, (outerR - innerR) * 0.24), strokeColor: i == lit ? selIconColor : iconColor)
                         }
                     }
                 }

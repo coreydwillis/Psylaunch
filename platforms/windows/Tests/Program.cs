@@ -3320,8 +3320,11 @@ namespace PsylaunchTests
 
                 string unreadableJson = Path.Combine(td, "unreadable.json");
                 File.WriteAllText(unreadableJson, "{\"schemaVersion\":1,\"keep\":true}", System.Text.Encoding.UTF8);
+                bool runUnixPermTest = false;
+#if NET8_0_OR_GREATER
                 if (!OperatingSystem.IsWindows())
                 {
+                    runUnixPermTest = true;
                     if (!string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
                     {
                         File.SetUnixFileMode(unreadableJson, UnixFileMode.None);
@@ -3335,7 +3338,8 @@ namespace PsylaunchTests
                         Assert(Directory.GetFiles(td, "unreadable.json.corrupt-*").Length == 0, "no corrupt backup created on permission error");
                     }
                 }
-                else
+#endif
+                if (!runUnixPermTest && Path.DirectorySeparatorChar == '\\')
                 {
                     bool ioThrew = false;
                     using (new FileStream(unreadableJson, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -3356,9 +3360,11 @@ namespace PsylaunchTests
                 File.WriteAllText(realBin, "exe");
                 string symMarker = Path.Combine(symGame, "GAME.DAT");
                 bool canSymlink = false;
+#if NET8_0_OR_GREATER
                 try { File.CreateSymbolicLink(symMarker, realBin); canSymlink = true; }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
+#endif
                 if (canSymlink)
                 {
                     string hExe;
@@ -3508,6 +3514,7 @@ namespace PsylaunchTests
                 catch (ManifestException) { tamperThrew = true; }
                 Assert(tamperThrew, "tampered snapshot rejected");
 
+#if NET8_0_OR_GREATER
                 if (canSymlink)
                 {
                     string s3Dir = Path.Combine(dataDir, "snapshots", s3.Id);
@@ -3529,6 +3536,7 @@ namespace PsylaunchTests
                     catch (ManifestException) { symMetaThrew = true; }
                     Assert(symMetaThrew, "symlinked snapshot.json rejected");
                 }
+#endif
 
                 bool travThrew = false;
                 try { SnapshotManager.RestoreSnapshot(dataDir, "../escape", session.ResolveBaseDir); }

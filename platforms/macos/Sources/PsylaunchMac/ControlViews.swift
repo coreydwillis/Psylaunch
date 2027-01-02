@@ -30,6 +30,8 @@ struct GenericControlDescriptor {
     var supportedTypes: [String] = []
     var diagramLayout: (() -> String)? = nil
     var diagramCallouts: (() -> [String: String])? = nil
+    var diagramExtraHints: ((String) -> [String])? = nil
+    var nintendoConfirmEast: Bool = true
 }
 
 private let subtitlePresetHex: [String: String] = [
@@ -389,7 +391,9 @@ struct GenericControlRow: View {
                 uiStrings: vm.manifest.uiStrings,
                 callouts: liveCallouts,
                 supportedLayouts: supported,
-                initialLayout: resolvedLayout
+                initialLayout: resolvedLayout,
+                nintendoConfirmEast: desc.nintendoConfirmEast,
+                extraHintsProvider: desc.diagramExtraHints
             )
         default:
             LabeledContent {

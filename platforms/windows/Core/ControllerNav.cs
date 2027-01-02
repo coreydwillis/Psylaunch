@@ -61,8 +61,9 @@ namespace Psylaunch
                 || low.Contains("pro controller") || low.Contains("joy-con")
                 || low.Contains("joycon") || low.Contains("horipad s")))
                 return "nintendo";
-            if (low.Contains("dualsense") || low.Contains("dualshock") || low.Contains("playstation")
-                || low.Contains("sony") || low.Contains("ps4") || low.Contains("ps5"))
+            if (!low.Contains("xbox") && !low.Contains("microsoft") && (low.Contains("dualsense") || low.Contains("dualshock")
+                || low.Contains("playstation") || low.Contains("sony") || low.Contains("ps4") || low.Contains("ps5")
+                || low.StartsWith("wireless controller", StringComparison.Ordinal)))
                 return "playstation";
             return "xbox";
         }

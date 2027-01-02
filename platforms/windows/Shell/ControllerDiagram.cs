@@ -16,9 +16,17 @@ namespace Psylaunch.Shell
         readonly List<KeyValuePair<string, FluentButton>> _layoutButtons = new List<KeyValuePair<string, FluentButton>>();
         readonly InkLabel _hdr;
         readonly ControllerDiagramCanvas _canvas;
+        readonly InkLabel _hintLbl;
         readonly Dictionary<string, string> _ui;
+        readonly bool _nintendoConfirmEast;
+        readonly Func<string, List<string>> _extraHintsFn;
+        List<string> _extraHints = new List<string>();
         string _activeLayout;
+        string _lastHintText = "";
+        int _lastMeasuredHintH = -1;
         bool _inLayout;
+
+        public event EventHandler PreferredHeightChanged;
 
         public Control FocusTarget
         {
@@ -32,12 +40,21 @@ namespace Psylaunch.Shell
             Dictionary<string, string> ui,
             Dictionary<string, string> callouts,
             IList<string> supportedLayouts = null,
-            string initialLayout = "xbox")
+            string initialLayout = "xbox",
+            bool nintendoConfirmEast = true,
+            Func<string, List<string>> extraHintsFn = null)
         {
             _ui = ui ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            _nintendoConfirmEast = nintendoConfirmEast;
+            _extraHintsFn = extraHintsFn;
             _supportedLayouts = NormalizeLayouts(supportedLayouts);
             string initLow = (initialLayout ?? "").Trim().ToLowerInvariant();
             _activeLayout = _supportedLayouts.Contains(initLow) ? initLow : _supportedLayouts[0];
+            if (_extraHintsFn != null)
+            {
+                var initHints = _extraHintsFn(_activeLayout);
+                if (initHints != null) _extraHints = new List<string>(initHints);
+            }
 
             BackColor = Theme.Card;
             Height = Theme.S(326);
@@ -71,6 +88,16 @@ namespace Psylaunch.Shell
 
             _canvas = new ControllerDiagramCanvas(_activeLayout, _ui, callouts);
             Controls.Add(_canvas);
+
+            _hintLbl = new InkLabel
+            {
+                Font = Theme.Caption,
+                Ink = Ink.Secondary,
+                AutoSize = false,
+                TextAlign = ContentAlignment.TopCenter,
+                UseMnemonic = false,
+            };
+            Controls.Add(_hintLbl);
 
             UpdateButtons();
             LayoutForWidth(Math.Max(Theme.S(320), Width));
@@ -113,15 +140,45 @@ namespace Psylaunch.Shell
             return "ui.controller.layout_xbox";
         }
 
-        public void SetLayout(string layout)
+        internal static string HintKey(string layout, bool nintendoConfirmEast)
+        {
+            if (layout == "playstation") return "ui.controller.diagram_hint_ps";
+            if (layout == "nintendo") return nintendoConfirmEast ? "ui.controller.diagram_hint_nintendo" : "ui.controller.diagram_hint_nintendo_south";
+            return "ui.controller.diagram_hint_xbox";
+        }
+
+        string BuildHintText()
+        {
+            var lines = new List<string>();
+            if (_extraHints != null)
+            {
+                foreach (var line in _extraHints)
+                {
+                    if (!string.IsNullOrEmpty(line) && !string.IsNullOrEmpty(line.Trim()))
+                        lines.Add(line);
+                }
+            }
+            string menuHint = Ui(HintKey(_activeLayout, _nintendoConfirmEast));
+            if (!string.IsNullOrEmpty(menuHint))
+                lines.Add(menuHint);
+            return string.Join("\n", lines.ToArray());
+        }
+
+        public void SetLayout(string layout, bool notifyHeight = true)
         {
             string low = (layout ?? "").Trim().ToLowerInvariant();
             if (!_supportedLayouts.Contains(low) || low == _activeLayout) return;
             _activeLayout = low;
             _canvas.LayoutMode = low;
+            if (_extraHintsFn != null)
+            {
+                var nextHints = _extraHintsFn(_activeLayout);
+                _extraHints = nextHints != null ? new List<string>(nextHints) : new List<string>();
+            }
             UpdateButtons();
             _canvas.UpdateAccessibility();
             _canvas.Invalidate();
+            RefreshHintLayout(notifyHeight);
         }
 
         public void SetCallouts(Dictionary<string, string> callouts)
@@ -130,6 +187,47 @@ namespace Psylaunch.Shell
             {
                 _canvas.UpdateAccessibility();
                 _canvas.Invalidate();
+            }
+        }
+
+        public void RefreshHints(bool notifyHeight = true)
+        {
+            if (_extraHintsFn == null) return;
+            var incoming = _extraHintsFn(_activeLayout) ?? new List<string>();
+            bool same = incoming.Count == _extraHints.Count;
+            if (same)
+            {
+                for (int i = 0; i < incoming.Count; i++)
+                {
+                    if (!string.Equals(incoming[i], _extraHints[i], StringComparison.Ordinal))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+            if (!same)
+            {
+                _extraHints = new List<string>(incoming);
+                RefreshHintLayout(notifyHeight);
+            }
+        }
+
+        void RefreshHintLayout(bool notifyHeight)
+        {
+            string hintText = BuildHintText();
+            if (string.Equals(hintText, _lastHintText, StringComparison.Ordinal)) return;
+            _lastHintText = hintText;
+            _hintLbl.Text = hintText;
+            _hintLbl.Visible = !string.IsNullOrEmpty(hintText);
+            int availW = Math.Max(Theme.S(200), Width - Theme.S(24));
+            int newHintH = string.IsNullOrEmpty(hintText)
+                ? 0
+                : Math.Max(Theme.S(18), RowCard.MeasureTextHeight(hintText, _hintLbl.Font, availW));
+            if (notifyHeight && !_inLayout && newHintH != _lastMeasuredHintH)
+            {
+                var handler = PreferredHeightChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
             }
         }
 
@@ -209,8 +307,20 @@ namespace Psylaunch.Shell
 
                 int canvasH = Theme.S(248);
                 _canvas.SetBounds(pad, canvasTop, availW, canvasH);
-                int totalH = _canvas.Bottom + Theme.S(8);
-                return totalH;
+                string hintText = BuildHintText();
+                _lastHintText = hintText;
+                _hintLbl.Text = hintText;
+                if (string.IsNullOrEmpty(hintText))
+                {
+                    _hintLbl.Visible = false;
+                    _lastMeasuredHintH = 0;
+                    return _canvas.Bottom + Theme.S(8);
+                }
+                int hintH = Math.Max(Theme.S(18), RowCard.MeasureTextHeight(hintText, _hintLbl.Font, availW));
+                _hintLbl.SetBounds(pad, _canvas.Bottom + Theme.S(4), availW, hintH);
+                _hintLbl.Visible = true;
+                _lastMeasuredHintH = hintH;
+                return _hintLbl.Bottom + Theme.S(10);
             }
             finally
             {
@@ -311,13 +421,6 @@ namespace Psylaunch.Shell
             };
         }
 
-        static string HintKey(string layout)
-        {
-            if (layout == "playstation") return "ui.controller.diagram_hint_ps";
-            if (layout == "nintendo") return "ui.controller.diagram_hint_nintendo";
-            return "ui.controller.diagram_hint_xbox";
-        }
-
         public void UpdateAccessibility()
         {
             string lay = LayoutMode ?? "xbox";
@@ -354,8 +457,7 @@ namespace Psylaunch.Shell
 
             float w = Width;
             float h = Height;
-            float hintH = Theme.S(26);
-            float drawH = Math.Max(80f, h - hintH);
+            float drawH = Math.Max(80f, h);
             float cx = w * 0.5f;
             float cy = drawH * 0.46f;
             float scale = Math.Min(w / 650f, drawH / 230f);
@@ -620,21 +722,6 @@ namespace Psylaunch.Shell
                     facePt, rightTextLeft, cy + 35f * scale, false, Ui(sk["Face"]), CalloutText("Face"));
                 DrawCallout(g, w, scale, linePen, dotBrush, titleFont, subFont, titleBrush, subBrush,
                     rsPt, rightTextLeft, cy + 72f * scale, false, Ui(sk["RightStick"]), CalloutText("RightStick"));
-            }
-
-            string hint = Ui(HintKey(lay));
-            if (!string.IsNullOrEmpty(hint))
-            {
-                using (var hb = new SolidBrush(Theme.TextSecondary))
-                using (var sf = new StringFormat
-                {
-                    Alignment = StringAlignment.Center,
-                    LineAlignment = StringAlignment.Center,
-                    Trimming = StringTrimming.EllipsisCharacter,
-                })
-                {
-                    g.DrawString(hint, Theme.Caption, hb, new RectangleF(4f, drawH, w - 8f, hintH), sf);
-                }
             }
         }
 

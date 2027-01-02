@@ -103,14 +103,14 @@ Add a `controller` capability block to `launcher.json` and wire the standard con
 | :--- | :--- | :--- | :--- | :--- |
 | Xbox | XInput, `0x045E` (and XInput-compatible pads) | `xinput` (Windows), `sdl_gamepad` (Linux), `gamecontroller` (macOS) | `xinput` or `sdl_gamepad` / `native_recomp` | XInput 1.4/1.3/9.1.0 (Win), `GCController` (macOS), `/dev/input/js*` ioctl map (Linux) |
 | PlayStation | Sony DS4 / DualSense, `0x054C` (`05C4`, `09CC`, `0BA0`, `0CE6`, `0DF2`) | `hid_sony` (Windows raw HID), `sdl_gamepad` (Linux), `gamecontroller` (macOS) | `sdl_gamepad`, `gamecontroller`, or `hid_sony` | Overlapped Win32 HID reader (Win), `GCController` (macOS), `/dev/input/js*` ioctl map (Linux) |
-| Nintendo | Switch Pro / Joy-Con / NSO, `0x057E` (`2009`, `2006`, `2007`, `200E`, `2017`, `2019`) | `hid_nintendo` (Windows raw HID) or `sdl_gamepad` | `sdl_gamepad`, `gamecontroller`, or `native_recomp` | Overlapped Win32 HID reader with USB init handshake for Pro (`0x30` & BT `0x3F`) (Win), `GCController` (macOS), `/dev/input/js*` ioctl map (Linux) |
+| Nintendo | Switch Pro / Joy-Con / NSO, `0x057E` (`2009`, `2006`, `2007`, `200E`, `2017`, `2019`) | `hid_nintendo` (Windows raw HID) or `sdl_gamepad` | `sdl_gamepad`, `gamecontroller`, or `native_recomp` | Overlapped Win32 HID reader with USB init handshake for Pro (`0x30`, `0x21`, `0x31`, and BT `0x3F`) (Win), `GCController` (macOS), `/dev/input/js*` ioctl map (Linux) |
 
 ### Backend Enum Values
 
 - `xinput`: Windows XInput (Xbox One/Series, XInput-mode controllers).
 - `directinput`: Legacy Windows DirectInput API.
 - `hid_sony`: Direct Win32/HID parsing for DualShock 4 and DualSense (USB and Bluetooth).
-- `hid_nintendo`: Direct Win32/HID parsing for Switch Pro and Joy-Con (report `0x3F` BT simple and `0x30` full USB/BT).
+- `hid_nintendo`: Direct Win32/HID parsing for Switch Pro and Joy-Con (report `0x3F` BT simple and `0x30`/`0x21`/`0x31` full USB/BT reports).
 - `sdl_gamepad`: SDL2/SDL3 Gamepad abstraction covering Xbox, PlayStation, and Nintendo uniformly.
 - `gamecontroller`: Apple `GameController.framework` (`GCController`) on macOS.
 - `native_recomp`: Built-in controller stack owned by the recompilation runtime.
@@ -130,9 +130,13 @@ Use `visibleWhen` predicates to show controls specific to one family (for exampl
 
 Valid capability keys are `controller`, `controller_xbox`, `controller_playstation`, and `controller_nintendo`.
 
-## Live `rebind_table` to `controller_diagram` Syncing
+## Live `rebind_table` and `slotControls` to `controller_diagram` Syncing
 
 Set `"rebindControlId"` on a `controller_diagram` control to the ID of a `rebind_table` control in the same manifest. Gate 1 (`tools/lint_manifest.py`) verifies that the referenced ID exists and has `"type": "rebind_table"`.
+
+You can also set `"slotControls"` on `controller_diagram` to map canonical gamepad slot names (`GamepadL2`, `GamepadL1`, `GamepadSelect`, `GamepadR2`, `GamepadR1`, `GamepadStart`, `GamepadL3`, `GamepadR3`, `GamepadNorth`, `GamepadWest`, `GamepadSouth`, `GamepadEast`, `GamepadDpadUp`, `GamepadDpadDown`, `GamepadDpadLeft`, `GamepadDpadRight`) to `choice` or `segmented` controls in the same manifest. At runtime, selected option labels populate diagram callouts after `rebindControlId` using the same slot mapping rules (direct override for shoulder/menu slots, append with `·` for stick clicks, and merged `Face`/`Dpad` summaries).
+
+Optional `"extraHints"` entries add wrapping dynamic hint lines above the menu navigation hint below the diagram. Each entry specifies `templateKey`, optional `layouts` (`["xbox" | "playstation" | "nintendo"]`), optional `visibleWhen` predicate, and optional `vars` mapping `{varName}` placeholders to control IDs whose resolved choice display label is substituted live.
 
 At runtime, `resolve_diagram_callouts` / `ResolveDiagramCallouts` maps canonical gamepad bindings to diagram slots automatically:
 
@@ -149,7 +153,9 @@ At runtime, `resolve_diagram_callouts` / `ResolveDiagramCallouts` maps canonical
 | `GamepadNorth` / `GamepadWest` / `GamepadSouth` / `GamepadEast` | `Face` (joined in N/W/S/E order) |
 | `GamepadDpadUp` / `Down` / `Left` / `Right` | `Dpad` (joined with `/`) |
 
-Whenever a player rebinds an action, applies a preset, or clicks Reset in the rebind dialog, the diagram callouts update live across all three OS shells. Static entries in `callouts` (such as `LeftStick` movement or `RightStick` camera look) remain visible as base labels.
+Whenever a player rebinds an action, changes a linked `slotControls` or `extraHints` control, applies a preset, or clicks Reset in the rebind dialog, the diagram callouts and dynamic hints update live across all three OS shells. Static entries in `callouts` (such as `LeftStick` movement or `RightStick` camera look) remain visible as base labels.
+
+On Windows, `ControllerDiagramControl` renders the extra hints and menu navigation hint in a wrapping label below the canvas and measures its height dynamically so wrapped lines never clip.
 
 Note: Set `"supportedTypes"` on `controller_diagram` only when restricting the diagram to a narrower subset of `capabilities.controller.supportedTypes`. Gate 1 rejects any entry not present in `capabilities.controller.supportedTypes`.
 
@@ -174,7 +180,7 @@ Psylaunch stores gamepad bindings using **positional canonical names** so saved 
 
 Because physical `A` sits on the East (right) face button and physical `B` sits on the South (bottom) face button on Nintendo controllers:
 
-- `"nintendoConfirmStyle": "east"` (default): physical `A` (East) confirms (`select`) and physical `B` (South) goes back (`back`) inside the launcher UI, matching Nintendo console conventions.
-- `"nintendoConfirmStyle": "south"`: physical `B` (South) confirms and physical `A` (East) goes back, matching Xbox/PlayStation positional muscle memory.
+- `"nintendoConfirmStyle": "east"` (default): physical `A` (East) confirms (`select`) and physical `B` (South) goes back (`back`) inside the launcher UI, matching Nintendo console conventions. Uses `ui.controller.hints_home_nintendo`, `ui.controller.hints_pages_nintendo`, and `ui.controller.diagram_hint_nintendo`.
+- `"nintendoConfirmStyle": "south"`: physical `B` (South) confirms and physical `A` (East) goes back, matching Xbox/PlayStation positional muscle memory. Uses `ui.controller.hints_home_nintendo_south`, `ui.controller.hints_pages_nintendo_south`, and `ui.controller.diagram_hint_nintendo_south`.
 
-On Linux, `/dev/input/js*` metadata is read via `JSIOCGBTNMAP` and `JSIOCGAXMAP` using positional `BTN_SOUTH` / `BTN_EAST` / `BTN_WEST` / `BTN_NORTH` codes (remember Linux defines `BTN_X == BTN_NORTH` and `BTN_Y == BTN_WEST`). On Windows, `ControllerHid.ParseNintendoReport` decodes both Bluetooth simple reports (`0x3F`) and full USB/BT reports (`0x30`), and `GamepadHid` sends a best-effort USB Switch Pro initialization handshake (`0x80 0x02`, `0x80 0x04`) when opening PID `0x2009` over USB. On macOS, `GCController` handles Xbox, PlayStation, and Nintendo Switch Pro / Joy-Con devices natively.
+On Linux, `/dev/input/js*` metadata is read via `JSIOCGBTNMAP` and `JSIOCGAXMAP` using positional `BTN_SOUTH` / `BTN_EAST` / `BTN_WEST` / `BTN_NORTH` codes (remember Linux defines `BTN_X == BTN_NORTH` and `BTN_Y == BTN_WEST`), and `/sys/class/input/js*/device/id/bustype` appends `(USB)` or `(Bluetooth)` when absent from the device name. On all three OSes, Bluetooth `"Wireless Controller"` names (when not containing `"xbox"` or `"microsoft"`) are detected as PlayStation controllers. On Windows, `ControllerHid.IsGamepadUsage` checks HID usage page `0x01` with usage `0x04` (joystick) or `0x05` (gamepad) so non-gamepad HID collections on composite pads are skipped and disposed instead of falling back to them, Sony (`0x054C`) paths are ordered before Nintendo (`0x057E`) paths, `ControllerHid.ParseNintendoReport` decodes Bluetooth simple reports (`0x3F`) and full USB/BT reports (`0x30`, `0x21`, `0x31`), and `GamepadHid` sends a best-effort USB Switch Pro initialization handshake (`0x80 0x02`, `0x80 0x04`) when opening PID `0x2009` over USB. On macOS, `GCController` handles Xbox, PlayStation, and Nintendo Switch Pro / Joy-Con devices natively.

@@ -235,6 +235,46 @@ class JsonSchemaTests(unittest.TestCase):
         bad_confirm["capabilities"]["controller"]["nintendoConfirmStyle"] = "west"
         self.assertFalse(launcher_validator.is_valid(bad_confirm))
 
+        # controller_diagram slotControls and extraHints
+        with_diag = json.loads(json.dumps(base_launcher))
+        diag_ctrl = None
+        for tab in with_diag["tabs"]:
+            for sec in tab.get("sections") or ():
+                for ctrl in sec["controls"]:
+                    if ctrl.get("type") == "controller_diagram":
+                        diag_ctrl = ctrl
+        self.assertIsNotNone(diag_ctrl)
+        diag_ctrl["slotControls"] = {
+            "GamepadL2": "prompt_icons",
+            "GamepadL3": "prompt_icons",
+            "GamepadSouth": "prompt_icons",
+        }
+        diag_ctrl["extraHints"] = [
+            {
+                "templateKey": "ui.controller.diagram_title",
+                "layouts": ["playstation"],
+                "visibleWhen": {"capability": "controller_playstation", "equals": True},
+                "vars": {"left": "prompt_icons"},
+            }
+        ]
+        launcher_validator.validate(with_diag)
+
+        bad_slot = json.loads(json.dumps(with_diag))
+        for tab in bad_slot["tabs"]:
+            for sec in tab.get("sections") or ():
+                for ctrl in sec["controls"]:
+                    if ctrl.get("type") == "controller_diagram":
+                        ctrl["slotControls"] = {"GamepadBogus": "prompt_icons"}
+        self.assertFalse(launcher_validator.is_valid(bad_slot))
+
+        bad_hint = json.loads(json.dumps(with_diag))
+        for tab in bad_hint["tabs"]:
+            for sec in tab.get("sections") or ():
+                for ctrl in sec["controls"]:
+                    if ctrl.get("type") == "controller_diagram":
+                        ctrl["extraHints"] = [{"layouts": ["playstation"]}]
+        self.assertFalse(launcher_validator.is_valid(bad_hint))
+
 
 if __name__ == "__main__":
     unittest.main()

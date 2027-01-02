@@ -46,6 +46,8 @@ class ControlBinding:
     supported_types: tuple[str, ...] = ()
     diagram_layout_fn: Callable[[], str] | None = None
     diagram_callouts_fn: Callable[[], dict[str, str]] | None = None
+    diagram_extra_hints_fn: Callable[[str], list[str]] | None = None
+    nintendo_confirm_east: bool = True
 
 
 class RenderedControl:
@@ -471,6 +473,8 @@ def build_control_widget(
             init_callouts,
             supported_layouts=supported_types,
             initial_layout=init_layout,
+            nintendo_confirm_east=binding.nintendo_confirm_east,
+            extra_hints_fn=binding.diagram_extra_hints_fn,
         )
         last_resolved_layout = [init_layout]
 
@@ -834,6 +838,19 @@ _ABS_HAT0X = 0x10
 _ABS_HAT0Y = 0x11
 
 
+def _read_js_transport(idx: int) -> str:
+    bus_path = Path(f"/sys/class/input/js{idx}/device/id/bustype")
+    try:
+        raw = bus_path.read_text(encoding="utf-8", errors="ignore").strip().lower()
+        if raw in ("0003", "3"):
+            return "USB"
+        if raw in ("0005", "5"):
+            return "Bluetooth"
+    except OSError:
+        pass
+    return ""
+
+
 def _read_js_metadata(fd: int, idx: int) -> tuple[str, int, list[int], list[int]]:
     import fcntl
 
@@ -844,6 +861,11 @@ def _read_js_metadata(fd: int, idx: int) -> tuple[str, int, list[int], list[int]
         name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
     except OSError:
         pass
+    transport = _read_js_transport(idx)
+    if name and transport:
+        low_name = name.lower()
+        if "usb" not in low_name and "bluetooth" not in low_name:
+            name = f"{name} ({transport})"
     vid = 0
     try:
         vid_path = Path(f"/sys/class/input/js{idx}/device/id/vendor")

@@ -98,8 +98,29 @@ public struct ControlSpec {
     public let rebindControlId: String?
     public let supportedTypes: [String]
     public let callouts: [String: String]
+    public let slotControls: [String: String]
+    public let extraHints: [DiagramHintSpec]
     public let linkKey: String?
     public let subtitlePreview: SubtitlePreviewSpec?
+}
+
+public struct DiagramHintSpec {
+    public let template: String
+    public let layouts: [String]
+    public let visibleWhen: [String: Any]?
+    public let vars: [String: String]
+
+    public init(
+        template: String,
+        layouts: [String] = [],
+        visibleWhen: [String: Any]? = nil,
+        vars: [String: String] = [:]
+    ) {
+        self.template = template
+        self.layouts = layouts
+        self.visibleWhen = visibleWhen
+        self.vars = vars
+    }
 }
 
 public struct SubtitlePreviewSpec {
@@ -774,6 +795,42 @@ public enum ManifestLoader {
                         }
                     }
 
+                    var slotControls: [String: String] = [:]
+                    if let rawSlotControls = merged["slotControls"] as? [String: Any] {
+                        for (sk, sv) in rawSlotControls {
+                            if let refId = sv as? String, !refId.isEmpty {
+                                slotControls[sk] = refId
+                            }
+                        }
+                    }
+
+                    var extraHints: [DiagramHintSpec] = []
+                    if let rawExtraHints = merged["extraHints"] as? [Any] {
+                        for item in rawExtraHints {
+                            guard let rawHint = item as? [String: Any] else { continue }
+                            let tmplKey = (rawHint["templateKey"] as? String) ?? ""
+                            let (tmplTxt, _) = stringEntry(tmplKey, strings: strings, stdStrings: stdStrings, allowStdFallback: allowStd)
+                            let layouts = ((rawHint["layouts"] as? [Any]) ?? []).compactMap {
+                                let s = String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                return ["xbox", "playstation", "nintendo"].contains(s) ? s : nil
+                            }
+                            var hVars: [String: String] = [:]
+                            if let rawVars = rawHint["vars"] as? [String: Any] {
+                                for (vk, vv) in rawVars {
+                                    if let vref = vv as? String, !vref.isEmpty {
+                                        hVars[vk] = vref
+                                    }
+                                }
+                            }
+                            extraHints.append(DiagramHintSpec(
+                                template: tmplTxt,
+                                layouts: layouts,
+                                visibleWhen: rawHint["visibleWhen"] as? [String: Any],
+                                vars: hVars
+                            ))
+                        }
+                    }
+
                     var resolvedBind: [String: Any]? = nil
                     if let bbp = merged["bindByPlatform"] as? [String: Any],
                        let platBind = bbp[platform] as? [String: Any] {
@@ -832,6 +889,8 @@ public enum ManifestLoader {
                             return ["xbox", "playstation", "nintendo"].contains(s) ? s : nil
                         },
                         callouts: callouts,
+                        slotControls: slotControls,
+                        extraHints: extraHints,
                         linkKey: linkKey,
                         subtitlePreview: subPreview
                     )

@@ -431,6 +431,8 @@ namespace Psylaunch.Shell
                         SupportedTypes = ctrl.Type == "controller_diagram" ? _session.ResolveDiagramSupportedTypes(ctrl) : null,
                         DiagramLayoutFn = ctrl.Type == "controller_diagram" ? (Func<string>)(() => _session.ResolveDiagramLayout(capturedCtrl)) : null,
                         DiagramCalloutsFn = ctrl.Type == "controller_diagram" ? (Func<Dictionary<string, string>>)(() => _session.ResolveDiagramCallouts(capturedCtrl)) : null,
+                        DiagramExtraHintsFn = ctrl.Type == "controller_diagram" ? (Func<string, List<string>>)(lay => _session.ResolveDiagramExtraHints(capturedCtrl, lay)) : null,
+                        NintendoConfirmEast = _manifest.NintendoConfirmEast,
                         Getter = () => _session.GetValue(capturedCtrl.Id),
                         Setter = v =>
                         {
@@ -1175,7 +1177,10 @@ namespace Psylaunch.Shell
             string detKey;
             if (_controllerStyle == "nintendo")
             {
-                key = _activePage == "home" ? "ui.controller.hints_home_nintendo" : "ui.controller.hints_pages_nintendo";
+                bool east = _manifest.NintendoConfirmEast;
+                key = _activePage == "home"
+                    ? (east ? "ui.controller.hints_home_nintendo" : "ui.controller.hints_home_nintendo_south")
+                    : (east ? "ui.controller.hints_pages_nintendo" : "ui.controller.hints_pages_nintendo_south");
                 detKey = "ui.controller.detected_nintendo";
             }
             else if (_controllerStyle == "playstation")

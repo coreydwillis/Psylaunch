@@ -48,8 +48,18 @@ namespace Psylaunch
         public string RebindControlId { get; set; }
         public List<string> SupportedTypes { get; set; }
         public Dictionary<string, string> Callouts { get; set; }
+        public Dictionary<string, string> SlotControls { get; set; }
+        public List<DiagramHintSpec> ExtraHints { get; set; }
         public string LinkKey { get; set; }
         public SubtitlePreviewSpec SubtitlePreview { get; set; }
+    }
+
+    public sealed class DiagramHintSpec
+    {
+        public string Template { get; set; }
+        public List<string> Layouts { get; set; }
+        public IDictionary<string, object> VisibleWhen { get; set; }
+        public Dictionary<string, string> Vars { get; set; }
     }
 
     public sealed class SubtitlePreviewSpec
@@ -1013,6 +1023,50 @@ namespace Psylaunch
                                 }
                             }
 
+                            var slotControls = new Dictionary<string, string>(StringComparer.Ordinal);
+                            var rawSlotControls = GetDict(merged, "slotControls");
+                            if (rawSlotControls != null)
+                            {
+                                foreach (var kv in rawSlotControls)
+                                {
+                                    string refId = kv.Value as string;
+                                    if (!string.IsNullOrEmpty(kv.Key) && !string.IsNullOrEmpty(refId))
+                                        slotControls[kv.Key] = refId;
+                                }
+                            }
+
+                            var extraHints = new List<DiagramHintSpec>();
+                            var rawExtraHints = GetList(merged, "extraHints");
+                            if (rawExtraHints != null)
+                            {
+                                foreach (var item in rawExtraHints)
+                                {
+                                    var rawHint = item as IDictionary<string, object>;
+                                    if (rawHint == null) continue;
+                                    string tmplKey = GetString(rawHint, "templateKey", "");
+                                    List<string> hkws;
+                                    string tmplTxt = StringEntry(tmplKey, strings, stdStrings, allowStd, out hkws);
+                                    var hVars = new Dictionary<string, string>(StringComparer.Ordinal);
+                                    var rawVars = GetDict(rawHint, "vars");
+                                    if (rawVars != null)
+                                    {
+                                        foreach (var vkv in rawVars)
+                                        {
+                                            string vref = vkv.Value as string;
+                                            if (!string.IsNullOrEmpty(vkv.Key) && !string.IsNullOrEmpty(vref))
+                                                hVars[vkv.Key] = vref;
+                                        }
+                                    }
+                                    extraHints.Add(new DiagramHintSpec
+                                    {
+                                        Template = tmplTxt,
+                                        Layouts = ParseControllerTypeList(GetList(rawHint, "layouts")),
+                                        VisibleWhen = GetDict(rawHint, "visibleWhen"),
+                                        Vars = hVars,
+                                    });
+                                }
+                            }
+
                             IDictionary<string, object> resolvedBind = null;
                             var bbp = GetDict(merged, "bindByPlatform");
                             if (bbp != null)
@@ -1073,6 +1127,8 @@ namespace Psylaunch
                                 RebindControlId = GetString(merged, "rebindControlId", null),
                                 SupportedTypes = ParseControllerTypeList(GetList(merged, "supportedTypes")),
                                 Callouts = callouts,
+                                SlotControls = slotControls,
+                                ExtraHints = extraHints,
                                 LinkKey = linkKey,
                                 SubtitlePreview = subPreview,
                             };

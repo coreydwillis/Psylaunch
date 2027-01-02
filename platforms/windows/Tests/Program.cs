@@ -1720,6 +1720,119 @@ namespace PsylaunchTests
                 Assert(cs.ResolveDiagramCallouts(diag)["L2"].Contains("Aim"), "restored callout");
             });
 
+            // HID usage filter & Switch 0x21/0x31 reports
+            Assert(ControllerHid.IsGamepadUsage(0x01, 0x05), "usage gamepad");
+            Assert(ControllerHid.IsGamepadUsage(0x01, 0x04), "usage joystick");
+            Assert(!ControllerHid.IsGamepadUsage(0x01, 0x02), "usage mouse rejected");
+            Assert(!ControllerHid.IsGamepadUsage(0x0C, 0x05), "usage consumer rejected");
+            var sw21 = new byte[] { 0x21, 0x00, 0x00, 0xC8, 0x0A, 0x82, 0x00, 0x08, 0x80 };
+            Assert(ControllerHid.ParseNintendoReport(sw21, sw21.Length, out r) && r.Style == "nintendo" && r.CanonicalButtons.Contains("GamepadEast"), "sw 0x21 parse");
+            var sw31 = new byte[] { 0x31, 0x00, 0x00, 0xC8, 0x0A, 0x82, 0x00, 0x08, 0x80 };
+            Assert(ControllerHid.ParseNintendoReport(sw31, sw31.Length, out r) && r.Style == "nintendo" && r.CanonicalButtons.Contains("GamepadEast"), "sw 0x31 parse");
+
+            // Wireless Controller detection (excluding xbox/microsoft)
+            Assert(ControllerNavProcessor.DetectControllerStyle("Wireless Controller") == "playstation", "bt wireless controller");
+            Assert(ControllerNavProcessor.DetectControllerStyle("wireless controller bt") == "playstation", "bt wireless controller lower");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Wireless Controller (Xbox)") == "xbox", "wireless xbox");
+            Assert(ControllerNavProcessor.DetectControllerStyle("Microsoft Wireless Controller") == "xbox", "wireless ms");
+
+            // slotControls callout resolution and extraHints filtering/substitution
+            WithTempDir(td =>
+            {
+                string src = Path.Combine(root, "tests", "fixtures", "mock-dcote");
+                string dst = Path.Combine(td, "slot_copy");
+                Directory.CreateDirectory(dst);
+                foreach (var f in Directory.GetFiles(src))
+                    File.Copy(f, Path.Combine(dst, Path.GetFileName(f)));
+                string lp = Path.Combine(dst, "launcher.json");
+                string sp = Path.Combine(dst, "strings.json");
+                var sdoc = MiniJson.Parse(File.ReadAllText(sp, Encoding.UTF8)) as Dictionary<string, object>;
+                ((Dictionary<string, object>)sdoc["strings"])["hint.touchpad"] = "Touchpad: {left} / {right}";
+                File.WriteAllText(sp, MiniJson.Write(sdoc, true), Encoding.UTF8);
+
+                var doc = MiniJson.Parse(File.ReadAllText(lp, Encoding.UTF8)) as Dictionary<string, object>;
+                var tabs = (IList<object>)doc["tabs"];
+                var firstTab = (Dictionary<string, object>)tabs[0];
+                var firstSec = (Dictionary<string, object>)((IList<object>)firstTab["sections"])[0];
+                var ctrls = (IList<object>)firstSec["controls"];
+                ctrls.Add(new Dictionary<string, object>
+                {
+                    { "id", "tp_mode" }, { "use", "std.controls.controller_touchpad_mode" }, { "default", "buttons" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launcher_json" }, { "key", "controller.tpMode" } } },
+                });
+                ctrls.Add(new Dictionary<string, object>
+                {
+                    { "id", "tp_left" }, { "use", "std.controls.controller_touchpad_left" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launcher_json" }, { "key", "controller.tpLeft" } } },
+                });
+                ctrls.Add(new Dictionary<string, object>
+                {
+                    { "id", "tp_right" }, { "use", "std.controls.controller_touchpad_right" },
+                    { "bind", new Dictionary<string, object> { { "driver", "launcher_json" }, { "key", "controller.tpRight" } } },
+                });
+                foreach (var tabObj in tabs)
+                {
+                    var tab = tabObj as Dictionary<string, object>;
+                    object secListObj;
+                    if (tab == null || !tab.TryGetValue("sections", out secListObj) || !(secListObj is IList<object>))
+                        continue;
+                    foreach (var secObj in (IList<object>)secListObj)
+                    {
+                        var sec = secObj as Dictionary<string, object>;
+                        foreach (var ctrlObj in (IList<object>)sec["controls"])
+                        {
+                            var ctrl = ctrlObj as Dictionary<string, object>;
+                            object useObj;
+                            ctrl.TryGetValue("use", out useObj);
+                            if (string.Equals(ctrl.ContainsKey("type") ? ctrl["type"] as string : null, "controller_diagram", StringComparison.Ordinal)
+                                || string.Equals(useObj as string, "std.controls.controller_diagram", StringComparison.Ordinal))
+                            {
+                                ctrl["slotControls"] = new Dictionary<string, object>
+                                {
+                                    { "GamepadL2", "tp_left" },
+                                    { "GamepadL3", "tp_right" },
+                                    { "GamepadSouth", "tp_left" },
+                                    { "GamepadDpadUp", "tp_right" },
+                                };
+                                ctrl["extraHints"] = new List<object>
+                                {
+                                    new Dictionary<string, object>
+                                    {
+                                        { "templateKey", "hint.touchpad" },
+                                        { "layouts", new List<object> { "playstation" } },
+                                        { "visibleWhen", new Dictionary<string, object> { { "setting", "tp_mode" }, { "equals", "buttons" } } },
+                                        { "vars", new Dictionary<string, object> { { "left", "tp_left" }, { "right", "tp_right" } } },
+                                    },
+                                };
+                            }
+                        }
+                    }
+                }
+                File.WriteAllText(lp, MiniJson.Write(doc, true), Encoding.UTF8);
+
+                var sm = ManifestLoader.Load(dst, "windows", "native", stdPath);
+                string dataDir = Path.Combine(td, "sdata");
+                string gameDir = Path.Combine(td, "sgame");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                var ss = new RuntimeSession(sm, dataDir, gameDir);
+                var sdiag = sm.ControlsById["controller_diagram"];
+                var sc = ss.ResolveDiagramCallouts(sdiag);
+                Assert(sc["L2"] == "Back / Share", "slotControls L2 override");
+                Assert(sc["LeftStick"].Contains("Move") && sc["LeftStick"].Contains("Start / Options"), "slotControls L3 append");
+                Assert(sc["Face"].Contains("Back / Share"), "slotControls Face");
+                Assert(sc["Dpad"].Contains("Start / Options"), "slotControls Dpad");
+                var psHints = ss.ResolveDiagramExtraHints(sdiag, "playstation");
+                Assert(psHints.Count == 1 && psHints[0] == "Touchpad: Back / Share / Start / Options", "extraHints ps initial");
+                Assert(ss.ResolveDiagramExtraHints(sdiag, "xbox").Count == 0, "extraHints xbox filtered");
+                ss.SetValue("tp_mode", "cursor");
+                Assert(ss.ResolveDiagramExtraHints(sdiag, "playstation").Count == 0, "extraHints predicate hidden");
+                ss.SetValue("tp_mode", "buttons");
+                ss.SetValue("tp_left", "north");
+                psHints = ss.ResolveDiagramExtraHints(sdiag, "playstation");
+                Assert(psHints.Count == 1 && psHints[0] == "Touchpad: Y / Triangle / Start / Options", "extraHints live var update");
+            });
+
             Console.WriteLine("PASS nintendo_and_controller_hid");
         }
 

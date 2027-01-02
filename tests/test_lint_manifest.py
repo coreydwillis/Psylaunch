@@ -478,6 +478,75 @@ class LintManifestTests(unittest.TestCase):
             self.assertTrue(any("recomp.nintendo" in e for e in errors), errors)
             self.assertTrue(any("supportedTypes" in e and "nintendo" in e for e in errors), errors)
 
+    def test_controller_diagram_slot_controls_and_extra_hints_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            s = json.loads((game / "strings.json").read_text(encoding="utf-8"))
+            s["strings"]["hint.touchpad"] = "Touchpad: {left} / {right}"
+            (game / "strings.json").write_text(json.dumps(s), encoding="utf-8")
+            m["tabs"][1]["sections"][0]["controls"].append(
+                {
+                    "id": "tp_left",
+                    "use": "std.controls.controller_touchpad_left",
+                    "bind": {"driver": "launcher_json", "key": "controller.tpLeft"},
+                }
+            )
+            m["tabs"][1]["sections"][0]["controls"].append(
+                {
+                    "id": "tp_right",
+                    "use": "std.controls.controller_touchpad_right",
+                    "bind": {"driver": "launcher_json", "key": "controller.tpRight"},
+                }
+            )
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "controller_diagram":
+                            ctrl.pop("type", None)
+                            ctrl["use"] = "std.controls.controller_diagram"
+                            ctrl["slotControls"] = {"GamepadL2": "tp_left", "GamepadR2": "tp_right"}
+                            ctrl["extraHints"] = [
+                                {
+                                    "templateKey": "hint.touchpad",
+                                    "layouts": ["playstation"],
+                                    "visibleWhen": {"setting": "tp_left", "notEquals": "none"},
+                                    "vars": {"left": "tp_left", "right": "tp_right"},
+                                }
+                            ]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertEqual(errors, [], errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "controller_diagram":
+                            ctrl["slotControls"] = {
+                                "GamepadFake": "prompt_icons",
+                                "GamepadL1": "vsync",
+                                "GamepadR1": "missing_ctrl",
+                            }
+                            ctrl["extraHints"] = [
+                                {
+                                    "templateKey": "missing.hint.key",
+                                    "layouts": ["playstation", "playstation", "atari"],
+                                    "vars": {"left": "ghost_var"},
+                                }
+                            ]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("GamepadFake" in e for e in errors), errors)
+            self.assertTrue(any("choice or segmented" in e for e in errors), errors)
+            self.assertTrue(any("missing_ctrl" in e for e in errors), errors)
+            self.assertTrue(any("missing.hint.key" in e for e in errors), errors)
+            self.assertTrue(any("duplicate controller type" in e for e in errors), errors)
+            self.assertTrue(any("atari" in e for e in errors), errors)
+            self.assertTrue(any("ghost_var" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

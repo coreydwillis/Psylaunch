@@ -1240,6 +1240,88 @@ final class GoldenContractTests: XCTestCase {
             _ = try cs.restoreTabDefaults("mouse_keyboard")
             XCTAssertTrue((cs.resolveDiagramCallouts(diag)["L2"] ?? "").contains("Aim"))
         }
+
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Wireless Controller"), "playstation")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "wireless controller bt"), "playstation")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Wireless Controller (Xbox)"), "xbox")
+        XCTAssertEqual(ControllerNavProcessor.detectControllerStyle(name: "Microsoft Wireless Controller"), "xbox")
+
+        try withTempDir { td in
+            let slotCopy = td.appendingPathComponent("slot_copy")
+            try FileManager.default.copyItem(at: mockDcoteDir, to: slotCopy)
+            let lp = slotCopy.appendingPathComponent("launcher.json")
+            let sp = slotCopy.appendingPathComponent("strings.json")
+            var sdoc = try JSONSerialization.jsonObject(with: Data(contentsOf: sp)) as! [String: Any]
+            var sMap = sdoc["strings"] as! [String: Any]
+            sMap["hint.touchpad"] = "Touchpad: {left} / {right}"
+            sdoc["strings"] = sMap
+            try JSONSerialization.data(withJSONObject: sdoc, options: [.prettyPrinted]).write(to: sp)
+
+            var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: lp)) as! [String: Any]
+            var tabs = doc["tabs"] as! [[String: Any]]
+            var t0Sections = tabs[0]["sections"] as! [[String: Any]]
+            var t0Ctrls = t0Sections[0]["controls"] as! [[String: Any]]
+            t0Ctrls.append([
+                "id": "tp_mode", "use": "std.controls.controller_touchpad_mode", "default": "buttons",
+                "bind": ["driver": "launcher_json", "key": "controller.tpMode"],
+            ])
+            t0Ctrls.append([
+                "id": "tp_left", "use": "std.controls.controller_touchpad_left",
+                "bind": ["driver": "launcher_json", "key": "controller.tpLeft"],
+            ])
+            t0Ctrls.append([
+                "id": "tp_right", "use": "std.controls.controller_touchpad_right",
+                "bind": ["driver": "launcher_json", "key": "controller.tpRight"],
+            ])
+            t0Sections[0]["controls"] = t0Ctrls
+            tabs[0]["sections"] = t0Sections
+            for ti in 0..<tabs.count {
+                guard var sections = tabs[ti]["sections"] as? [[String: Any]] else { continue }
+                for si in 0..<sections.count {
+                    var controls = sections[si]["controls"] as! [[String: Any]]
+                    for ci in 0..<controls.count {
+                        if (controls[ci]["type"] as? String) == "controller_diagram" || (controls[ci]["use"] as? String) == "std.controls.controller_diagram" {
+                            controls[ci]["slotControls"] = [
+                                "GamepadL2": "tp_left",
+                                "GamepadL3": "tp_right",
+                                "GamepadSouth": "tp_left",
+                                "GamepadDpadUp": "tp_right",
+                            ]
+                            controls[ci]["extraHints"] = [[
+                                "templateKey": "hint.touchpad",
+                                "layouts": ["playstation"],
+                                "visibleWhen": ["setting": "tp_mode", "equals": "buttons"],
+                                "vars": ["left": "tp_left", "right": "tp_right"],
+                            ]]
+                        }
+                    }
+                    sections[si]["controls"] = controls
+                }
+                tabs[ti]["sections"] = sections
+            }
+            doc["tabs"] = tabs
+            try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted]).write(to: lp)
+
+            let sm = try ManifestLoader.load(manifestDir: slotCopy, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let dataDir = td.appendingPathComponent("sdata")
+            let gameDir = td.appendingPathComponent("sgame")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let ss = try RuntimeSession(manifest: sm, dataDir: dataDir, gameDir: gameDir)
+            let sdiag = try XCTUnwrap(sm.controlsById["controller_diagram"])
+            let sc = ss.resolveDiagramCallouts(sdiag)
+            XCTAssertEqual(sc["L2"], "Back / Share")
+            XCTAssertTrue((sc["LeftStick"] ?? "").contains("Move") && (sc["LeftStick"] ?? "").contains("Start / Options"))
+            XCTAssertTrue((sc["Face"] ?? "").contains("Back / Share"))
+            XCTAssertTrue((sc["Dpad"] ?? "").contains("Start / Options"))
+            XCTAssertEqual(ss.resolveDiagramExtraHints(sdiag, layout: "playstation"), ["Touchpad: Back / Share / Start / Options"])
+            XCTAssertEqual(ss.resolveDiagramExtraHints(sdiag, layout: "xbox"), [])
+            try ss.setValue("tp_mode", value: "cursor")
+            XCTAssertEqual(ss.resolveDiagramExtraHints(sdiag, layout: "playstation"), [])
+            try ss.setValue("tp_mode", value: "buttons")
+            try ss.setValue("tp_left", value: "north")
+            XCTAssertEqual(ss.resolveDiagramExtraHints(sdiag, layout: "playstation"), ["Touchpad: Y / Triangle / Start / Options"])
+        }
     }
 
     func testWave1AuditRegressions() throws {

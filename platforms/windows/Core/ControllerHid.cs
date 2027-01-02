@@ -80,6 +80,11 @@ namespace Psylaunch
                 || pid == 0x200E || pid == 0x2017 || pid == 0x2019;
         }
 
+        public static bool IsGamepadUsage(ushort usagePage, ushort usage)
+        {
+            return usagePage == 0x01 && (usage == 0x04 || usage == 0x05);
+        }
+
         public static string NintendoDeviceName(string path)
         {
             if (string.IsNullOrEmpty(path)) return "Nintendo Controller";
@@ -217,10 +222,10 @@ namespace Psylaunch
                 return true;
             }
 
-            // Full USB/Bluetooth standard input report 0x30:
+            // Full USB/Bluetooth standard input report 0x30 (plus 0x21 subcommand reply and 0x31 NFC/IR mode):
             // [3]=right (Y,X,B,A,SR,SL,R,ZR), [4]=shared (Minus,Plus,RStick,LStick,Home,Capture),
             // [5]=left (Down,Up,Right,Left,SR,SL,L,ZL), [6..8]=12-bit packed left stick (Y inverted relative to screen down)
-            if (buf[0] == 0x30 && len >= 9)
+            if ((buf[0] == 0x30 || buf[0] == 0x21 || buf[0] == 0x31) && len >= 9)
             {
                 byte br = buf[3];
                 byte bs = buf[4];

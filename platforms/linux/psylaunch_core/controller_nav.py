@@ -32,7 +32,10 @@ def detect_controller_style(name: str = "", vendor_id: int = 0) -> str:
     low = (name or "").lower()
     if "xbox" not in low and any(tok in low for tok in ("nintendo", "switch pro", "pro controller", "joy-con", "joycon", "horipad s")):
         return "nintendo"
-    if any(tok in low for tok in ("dualsense", "dualshock", "playstation", "sony", "ps4", "ps5")):
+    if "xbox" not in low and "microsoft" not in low and (
+        any(tok in low for tok in ("dualsense", "dualshock", "playstation", "sony", "ps4", "ps5"))
+        or low.startswith("wireless controller")
+    ):
         return "playstation"
     return "xbox"
 

@@ -18,11 +18,12 @@ _LAYOUT_LABEL_KEYS = {
     "nintendo": "ui.controller.layout_nintendo",
 }
 
-_HINT_KEYS = {
-    "xbox": "ui.controller.diagram_hint_xbox",
-    "playstation": "ui.controller.diagram_hint_ps",
-    "nintendo": "ui.controller.diagram_hint_nintendo",
-}
+def _hint_key(layout: str, nintendo_confirm_east: bool) -> str:
+    if layout == "playstation":
+        return "ui.controller.diagram_hint_ps"
+    if layout == "nintendo":
+        return "ui.controller.diagram_hint_nintendo" if nintendo_confirm_east else "ui.controller.diagram_hint_nintendo_south"
+    return "ui.controller.diagram_hint_xbox"
 
 
 def _normalize_layouts(supported_layouts: Sequence[str] | None) -> list[str]:
@@ -149,11 +150,13 @@ def build_controller_diagram_widget(
     callouts: dict[str, str] | None = None,
     supported_layouts: Sequence[str] | None = None,
     initial_layout: str = "xbox",
+    nintendo_confirm_east: bool = True,
+    extra_hints_fn: Callable[[str], list[str]] | None = None,
 ) -> tuple[Gtk.Widget, Gtk.Widget, Callable[[str | None, dict[str, str] | None], None]]:
     layouts = _normalize_layouts(supported_layouts)
     init_low = str(initial_layout or "").strip().lower()
     active_layout = init_low if init_low in layouts else layouts[0]
-    state: dict[str, Any] = {"layout": active_layout, "syncing": False}
+    state: dict[str, Any] = {"layout": active_layout, "syncing": False, "extra_hints": []}
     callout_map = dict(callouts or {})
 
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -190,7 +193,12 @@ def build_controller_diagram_widget(
     area.set_hexpand(True)
     area.set_focusable(len(layouts) <= 1)
 
-    hint_lbl = Gtk.Label(xalign=0.5, wrap=True, margin_start=12, margin_end=12, margin_bottom=10)
+    extra_hints_lbl = Gtk.Label(xalign=0.5, justify=Gtk.Justification.CENTER, wrap=True, margin_start=12, margin_end=12)
+    extra_hints_lbl.add_css_class("caption")
+    extra_hints_lbl.add_css_class("dim-label")
+    extra_hints_lbl.set_visible(False)
+
+    hint_lbl = Gtk.Label(xalign=0.5, justify=Gtk.Justification.CENTER, wrap=True, margin_start=12, margin_end=12, margin_bottom=10)
     hint_lbl.add_css_class("caption")
     hint_lbl.add_css_class("dim-label")
 
@@ -647,10 +655,19 @@ def build_controller_diagram_widget(
         for anchor, ly, lbl, sub in right_items:
             draw_callout(anchor, right_x, ly, False, lbl, sub)
 
+    def _compute_extra_hints(lay: str) -> list[str]:
+        if extra_hints_fn is None:
+            return []
+        return [str(line) for line in (extra_hints_fn(lay) or []) if str(line).strip()]
+
     def _update_meta() -> None:
         lay = state["layout"]
         layout_lbl = ui[_LAYOUT_LABEL_KEYS[lay]]
-        hint_lbl.set_label(ui[_HINT_KEYS[lay]])
+        extra_lines = _compute_extra_hints(lay)
+        state["extra_hints"] = extra_lines
+        extra_hints_lbl.set_label("\n".join(extra_lines))
+        extra_hints_lbl.set_visible(bool(extra_lines))
+        hint_lbl.set_label(ui[_hint_key(lay, nintendo_confirm_east)])
         skeys = _slot_keys(lay)
         parts = [
             f"{ui[skeys['L2']]} {callout_map.get('L2', '')}".strip(),
@@ -672,6 +689,7 @@ def build_controller_diagram_widget(
     area.set_draw_func(_draw)
     _update_meta()
     outer.append(area)
+    outer.append(extra_hints_lbl)
     outer.append(hint_lbl)
 
     dark_handler_id = style_mgr.connect("notify::dark", lambda *_args: area.queue_draw())
@@ -708,8 +726,10 @@ def build_controller_diagram_widget(
                 callout_map.clear()
                 callout_map.update(nxt)
                 changed = True
-        if changed:
+        extra_changed = _compute_extra_hints(state["layout"]) != state["extra_hints"]
+        if changed or extra_changed:
             _update_meta()
+        if changed:
             area.queue_draw()
 
     focus_w: Gtk.Widget = first_btn if (len(layouts) > 1 and first_btn is not None) else area

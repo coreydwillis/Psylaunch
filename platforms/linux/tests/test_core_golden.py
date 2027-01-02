@@ -902,6 +902,82 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             cs.restore_tab_defaults("mouse_keyboard") if cm.tab_by_id("mouse_keyboard") else None
             self.assertIn("Aim", cs.resolve_diagram_callouts(cdiag).get("L2", ""))
 
+        # Wireless Controller detection (excluding xbox/microsoft)
+        from psylaunch_core.controller_nav import detect_controller_style
+
+        self.assertEqual(detect_controller_style("Wireless Controller"), "playstation")
+        self.assertEqual(detect_controller_style("wireless controller bt"), "playstation")
+        self.assertEqual(detect_controller_style("Wireless Controller (Xbox)"), "xbox")
+        self.assertEqual(detect_controller_style("Microsoft Wireless Controller"), "xbox")
+
+        # slotControls callout resolution and extraHints filtering/substitution
+        with tempfile.TemporaryDirectory() as td:
+            import shutil
+
+            game = Path(td) / "game_slots"
+            shutil.copytree(ROOT / "tests" / "fixtures" / "mock-dcote", game)
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            s = json.loads((game / "strings.json").read_text(encoding="utf-8"))
+            s["strings"]["hint.touchpad"] = "Touchpad: {left} / {right}"
+            (game / "strings.json").write_text(json.dumps(s), encoding="utf-8")
+            m["tabs"][0]["sections"][0]["controls"].extend([
+                {
+                    "id": "tp_mode",
+                    "use": "std.controls.controller_touchpad_mode",
+                    "default": "buttons",
+                    "bind": {"driver": "launcher_json", "key": "controller.tpMode"},
+                },
+                {
+                    "id": "tp_left",
+                    "use": "std.controls.controller_touchpad_left",
+                    "bind": {"driver": "launcher_json", "key": "controller.tpLeft"},
+                },
+                {
+                    "id": "tp_right",
+                    "use": "std.controls.controller_touchpad_right",
+                    "bind": {"driver": "launcher_json", "key": "controller.tpRight"},
+                },
+            ])
+            for tab in m["tabs"]:
+                for sec in tab.get("sections") or ():
+                    for ctrl in sec["controls"]:
+                        if ctrl.get("type") == "controller_diagram" or ctrl.get("use") == "std.controls.controller_diagram":
+                            ctrl["slotControls"] = {
+                                "GamepadL2": "tp_left",
+                                "GamepadL3": "tp_right",
+                                "GamepadSouth": "tp_left",
+                                "GamepadDpadUp": "tp_right",
+                            }
+                            ctrl["extraHints"] = [
+                                {
+                                    "templateKey": "hint.touchpad",
+                                    "layouts": ["playstation"],
+                                    "visibleWhen": {"setting": "tp_mode", "equals": "buttons"},
+                                    "vars": {"left": "tp_left", "right": "tp_right"},
+                                }
+                            ]
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            sm = load_manifest(game, platform="linux", environment="native")
+            data_dir = Path(td) / "sdata"
+            game_dir = Path(td) / "sgame"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            ss = RuntimeSession(sm, data_dir, game_dir)
+            sdiag = sm.controls_by_id["controller_diagram"]
+            sc = ss.resolve_diagram_callouts(sdiag)
+            self.assertEqual(sc.get("L2"), "Back / Share")
+            self.assertIn("Move", sc.get("LeftStick", ""))
+            self.assertIn("Start / Options", sc.get("LeftStick", ""))
+            self.assertIn("Back / Share", sc.get("Face", ""))
+            self.assertIn("Start / Options", sc.get("Dpad", ""))
+            self.assertEqual(ss.resolve_diagram_extra_hints(sdiag, "playstation"), ["Touchpad: Back / Share / Start / Options"])
+            self.assertEqual(ss.resolve_diagram_extra_hints(sdiag, "xbox"), [])
+            ss.set_value("tp_mode", "cursor")
+            self.assertEqual(ss.resolve_diagram_extra_hints(sdiag, "playstation"), [])
+            ss.set_value("tp_mode", "buttons")
+            ss.set_value("tp_left", "north")
+            self.assertEqual(ss.resolve_diagram_extra_hints(sdiag, "playstation"), ["Touchpad: Y / Triangle / Start / Options"])
+
     def test_psynet_protocol_and_client(self) -> None:
         import socket
         import threading

@@ -294,6 +294,9 @@ public enum SnapshotManager {
         let fm = FileManager.default
         let sid = try validateSnapshotId(snapshotId)
         let root = snapshotsRoot(dataDir: dataDir)
+        if isSymlink(root) {
+            throw ManifestError("Refusing to restore from symlinked snapshots directory")
+        }
         let snapDir = root.appendingPathComponent(sid, isDirectory: true)
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: snapDir.path, isDirectory: &isDir), isDir.boolValue else {

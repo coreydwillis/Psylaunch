@@ -3558,6 +3558,19 @@ namespace PsylaunchTests
                 try { SnapshotManager.CreateSnapshot(mNoSnap, Path.Combine(td, "no_snap_data"), session.ResolveBaseDir); }
                 catch (ManifestException) { noSnapThrew = true; }
                 Assert(noSnapThrew, "disabled snapshots capability rejected");
+
+#if NET8_0_OR_GREATER
+                if (canSymlink)
+                {
+                    string symData = Path.Combine(td, "sym_data");
+                    Directory.CreateDirectory(symData);
+                    Directory.CreateSymbolicLink(Path.Combine(symData, "snapshots"), Path.Combine(dataDir, "snapshots"));
+                    bool symRootThrew = false;
+                    try { SnapshotManager.RestoreSnapshot(symData, s2.Id, session.ResolveBaseDir); }
+                    catch (ManifestException) { symRootThrew = true; }
+                    Assert(symRootThrew, "symlinked snapshots root rejected");
+                }
+#endif
             }
             finally { try { Directory.Delete(td, true); } catch { } }
         }

@@ -2416,6 +2416,12 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 create_snapshot(m_no_snap, base / "no_snap_data", session.resolve_base_dir)
 
+            sym_data = base / "sym_data"
+            sym_data.mkdir()
+            (sym_data / "snapshots").symlink_to(data_dir / "snapshots")
+            with self.assertRaises(ManifestError):
+                restore_snapshot(sym_data, snap2.id, session.resolve_base_dir)
+
             # HKLM legacy import failure must not abort startup or mark import complete
             raw_hklm = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
             raw_hklm["tabs"][-1]["sections"][0]["controls"][0]["bind"]["hive"] = "HKLM"

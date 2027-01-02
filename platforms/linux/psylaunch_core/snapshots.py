@@ -302,6 +302,8 @@ def restore_snapshot(
     """Verify SHA-256 digests and safely restore all files from a snapshot with rollback on failure."""
     sid = _validate_snapshot_id(snapshot_id)
     root = snapshots_root(data_dir)
+    if root.is_symlink():
+        raise ManifestError("Refusing to restore from symlinked snapshots directory")
     snap_dir = root / sid
     if not snap_dir.is_dir() or snap_dir.is_symlink():
         raise FileNotFoundError(f"Snapshot not found: {sid}")

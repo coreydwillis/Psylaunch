@@ -2826,5 +2826,10 @@ final class GoldenContractTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: rawNoSnap, options: [.sortedKeys]).write(to: noSnapDir.appendingPathComponent("launcher.json"))
         let mNoSnap = try ManifestLoader.load(manifestDir: noSnapDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
         XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: mNoSnap, dataDir: tmp.appendingPathComponent("no_snap_data"), resolveBase: session.resolveBaseDir))
+
+        let symData = tmp.appendingPathComponent("sym_data", isDirectory: true)
+        try fm.createDirectory(at: symData, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symData.appendingPathComponent("snapshots"), withDestinationURL: dataDir.appendingPathComponent("snapshots"))
+        XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: symData, snapshotId: s2.id, resolveBase: session.resolveBaseDir))
     }
 }

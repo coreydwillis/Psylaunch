@@ -347,6 +347,8 @@ namespace Psylaunch
         {
             string sid = ValidateSnapshotId(snapshotId);
             string root = SnapshotsRoot(dataDir);
+            if ((Directory.Exists(root) || File.Exists(root)) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                throw new ManifestException("Refusing to restore from reparse snapshots directory");
             string snapDir = Path.Combine(root, sid);
             if (!Directory.Exists(snapDir) || (File.GetAttributes(snapDir) & FileAttributes.ReparsePoint) != 0)
                 throw new FileNotFoundException("Snapshot not found: " + sid);

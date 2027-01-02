@@ -98,7 +98,8 @@ public enum SnapshotManager {
                       let base = r["base"] as? String, !base.isEmpty,
                       let tpath = r["targetPath"] as? String, !tpath.isEmpty,
                       let rel = r["relPath"] as? String, !rel.isEmpty,
-                      let sha = r["sha256"] as? String, !sha.isEmpty else { continue }
+                      let sha = r["sha256"] as? String, !sha.isEmpty,
+                      idRegex.firstMatch(in: tid, range: NSRange(location: 0, length: tid.utf16.count)) != nil else { continue }
                 entries.append(SnapshotEntry(
                     targetId: tid,
                     base: base,
@@ -182,6 +183,10 @@ public enum SnapshotManager {
         var entries: [SnapshotEntry] = []
 
         func captureFile(targetId: String, base: String, targetPath: String, baseRoot: URL, srcFile: URL, relPosix: String, isFile: Bool) throws {
+            let tidRange = NSRange(location: 0, length: targetId.utf16.count)
+            guard idRegex.firstMatch(in: targetId, range: tidRange) != nil else {
+                throw ManifestError("Unsafe snapshot target id: \(targetId)")
+            }
             if hasSymlinkAncestor(root: baseRoot, candidate: srcFile) {
                 throw ManifestError("Refusing to snapshot symlinked path: \(srcFile.lastPathComponent)")
             }
@@ -216,6 +221,9 @@ public enum SnapshotManager {
                 let tpath = ((tgt["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let optional = JsonValues.asBool(tgt["optional"]) ?? true
                 if tid.isEmpty || base.isEmpty || tpath.isEmpty || isUnsafeRel(tpath) { continue }
+                if idRegex.firstMatch(in: tid, range: NSRange(location: 0, length: tid.utf16.count)) == nil {
+                    throw ManifestError("Unsafe snapshot target id: \(tid)")
+                }
                 let baseRoot = try resolveBase(base)
                 let resolved = try ManifestLoader.resolveSafePath(baseDir: baseRoot, relPath: tpath, fieldName: "snapshots.targets.\(tid)")
                 var isDir: ObjCBool = false

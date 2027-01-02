@@ -3580,6 +3580,23 @@ namespace PsylaunchTests
                     Assert(symRootThrew, "symlinked snapshots root rejected");
                 }
 #endif
+                var rawBadTid = MiniJson.Parse(MiniJson.Write(rawM, false)) as Dictionary<string, object>;
+                var btCaps = rawBadTid["capabilities"] as Dictionary<string, object>;
+                var btSnap = btCaps["snapshots"] as Dictionary<string, object>;
+                btSnap["targets"] = new List<object>
+                {
+                    new Dictionary<string, object>(StringComparer.Ordinal) { { "id", "../escape" }, { "labelKey", "ui.snapshots.title" }, { "base", "documents" }, { "path", "demo.ini" }, { "optional", true } }
+                };
+                string badTidDir = Path.Combine(td, "bad_tid_manifest");
+                Directory.CreateDirectory(badTidDir);
+                foreach (string fn in Directory.GetFiles(manifestDir))
+                    File.Copy(fn, Path.Combine(badTidDir, Path.GetFileName(fn)), true);
+                File.WriteAllText(Path.Combine(badTidDir, "launcher.json"), MiniJson.Write(rawBadTid, true), System.Text.Encoding.UTF8);
+                var mBadTid = ManifestLoader.Load(badTidDir, "windows", "native", stdPath);
+                bool badTidThrew = false;
+                try { SnapshotManager.CreateSnapshot(mBadTid, Path.Combine(td, "bad_tid_data"), session.ResolveBaseDir); }
+                catch (ManifestException) { badTidThrew = true; }
+                Assert(badTidThrew, "unsafe snapshot target id rejected");
             }
             finally { try { Directory.Delete(td, true); } catch { } }
         }

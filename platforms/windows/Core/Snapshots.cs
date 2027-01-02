@@ -141,7 +141,7 @@ namespace Psylaunch
                     string tp = d.TryGetValue("targetPath", out tpO) && tpO is string ? (string)tpO : "";
                     string rp = d.TryGetValue("relPath", out rpO) && rpO is string ? (string)rpO : "";
                     string sh = d.TryGetValue("sha256", out shO) && shO is string ? ((string)shO).ToLowerInvariant() : "";
-                    if (tid.Length == 0 || b.Length == 0 || tp.Length == 0 || rp.Length == 0 || sh.Length == 0) continue;
+                    if (tid.Length == 0 || !IdRegex.IsMatch(tid) || b.Length == 0 || tp.Length == 0 || rp.Length == 0 || sh.Length == 0) continue;
                     long sz = d.TryGetValue("size", out szO) && MiniJson.IsNumber(szO) ? Convert.ToInt64(szO, CultureInfo.InvariantCulture) : 0L;
                     bool isFile = d.TryGetValue("isFile", out isFileO) && isFileO is bool && (bool)isFileO;
                     info.Entries.Add(new SnapshotEntry { TargetId = tid, Base = b, TargetPath = tp, RelPath = rp, Size = sz, Sha256 = sh, IsFile = isFile });
@@ -213,6 +213,8 @@ namespace Psylaunch
 
             Action<string, string, string, string, string, string, bool> captureFile = (tid, bName, tPath, bRoot, srcFile, relPosix, isFile) =>
             {
+                if (!IdRegex.IsMatch(tid))
+                    throw new ManifestException("Unsafe snapshot target id: " + tid);
                 if (HasReparseAncestor(bRoot, srcFile))
                     throw new ManifestException("Refusing to snapshot reparse point: " + Path.GetFileName(srcFile));
                 if (IsUnsafeRel(relPosix))
@@ -254,6 +256,8 @@ namespace Psylaunch
                         string tPath = tgt.TryGetValue("path", out pO) && pO is string ? ((string)pO).Trim() : "";
                         bool optional = !(tgt.TryGetValue("optional", out optO) && optO is bool && !(bool)optO);
                         if (tid.Length == 0 || bName.Length == 0 || tPath.Length == 0 || IsUnsafeRel(tPath)) continue;
+                        if (!IdRegex.IsMatch(tid))
+                            throw new ManifestException("Unsafe snapshot target id: " + tid);
                         string bRoot = resolveBase(bName);
                         string resolved = ManifestLoader.ResolveSafePath(bRoot, tPath, "snapshots.targets." + tid);
                         bool existsFile = File.Exists(resolved);

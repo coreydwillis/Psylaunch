@@ -105,7 +105,7 @@ def _parse_snapshot_doc(doc: dict[str, Any]) -> SnapshotInfo | None:
         tpath = str(raw.get("targetPath") or "")
         rel = str(raw.get("relPath") or "")
         sha = str(raw.get("sha256") or "")
-        if not tid or not base or not tpath or not rel or not sha:
+        if not tid or not base or not tpath or not rel or not sha or not SNAPSHOT_ID_RE.match(tid):
             continue
         entries.append(
             SnapshotEntry(
@@ -198,6 +198,8 @@ def create_snapshot(
     entries: list[SnapshotEntry] = []
 
     def _capture_file(target_id: str, base: str, target_path: str, base_root: Path, src_file: Path, rel_posix: str, is_file: bool) -> None:
+        if not SNAPSHOT_ID_RE.match(target_id):
+            raise ManifestError(f"Unsafe snapshot target id: {target_id!r}")
         if src_file.is_symlink() or _has_symlink_ancestor(base_root, src_file):
             raise ManifestError(f"Refusing to snapshot symlinked path: {src_file.name}")
         if _is_unsafe_rel(rel_posix):
@@ -239,6 +241,8 @@ def create_snapshot(
             optional = raw_tgt.get("optional", True) is not False
             if not tid or not base or not tpath or _is_unsafe_rel(tpath):
                 continue
+            if not SNAPSHOT_ID_RE.match(tid):
+                raise ManifestError(f"Unsafe snapshot target id: {tid!r}")
             base_root = resolve_base_fn(base)
             resolved = resolve_safe_path(base_root, tpath, f"snapshots.targets.{tid}")
             if not resolved.exists():

@@ -2834,5 +2834,17 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: m2, dataDir: symData, resolveBase: session.resolveBaseDir))
         XCTAssertThrowsError(try SnapshotManager.deleteSnapshot(dataDir: symData, snapshotId: s2.id))
         XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: symData, snapshotId: s2.id, resolveBase: session.resolveBaseDir))
+
+        var rawBadTid = rawM
+        var btCaps = (rawBadTid["capabilities"] as? [String: Any]) ?? [:]
+        var btSnap = (btCaps["snapshots"] as? [String: Any]) ?? [:]
+        btSnap["targets"] = [["id": "../escape", "labelKey": "ui.snapshots.title", "base": "documents", "path": "demo.ini", "optional": true]]
+        btCaps["snapshots"] = btSnap
+        rawBadTid["capabilities"] = btCaps
+        let badTidDir = tmp.appendingPathComponent("bad_tid_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: badTidDir)
+        try JSONSerialization.data(withJSONObject: rawBadTid, options: [.sortedKeys]).write(to: badTidDir.appendingPathComponent("launcher.json"))
+        let mBadTid = try ManifestLoader.load(manifestDir: badTidDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: mBadTid, dataDir: tmp.appendingPathComponent("bad_tid_data"), resolveBase: session.resolveBaseDir))
     }
 }

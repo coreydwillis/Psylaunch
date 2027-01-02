@@ -2427,6 +2427,18 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 restore_snapshot(sym_data, snap2.id, session.resolve_base_dir)
 
+            # Unsafe target id must be rejected before staging
+            raw_bad_tid = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_bad_tid["capabilities"]["snapshots"]["targets"] = [
+                {"id": "../escape", "labelKey": "ui.snapshots.title", "base": "documents", "path": "demo.ini", "optional": True}
+            ]
+            bad_tid_dir = base / "bad_tid_manifest"
+            shutil.copytree(manifest_dir, bad_tid_dir)
+            (bad_tid_dir / "launcher.json").write_text(json.dumps(raw_bad_tid), encoding="utf-8")
+            m_bad_tid = load_manifest(bad_tid_dir, platform="linux", environment="native")
+            with self.assertRaises(ManifestError):
+                create_snapshot(m_bad_tid, base / "bad_tid_data", session.resolve_base_dir)
+
             # HKLM legacy import failure must not abort startup or mark import complete
             raw_hklm = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
             raw_hklm["tabs"][-1]["sections"][0]["controls"][0]["bind"]["hive"] = "HKLM"

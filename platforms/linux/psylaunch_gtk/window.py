@@ -29,6 +29,7 @@ from psylaunch_core import (  # noqa: E402
     FlatpakNoUpdateError,
     GameAdapterRunner,
     InstallerCanceledError,
+    LanBeaconScanner,
     PreparationCoordinator,
     PsyNetClient,
     PsyNetFiles,
@@ -43,8 +44,10 @@ from psylaunch_core import (  # noqa: E402
     build_join_session_payload,
     build_ui_tree,
     check_for_updates_detailed,
+    check_udp_port_available,
     compute_players_online,
     detect_install_mode,
+    detect_lan_ip,
     discover_game_installs,
     discover_gog_installers,
     discover_psynet_server,
@@ -68,8 +71,10 @@ from psylaunch_core import (  # noqa: E402
     is_steam_gamepad_ui,
     merge_lobbies,
     needs_pre_launch_prepare,
+    parse_host_port,
     parse_local_rooms,
     parse_psynet_invite,
+    probe_udp_host,
     record_pre_launch_stamp,
     recover_interrupted_addon,
     resolve_chosen_game_dir,
@@ -277,6 +282,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._browser_status_lbl: Gtk.Label | None = None
         self._browser_join_btn: Gtk.Button | None = None
         self._browser_relay_endpoint: Any = None
+        self._multiplayer_stack: Gtk.Stack | None = None
+        self._multiplayer_view_btns: dict[str, Gtk.ToggleButton] = {}
+        self._multiplayer_view_guard = False
+        self._lan_scanner: LanBeaconScanner | None = None
+        self._direct_join_probe_in_flight = False
+        self._browser_ping_in_flight = False
         self._psynet_poll_in_flight = False
         self._active_launch_mode = "default"
         self._pad_poller = LinuxPadPoller()
@@ -444,6 +455,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 page = self._build_hosting_page(tab)
             elif tab.kind == "room_browser":
                 page = self._build_room_browser_page(tab)
+            elif tab.kind == "multiplayer":
+                page = self._build_multiplayer_page(tab)
             else:
                 page = self._build_settings_page(tab)
             self.stack.add_named(page, tab.id)
@@ -757,6 +770,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 elif cid == "hosting_save_slot":
                     getter = self.session.get_hosting_save_slot
                     setter = lambda v: self.session.set_hosting_save_slot(str(v), save=True)
+                elif cid == "hosting_lan_ip":
+                    getter = detect_lan_ip
+                    setter = lambda _v: None
                 else:
                     getter = lambda rk=rule_key: self.session.get_hosting_rule(rk)
                     setter = lambda v, rk=rule_key: self.session.set_hosting_rule(rk, v, save=True)
@@ -811,6 +827,56 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         start_group.add(actions_box)
         self._hosting_page.add(start_group)
         self._hosting_groups.append(start_group)
+
+    def _build_multiplayer_page(self, tab: Any) -> Gtk.Widget:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=12, margin_start=20, margin_end=20, margin_bottom=4)
+        linked = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        linked.add_css_class("linked")
+        self._multiplayer_view_btns = {}
+        self._multiplayer_view_guard = False
+        for mode, key in (("join", "ui.multiplayer.view_join"), ("host", "ui.multiplayer.view_host")):
+            tb = Gtk.ToggleButton(label=self.ui[key])
+            tb.set_active(mode == "join")
+            tb.connect("toggled", self._on_multiplayer_view_toggled, mode)
+            self._multiplayer_view_btns[mode] = tb
+            linked.append(tb)
+        bar.append(linked)
+        outer.append(bar)
+
+        mp_stack = Gtk.Stack()
+        mp_stack.set_vexpand(True)
+        join_page = self._build_room_browser_page(tab)
+        mp_stack.add_named(join_page, "join")
+        if self.manifest.hosting is not None:
+            host_page = self._build_hosting_page(tab)
+            mp_stack.add_named(host_page, "host")
+        mp_stack.set_visible_child_name("join")
+        self._multiplayer_stack = mp_stack
+        outer.append(mp_stack)
+        self._tab_pages[tab.id] = (outer, [], list(self._hosting_controls.values()))
+        return outer
+
+    def _on_multiplayer_view_toggled(self, btn: Gtk.ToggleButton, mode: str) -> None:
+        if self._multiplayer_view_guard:
+            return
+        cur = self._multiplayer_stack.get_visible_child_name() if self._multiplayer_stack is not None else "join"
+        if not btn.get_active():
+            if cur == mode:
+                self._multiplayer_view_guard = True
+                btn.set_active(True)
+                self._multiplayer_view_guard = False
+            return
+        self._set_multiplayer_sub_view(mode)
+
+    def _set_multiplayer_sub_view(self, mode: str) -> None:
+        target = "host" if (mode == "host" and self._multiplayer_stack is not None and self._multiplayer_stack.get_child_by_name("host") is not None) else "join"
+        if self._multiplayer_stack is not None:
+            self._multiplayer_stack.set_visible_child_name(target)
+        self._multiplayer_view_guard = True
+        for m, other in self._multiplayer_view_btns.items():
+            other.set_active(m == target)
+        self._multiplayer_view_guard = False
 
     def _build_room_browser_page(self, tab: Any) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -875,6 +941,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         srv_entry.update_property([Gtk.AccessibleProperty.LABEL], [self.ui["ui.browser.server_label"]])
         srv_entry.set_text(self.session.get_psynet_server_override())
         srv_entry.connect("activate", lambda _e: self._apply_browser_server_override())
+        ping_btn = Gtk.Button(label=self.ui["ui.browser.ping_server"])
+        ping_btn.connect("clicked", lambda _b: self._ping_browser_server())
         apply_btn = Gtk.Button(label=self.ui["ui.browser.server_apply"])
         apply_btn.add_css_class("suggested-action")
         apply_btn.connect("clicked", lambda _b: self._apply_browser_server_override())
@@ -882,6 +950,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         reset_btn.connect("clicked", lambda _b: self._reset_browser_server_override())
         adv_box.append(srv_lbl)
         adv_box.append(srv_entry)
+        adv_box.append(ping_btn)
         adv_box.append(apply_btn)
         adv_box.append(reset_btn)
         expander.set_child(adv_box)
@@ -944,6 +1013,88 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._browser_last_status = ""
         self._manual_browser_refresh()
 
+    def _set_browser_status(self, text: str) -> None:
+        self._browser_last_status = text
+        if self._browser_status_lbl is not None:
+            self._browser_status_lbl.set_label(text)
+            self._browser_status_lbl.set_visible(bool(text))
+
+    def _ping_browser_server(self) -> None:
+        if self._is_demo or self._browser_ping_in_flight:
+            return
+        mp = self.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True:
+            return
+        game_id = str(mp.get("psynetGameId") or "").strip()
+        if not game_id:
+            self._set_browser_status(self.ui["ui.psynet.offline"])
+            return
+        raw_override = self._browser_server_entry.get_text().strip() if self._browser_server_entry is not None else ""
+        target_hp: tuple[str, int] | None = None
+        if raw_override:
+            target_hp = parse_host_port(raw_override, default_port=PSYNET_DEFAULT_PORT)
+            if target_hp is None:
+                self._set_browser_status(self.ui["ui.browser.server_invalid"])
+                return
+        else:
+            ep = discover_psynet_server(
+                self.manifest.capabilities,
+                data_dir=self.session.data_dir,
+                server_override=self.session.get_psynet_server_override(),
+            )
+            if ep is not None:
+                target_hp = (ep.host, ep.port)
+        if target_hp is None:
+            self._set_browser_status(self.ui["ui.psynet.offline"])
+            return
+        self._browser_ping_in_flight = True
+        self._set_browser_status(self.ui["ui.browser.loading"])
+        host, port = target_hp
+
+        def _worker() -> None:
+            res = PsyNetClient.ping_server(host, port, game_id, timeout_seconds=1.5)
+
+            def _apply() -> bool:
+                self._browser_ping_in_flight = False
+                if res.ok:
+                    msg = ui_text(
+                        self.ui,
+                        "ui.psynet.server_online",
+                        latency_ms=res.latency_ms,
+                        public_rooms=res.public_rooms,
+                    )
+                    if res.server_name:
+                        msg = f"{msg} - {res.server_name}"
+                    self._set_browser_status(msg)
+                else:
+                    err_key = res.error_string_key or error_key_for_code(res.error_code or "offline")
+                    self._set_browser_status(self.ui.get(err_key, self.ui["ui.psynet.offline"]))
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _prompt_join_password(self, on_confirm: Any) -> None:
+        ask = Gtk.Window(title=self.ui["ui.browser.join"], transient_for=self, modal=True, default_width=360)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        box.append(Gtk.Label(label=self.ui["ui.browser.password_prompt"], xalign=0))
+        entry = Gtk.PasswordEntry()
+        entry.set_show_peek_icon(True)
+        box.append(entry)
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        cancel_btn = Gtk.Button(label=self.ui["ui.launch.warnings.cancel"])
+        cancel_btn.connect("clicked", lambda _b: ask.close())
+        ok_btn = Gtk.Button(label=self.ui["ui.browser.join"])
+        ok_btn.add_css_class("suggested-action")
+        ok_btn.connect("clicked", lambda _b: (pw := entry.get_text(), ask.close(), on_confirm(pw)))
+        btns.append(cancel_btn)
+        btns.append(ok_btn)
+        box.append(btns)
+        ask.set_child(box)
+        ask.present()
+        entry.grab_focus()
+
     def _on_browser_direct_join(self) -> None:
         entry = getattr(self, "_browser_direct_entry", None)
         if entry is None:
@@ -957,44 +1108,156 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if parsed is not None:
             invite = build_join_launch_invite(parsed)
             invite["source"] = "direct_join"
-            if parsed.code:
-                self.session.set_hosting_room_code(parsed.code)
-            self._start_game(launch_mode="multiplayer_join", invite=invite)
-            return
-
-        code = ""
-        host = ""
-        port = 0
-        server = ""
-        if ":" in raw and "://" not in raw and "@" not in raw:
-            h_str, p_str = raw.rsplit(":", 1)
-            if p_str.isdigit() and 1 <= int(p_str) <= 65535:
-                host = h_str.strip()
-                port = int(p_str)
-                server = raw
+            code = parsed.code
+            host = parsed.host
+            port = parsed.port
+            server = f"{parsed.host}:{parsed.port}"
+        else:
+            code = ""
+            host = ""
+            port = 0
+            server = ""
+            if ":" in raw and "://" not in raw and "@" not in raw:
+                h_str, p_str = raw.rsplit(":", 1)
+                if p_str.isdigit() and 1 <= int(p_str) <= 65535:
+                    host = h_str.strip()
+                    port = int(p_str)
+                    server = raw
+                else:
+                    code = raw
             else:
                 code = raw
-        else:
-            code = raw
-            ep = discover_psynet_server(
-                self.manifest.capabilities,
-                data_dir=self.session.data_dir,
-                server_override=self.session.get_psynet_server_override(),
-            )
-            if ep is not None:
-                host = ep.host
-                port = ep.port
-                server = f"{ep.host}:{ep.port}"
-        if code:
-            self.session.set_hosting_room_code(code)
-        invite = {
-            "code": code,
-            "host": host,
-            "port": port,
-            "server": server,
-            "source": "direct_join",
+                ep = discover_psynet_server(
+                    self.manifest.capabilities,
+                    data_dir=self.session.data_dir,
+                    server_override=self.session.get_psynet_server_override(),
+                )
+                if ep is not None:
+                    host = ep.host
+                    port = ep.port
+                    server = f"{ep.host}:{ep.port}"
+            invite = {
+                "code": code,
+                "host": host,
+                "port": port,
+                "server": server,
+                "source": "direct_join",
+            }
+
+        def _launch(pw: str = "") -> None:
+            if code:
+                self.session.set_hosting_room_code(code)
+            if pw:
+                self.session.set_hosting_password(pw)
+            self._start_game(launch_mode="multiplayer_join", invite=invite)
+
+        mp = self.manifest.capabilities.get("multiplayer") or {}
+        if self._is_demo or self._is_headless or mp.get("preJoinProbe") is not True:
+            _launch("")
+            return
+        if self._direct_join_probe_in_flight:
+            return
+        self._direct_join_probe_in_flight = True
+        self._set_browser_status(self.ui["ui.browser.probing"])
+        game_id = str(mp.get("psynetGameId") or "").strip()
+        pv = int(mp.get("protocolVersion") or 1)
+        host_probe = mp.get("hostProbe") if isinstance(mp.get("hostProbe"), dict) else None
+        raw_hooks = self.manifest.adapter.get("hooks") if isinstance(self.manifest.adapter, dict) else None
+        has_probe_hook = isinstance(raw_hooks, list) and "probe_host" in raw_hooks and self.runner is not None
+        runner = self.runner
+        game_dir = str(self.session.game_dir)
+        data_dir = str(self.session.data_dir)
+        settings_snap = self.session.all_settings_snapshot(include_secrets=False)
+        ctrl_ctx = self.session.build_controller_context()
+        target_label = server or code or raw
+
+        def _probe_worker() -> None:
+            err_msg = ""
+            need_pw = False
+            if has_probe_hook and runner is not None:
+                try:
+                    ares = runner.invoke(
+                        "probe_host",
+                        game_dir=game_dir,
+                        data_dir=data_dir,
+                        settings=settings_snap,
+                        payload={
+                            "host": host,
+                            "port": port,
+                            "code": code,
+                            "server": server,
+                            "gameId": game_id,
+                            "protocolVersion": pv,
+                            "controller": ctrl_ctx,
+                        },
+                    )
+                    if ares.ok and isinstance(ares.result, dict):
+                        sc = str(ares.result.get("statusCode") or "unreachable")
+                        if sc == "ok":
+                            need_pw = ares.result.get("hasPassword") is True
+                        else:
+                            err_msg = self._probe_status_message(sc, target_label)
+                    else:
+                        err_msg = ui_text(self.ui, "ui.browser.probe_unreachable", target=target_label)
+                except Exception:
+                    err_msg = ui_text(self.ui, "ui.browser.probe_unreachable", target=target_label)
+            elif code and host and port > 0 and game_id:
+                lres = PsyNetClient.lookup_room(host, port, game_id, code, timeout_seconds=1.5, protocol_version=pv)
+                if not lres.ok:
+                    if lres.error_code in ("wrong_game", "not_found", "unsupported_game", "rate_limit"):
+                        ek = lres.error_string_key or error_key_for_code(lres.error_code)
+                        err_msg = self.ui.get(ek, ui_text(self.ui, "ui.browser.probe_unreachable", target=target_label))
+                    else:
+                        err_msg = ui_text(self.ui, "ui.browser.probe_unreachable", target=target_label)
+                elif lres.lobby is not None:
+                    if not lres.lobby.is_compatible:
+                        err_msg = self.ui["ui.browser.probe_incompatible"]
+                    elif lres.lobby.max_players > 0 and lres.lobby.players >= lres.lobby.max_players:
+                        err_msg = self.ui["ui.browser.probe_full"]
+                    else:
+                        need_pw = bool(lres.lobby.has_password)
+            elif host_probe and host and port > 0:
+                pres = probe_udp_host(
+                    host,
+                    port,
+                    str(host_probe.get("requestHex") or ""),
+                    str(host_probe.get("responsePrefixHex") or ""),
+                    int(host_probe.get("timeoutMs") or 1500),
+                )
+                if pres.status_code != "ok":
+                    err_msg = self._probe_status_message(pres.status_code, f"{host}:{port}")
+
+            def _done() -> bool:
+                self._direct_join_probe_in_flight = False
+                if err_msg:
+                    self._set_browser_status(err_msg)
+                    return False
+                self._set_browser_status("")
+                if need_pw:
+                    self._prompt_join_password(_launch)
+                else:
+                    _launch("")
+                return False
+
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_probe_worker, daemon=True).start()
+
+    def _probe_status_message(self, status_code: str, target: str) -> str:
+        mapping = {
+            "not_found": "ui.psynet.room_not_found",
+            "wrong_game": "ui.psynet.wrong_game",
+            "incompatible": "ui.browser.probe_incompatible",
+            "full": "ui.browser.probe_full",
+            "mods_disallowed": "ui.browser.probe_mods_disallowed",
+            "refused": "ui.browser.probe_refused",
+            "rate_limit": "ui.psynet.rate_limit",
+            "unsupported_game": "ui.psynet.unsupported_game",
         }
-        self._start_game(launch_mode="multiplayer_join", invite=invite)
+        key = mapping.get(status_code)
+        if key:
+            return self.ui[key]
+        return ui_text(self.ui, "ui.browser.probe_unreachable", target=target)
 
     def _lobby_key(self, lobby: PsyNetLobby) -> tuple[str, str, int]:
         return (lobby.code, lobby.host_ip, lobby.port)
@@ -1094,6 +1357,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._poll_psynet_once()
 
     def _on_browser_host_clicked(self) -> None:
+        cur_page = self.stack.get_visible_child_name() or "home"
+        cur_tab = self.manifest.tab_by_id(cur_page)
+        if cur_tab is not None and cur_tab.kind == "multiplayer" and self._multiplayer_stack is not None:
+            self._set_multiplayer_sub_view("host")
+            return
         for tab in self.manifest.tabs:
             if tab.kind == "hosting":
                 self.show_page(tab.id)
@@ -1131,23 +1399,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._start_game(launch_mode="multiplayer_join", invite=invite)
 
         if lobby.has_password:
-            ask = Gtk.Window(title=self.ui["ui.browser.join"], transient_for=self, modal=True, default_width=360)
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
-            box.append(Gtk.Label(label=self.ui["ui.browser.password_prompt"], xalign=0))
-            entry = Gtk.PasswordEntry()
-            entry.set_show_peek_icon(True)
-            box.append(entry)
-            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
-            cancel_btn = Gtk.Button(label=self.ui["ui.launch.warnings.cancel"])
-            cancel_btn.connect("clicked", lambda _b: ask.close())
-            ok_btn = Gtk.Button(label=self.ui["ui.browser.join"])
-            ok_btn.add_css_class("suggested-action")
-            ok_btn.connect("clicked", lambda _b: (pw := entry.get_text(), ask.close(), _do_join(pw)))
-            btns.append(cancel_btn)
-            btns.append(ok_btn)
-            box.append(btns)
-            ask.set_child(box)
-            ask.present()
+            self._prompt_join_password(_do_join)
         else:
             _do_join("")
 
@@ -1263,6 +1515,19 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self.nav_list.select_row(nav_row)
         self._update_controller_hints()
 
+    def show_hosting_page(self) -> None:
+        hosting_tab = next((t for t in self.manifest.tabs if t.kind == "hosting"), None)
+        if hosting_tab is not None:
+            self.show_page(hosting_tab.id)
+            return
+        mp_tab = next((t for t in self.manifest.tabs if t.kind == "multiplayer"), None)
+        if mp_tab is not None:
+            self.show_page(mp_tab.id)
+            self._set_multiplayer_sub_view("host")
+            return
+        if self.stack.get_child_by_name("hosting") is not None:
+            self.show_page("hosting")
+
     def _update_controller_hints(self) -> None:
         if self._controller_hints_label is None:
             return
@@ -1301,6 +1566,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if psynet_src is not None:
             GLib.source_remove(psynet_src)
             self._psynet_poll_source = None
+        lan_scanner = getattr(self, "_lan_scanner", None)
+        if lan_scanner is not None:
+            lan_scanner.stop()
+            self._lan_scanner = None
         return False
 
     def _poll_controller(self) -> bool:
@@ -1546,7 +1815,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             game_dir=str(self.session.game_dir),
             data_dir=str(self.session.data_dir),
             settings=self.session.all_settings_snapshot(include_secrets=False),
-            payload={"actionId": action_id},
+            payload={"actionId": action_id, "controller": self.session.build_controller_context()},
             secrets=self.session.collect_secret_values(),
         )
         if res.ok and res.result:
@@ -1596,7 +1865,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 game_dir=str(self.session.game_dir),
                 data_dir=str(self.session.data_dir),
                 settings=self.session.all_settings_snapshot(include_secrets=False),
-                payload={"actionId": binding.action_id},
+                payload={"actionId": binding.action_id, "controller": self.session.build_controller_context()},
                 secrets=self.session.collect_secret_values(),
             )
             if res.ok and res.result:
@@ -2544,6 +2813,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         box.append(btns)
         dlg.set_child(box)
         dlg.present()
+        if allow_cancel:
+            btn_cancel.grab_focus()
+        elif allow_hide:
+            btn_hide.grab_focus()
 
         def _on_progress(frac: float, msg: str, step: str) -> None:
             def _ui() -> bool:
@@ -2690,6 +2963,16 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 on_success=_after_prep,
             )
             return
+        mp_cap = self.manifest.capabilities.get("multiplayer") or {}
+        if launch_mode == "multiplayer_host" and not self._is_demo and not self._is_headless and mp_cap.get("checkHostPort") is True:
+            h_port = self.session.get_hosting_port()
+            if h_port < 1 or h_port > 65535:
+                self._set_status(self.ui["ui.hosting.port_invalid"])
+                return
+            p_check = check_udp_port_available(h_port)
+            if not p_check.available and p_check.error_code == "port_in_use":
+                self._set_status(ui_text(self.ui, "ui.hosting.port_in_use", port=h_port))
+                return
         suspended_mods = False
         if not self._is_demo and is_multiplayer_launch_mode(launch_mode):
             try:
@@ -3126,11 +3409,34 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         cur_page = self.stack.get_visible_child_name() or "home"
         active = (cur_page == "home") or any(
-            t.id == cur_page and t.kind in ("hosting", "room_browser")
+            t.id == cur_page and t.kind in ("hosting", "room_browser", "multiplayer")
             for t in self.manifest.tabs
         )
         interval_ms = 10000 if active else 30000
         self._psynet_poll_source = GLib.timeout_add(interval_ms, self._on_psynet_timer)
+
+    def _ensure_lan_scanner_if_configured(self) -> LanBeaconScanner | None:
+        if self._is_demo or self._is_headless:
+            return None
+        mp = self.session.manifest.capabilities.get("multiplayer") or {}
+        if mp.get("enabled") is not True:
+            return None
+        lan_cfg = mp.get("lanDiscovery")
+        if not isinstance(lan_cfg, dict):
+            return None
+        port = lan_cfg.get("port")
+        prefix = str(lan_cfg.get("prefix") or "").strip()
+        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535) or not prefix:
+            return None
+        if self._lan_scanner is not None:
+            return self._lan_scanner
+        fmt = str(lan_cfg.get("format") or "version_last")
+        ttl = float(lan_cfg.get("ttlSeconds") or 6.0)
+        pv = int(mp.get("protocolVersion") or 1)
+        scanner = LanBeaconScanner(port=port, prefix=prefix, fmt=fmt, ttl_seconds=ttl, protocol_version=pv)
+        scanner.start()
+        self._lan_scanner = scanner
+        return scanner
 
     def _set_players_online_text(self, text: str) -> None:
         clean = (text or "").strip()
@@ -3155,9 +3461,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if (self._game_proc is not None and self._game_proc.poll() is None) or not self.get_visible():
             self._schedule_next_psynet_poll()
             return
+        scanner = self._ensure_lan_scanner_if_configured()
+        lan_rooms = scanner.poll() if scanner is not None else []
         game_id = str(mp.get("psynetGameId") or "").strip()
         if not game_id:
             self._players_online_lbl.set_visible(False)
+            if lan_rooms and self._browser_list is not None:
+                self._render_browser_lobbies(lan_rooms, status_text="")
             self._schedule_next_psynet_poll()
             return
         self._psynet_poll_in_flight = True
@@ -3170,7 +3480,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         runner = self.runner
 
         def _worker() -> None:
-            local_rooms: list[PsyNetLobby] = []
+            local_rooms: list[PsyNetLobby] = list(lan_rooms)
             if local_from_adapter and runner is not None:
                 try:
                     ares = runner.invoke(
@@ -3181,9 +3491,12 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                         payload={"gameId": game_id, "protocolVersion": pv},
                     )
                     if ares.ok and isinstance(ares.result, dict):
-                        local_rooms = parse_local_rooms(ares.result.get("rooms"), protocol_version=pv)
+                        local_rooms = merge_lobbies(
+                            local_rooms,
+                            parse_local_rooms(ares.result.get("rooms"), protocol_version=pv),
+                        )
                 except Exception:
-                    local_rooms = []
+                    pass
 
             ep = discover_psynet_server(caps, data_dir=data_dir, server_override=server_override)
             if ep is None:
@@ -3285,6 +3598,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             box.append(btns)
             ask.set_child(box)
             ask.present()
+            no_btn.grab_focus()
         else:
             _do_save(False)
 
@@ -3711,7 +4025,7 @@ class PsylaunchApp(Adw.Application):
         if self._main_window is not None:
             self._main_window.present()
             if want_host:
-                self._main_window.show_page("hosting")
+                self._main_window.show_hosting_page()
             elif invite is not None:
                 self._main_window.handle_incoming_invite(invite)
             return 0
@@ -3779,7 +4093,7 @@ class PsylaunchApp(Adw.Application):
             win.start_psynet_polling_if_needed()
             if self._open_hosting:
                 self._open_hosting = False
-                GLib.idle_add(win.show_page, "hosting")
+                GLib.idle_add(win.show_hosting_page)
             elif self._pending_invite is not None:
                 inv = self._pending_invite
                 self._pending_invite = None

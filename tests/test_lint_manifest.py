@@ -596,6 +596,95 @@ class LintManifestTests(unittest.TestCase):
             self.assertTrue(any("only supported on ordered_list" in e for e in errors), errors)
             self.assertTrue(any("requires capabilities.mods.allowZipImport" in e for e in errors), errors)
 
+    def test_wave3d2_controller_and_multiplayer_lint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["multiplayer"] = {
+                "enabled": True,
+                "uiMode": "combined",
+                "psynetGameId": "demo",
+                "protocolVersion": 1,
+                "lanDiscovery": {
+                    "port": 27779,
+                    "prefix": "DEMOLAN1",
+                    "format": "version_first",
+                    "ttlSeconds": 6.0,
+                },
+                "preJoinProbe": True,
+                "hostProbe": {
+                    "requestHex": "deadbeef",
+                    "responsePrefixHex": "cafe",
+                    "timeoutMs": 1200,
+                },
+                "checkHostPort": True,
+            }
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "injectSdlGamecontrollerConfig": True,
+                "sdlSwapAbxySetting": "vsync",
+            }
+            for tab in m["tabs"]:
+                if tab.get("kind") == "hosting":
+                    tab["kind"] = "multiplayer"
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            hosting = json.loads((game / "hosting-options.json").read_text(encoding="utf-8"))
+            hosting.setdefault("sessionFields", {})["showLanAddress"] = True
+            (game / "hosting-options.json").write_text(json.dumps(hosting), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertEqual(errors, [], errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["multiplayer"] = {
+                "enabled": True,
+                "uiMode": "combined",
+                "lanDiscovery": {
+                    "port": 70000,
+                    "prefix": "bad prefix!",
+                    "format": "bad_fmt",
+                    "ttlSeconds": 0.2,
+                },
+                "preJoinProbe": "yes",
+                "hostProbe": {
+                    "requestHex": "zz",
+                    "responsePrefixHex": "012",
+                    "timeoutMs": 50,
+                },
+                "checkHostPort": "nope",
+            }
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "injectSdlGamecontrollerConfig": "yes",
+                "sdlSwapAbxySetting": "does_not_exist",
+            }
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("lanDiscovery.port" in e for e in errors), errors)
+            self.assertTrue(any("lanDiscovery.prefix" in e for e in errors), errors)
+            self.assertTrue(any("lanDiscovery.format" in e for e in errors), errors)
+            self.assertTrue(any("lanDiscovery.ttlSeconds" in e for e in errors), errors)
+            self.assertTrue(any("preJoinProbe" in e for e in errors), errors)
+            self.assertTrue(any("hostProbe.requestHex" in e for e in errors), errors)
+            self.assertTrue(any("hostProbe.responsePrefixHex" in e for e in errors), errors)
+            self.assertTrue(any("hostProbe.timeoutMs" in e for e in errors), errors)
+            self.assertTrue(any("checkHostPort" in e for e in errors), errors)
+            self.assertTrue(any("injectSdlGamecontrollerConfig" in e for e in errors), errors)
+            self.assertTrue(any("sdlSwapAbxySetting" in e for e in errors), errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "injectSdlGamecontrollerConfig": True,
+                "sdlSwapAbxySetting": "fov",
+            }
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("must reference a toggle control" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

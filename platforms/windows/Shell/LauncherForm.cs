@@ -80,6 +80,14 @@ namespace Psylaunch.Shell
         FluentTextBox _browserServerBox;
         FluentButton _btnBrowserServerApply;
         FluentButton _btnBrowserServerReset;
+        FluentButton _btnBrowserServerPing;
+        Panel _multiplayerPage;
+        Panel _multiplayerHeader;
+        SegmentedControl _multiplayerSeg;
+        string _multiplayerSubView = "join";
+        LanBeaconScanner _lanScanner;
+        bool _directJoinProbeInFlight;
+        bool _browserPingInFlight;
         List<PsyNetLobby> _browserAllLobbies = new List<PsyNetLobby>();
         List<PsyNetLobby> _browserLobbies = new List<PsyNetLobby>();
         string _browserFilterMode = "all";
@@ -409,6 +417,9 @@ namespace Psylaunch.Shell
             _hostingControls.Clear();
             _sectionPredicates.Clear();
             _hostingPage = null;
+            _multiplayerPage = null;
+            _multiplayerHeader = null;
+            _multiplayerSeg = null;
 
             foreach (var tab in _manifest.Tabs)
             {
@@ -426,6 +437,29 @@ namespace Psylaunch.Shell
                     _browserPage.Visible = (_activePage == tid);
                     _tabPages[tid] = _browserPage;
                     _contentHost.Controls.Add(_browserPage);
+                }
+                else if (tab.Kind == "multiplayer")
+                {
+                    _multiplayerPage = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window, Visible = (_activePage == tid) };
+                    _multiplayerHeader = new Panel { BackColor = Theme.Window };
+                    _multiplayerSeg = new SegmentedControl();
+                    _multiplayerSeg.SetItems(new[] { Ui("ui.multiplayer.view_join"), Ui("ui.multiplayer.view_host") });
+                    _multiplayerSeg.SelectedIndex = _multiplayerSubView == "host" ? 1 : 0;
+                    _multiplayerSeg.SelectedIndexChanged += (s, e) =>
+                    {
+                        SetMultiplayerSubView(_multiplayerSeg.SelectedIndex == 1 ? "host" : "join");
+                    };
+                    _multiplayerHeader.Controls.Add(_multiplayerSeg);
+                    _browserPage = BuildRoomBrowserPage(tab);
+                    _browserPage.Dock = DockStyle.None;
+                    _hostingPage = new Panel { BackColor = Theme.Window, AutoScroll = true, Visible = false };
+                    _multiplayerPage.Controls.Add(_multiplayerHeader);
+                    _multiplayerPage.Controls.Add(_browserPage);
+                    _multiplayerPage.Controls.Add(_hostingPage);
+                    _tabPages[tid] = _multiplayerPage;
+                    _contentHost.Controls.Add(_multiplayerPage);
+                    RebuildHostingPage();
+                    UpdateMultiplayerSubViewVisibility();
                 }
                 else
                 {
@@ -560,7 +594,7 @@ namespace Psylaunch.Shell
 
             string hostingTabId = "";
             foreach (var tab in _manifest.Tabs)
-                if (tab.Kind == "hosting") { hostingTabId = tab.Id; break; }
+                if (tab.Kind == "hosting" || tab.Kind == "multiplayer") { hostingTabId = tab.Id; break; }
             var sections = new List<KeyValuePair<Control, List<RowCard>>>();
 
             foreach (var sec in UITreeBuilder.SynthesizeHostingSections(_session))
@@ -612,6 +646,11 @@ namespace Psylaunch.Shell
                     {
                         getter = () => _session.GetHostingSaveSlot();
                         setter = v => _session.SetHostingSaveSlot(Convert.ToString(v, CultureInfo.InvariantCulture), true);
+                    }
+                    else if (captured.Id == "hosting_lan_ip")
+                    {
+                        getter = () => PsyNetClient.DetectLanIp();
+                        setter = _ => { };
                     }
                     else
                     {
@@ -670,7 +709,29 @@ namespace Psylaunch.Shell
             _btnStartHosting.Click += (s, e) => StartGame("multiplayer_host");
             _hostingPage.Controls.Add(_btnStartHosting);
             _hostingPage.ResumeLayout();
-            if (_activePage == hostingTabId) LayoutPage(_hostingPage, hostingTabId);
+            if (_activePage == hostingTabId) LayoutActivePage();
+        }
+
+        void SetMultiplayerSubView(string mode)
+        {
+            string target = (mode == "host" && _manifest.Hosting != null) ? "host" : "join";
+            _multiplayerSubView = target;
+            if (_multiplayerSeg != null)
+            {
+                int wantIdx = target == "host" ? 1 : 0;
+                if (_multiplayerSeg.SelectedIndex != wantIdx)
+                    _multiplayerSeg.SelectedIndex = wantIdx;
+            }
+            UpdateMultiplayerSubViewVisibility();
+            LayoutActivePage();
+        }
+
+        void UpdateMultiplayerSubViewVisibility()
+        {
+            if (_multiplayerPage == null) return;
+            bool showHost = _multiplayerSubView == "host" && _manifest.Hosting != null;
+            if (_browserPage != null) _browserPage.Visible = !showHost;
+            if (_hostingPage != null) _hostingPage.Visible = showHost;
         }
 
         void RefreshAll()
@@ -808,7 +869,27 @@ namespace Psylaunch.Shell
             Panel page;
             if (_tabPages.TryGetValue(_activePage, out page))
             {
-                if (_browserPage != null && page == _browserPage)
+                if (_multiplayerPage != null && page == _multiplayerPage)
+                {
+                    int pad = Math.Min(Theme.S(20), Math.Max(Theme.S(10), _multiplayerPage.ClientSize.Width / 24));
+                    int hdrH = Theme.S(48);
+                    _multiplayerHeader.SetBounds(0, 0, _multiplayerPage.ClientSize.Width, hdrH);
+                    if (_multiplayerSeg != null)
+                    {
+                        int segW = Math.Min(Math.Max(Theme.S(180), _multiplayerPage.ClientSize.Width - pad * 2), _multiplayerSeg.IdealWidth());
+                        _multiplayerSeg.SetBounds(pad, Theme.S(10), segW, Theme.S(32));
+                    }
+                    int bodyH = Math.Max(Theme.S(100), _multiplayerPage.ClientSize.Height - hdrH);
+                    if (_browserPage != null)
+                        _browserPage.SetBounds(0, hdrH, _multiplayerPage.ClientSize.Width, bodyH);
+                    if (_hostingPage != null)
+                        _hostingPage.SetBounds(0, hdrH, _multiplayerPage.ClientSize.Width, bodyH);
+                    if (_multiplayerSubView == "host" && _hostingPage != null)
+                        LayoutPage(_hostingPage, _activePage);
+                    else if (_browserPage != null)
+                        LayoutBrowserPage();
+                }
+                else if (_browserPage != null && page == _browserPage)
                     LayoutBrowserPage();
                 else
                     LayoutPage(page, _activePage);
@@ -882,12 +963,15 @@ namespace Psylaunch.Shell
                     ApplyBrowserServerOverride();
                 }
             };
+            _btnBrowserServerPing = new FluentButton { Text = Ui("ui.browser.ping_server"), AccessibleName = Ui("ui.browser.ping_server") };
+            _btnBrowserServerPing.Click += (s, e) => PingBrowserServer();
             _btnBrowserServerApply = new FluentButton { Text = Ui("ui.browser.server_apply"), AccessibleName = Ui("ui.browser.server_apply"), Accent = true };
             _btnBrowserServerApply.Click += (s, e) => ApplyBrowserServerOverride();
             _btnBrowserServerReset = new FluentButton { Text = Ui("ui.browser.server_reset"), AccessibleName = Ui("ui.browser.server_reset") };
             _btnBrowserServerReset.Click += (s, e) => ResetBrowserServerOverride();
             _browserServerCard.Controls.Add(_browserServerLbl);
             _browserServerCard.Controls.Add(_browserServerBox);
+            _browserServerCard.Controls.Add(_btnBrowserServerPing);
             _browserServerCard.Controls.Add(_btnBrowserServerApply);
             _browserServerCard.Controls.Add(_btnBrowserServerReset);
 
@@ -1090,6 +1174,133 @@ namespace Psylaunch.Shell
             }
         }
 
+        void SetBrowserStatus(string text)
+        {
+            _browserLastStatus = text ?? "";
+            if (_browserStatusLbl != null)
+            {
+                _browserStatusLbl.Text = _browserLastStatus;
+                _browserStatusLbl.Visible = !string.IsNullOrEmpty(_browserLastStatus);
+            }
+            if (_browserPage != null && _browserPage.Visible) LayoutBrowserPage();
+        }
+
+        void PingBrowserServer()
+        {
+            if (IsDemoOrSnapshot() || _browserPingInFlight) return;
+            object mpObj, enObj, gidObj;
+            var mp = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("multiplayer", out mpObj) ? mpObj as IDictionary<string, object> : null;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
+            string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
+            if (string.IsNullOrEmpty(gameId))
+            {
+                SetBrowserStatus(Ui("ui.psynet.offline"));
+                return;
+            }
+            string rawOverride = _browserServerBox != null ? (_browserServerBox.Text ?? "").Trim() : "";
+            string targetHost = null;
+            int targetPort = 0;
+            if (!string.IsNullOrEmpty(rawOverride))
+            {
+                if (!PsyNetClient.TryParseHostPort(rawOverride, out targetHost, out targetPort, PsyNetClient.DefaultPort))
+                {
+                    SetBrowserStatus(Ui("ui.browser.server_invalid"));
+                    return;
+                }
+            }
+            else
+            {
+                var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir, null, null, _session.GetPsyNetServerOverride());
+                if (ep != null) { targetHost = ep.Host; targetPort = ep.Port; }
+            }
+            if (string.IsNullOrEmpty(targetHost) || targetPort <= 0)
+            {
+                SetBrowserStatus(Ui("ui.psynet.offline"));
+                return;
+            }
+            _browserPingInFlight = true;
+            SetBrowserStatus(Ui("ui.browser.loading"));
+            var t = new System.Threading.Thread(() =>
+            {
+                var res = PsyNetClient.PingServer(targetHost, targetPort, gameId, 1.5);
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            _browserPingInFlight = false;
+                            if (res.Ok)
+                            {
+                                string msg = ManifestLoader.UiText(
+                                    _manifest.UiStrings,
+                                    "ui.psynet.server_online",
+                                    new KeyValuePair<string, string>("latency_ms", res.LatencyMs.ToString(CultureInfo.InvariantCulture)),
+                                    new KeyValuePair<string, string>("public_rooms", res.PublicRooms.ToString(CultureInfo.InvariantCulture)));
+                                if (!string.IsNullOrEmpty(res.ServerName))
+                                    msg = msg + " - " + res.ServerName;
+                                SetBrowserStatus(msg);
+                            }
+                            else
+                            {
+                                string key = !string.IsNullOrEmpty(res.ErrorStringKey) ? res.ErrorStringKey : PsyNetClient.ErrorKeyForCode(res.ErrorCode ?? "offline");
+                                SetBrowserStatus(Ui(key));
+                            }
+                        }));
+                    }
+                    else _browserPingInFlight = false;
+                }
+                catch (Exception) { _browserPingInFlight = false; }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        string ProbeStatusMessage(string statusCode, string target)
+        {
+            if (statusCode == "not_found") return Ui("ui.psynet.room_not_found");
+            if (statusCode == "wrong_game") return Ui("ui.psynet.wrong_game");
+            if (statusCode == "incompatible") return Ui("ui.browser.probe_incompatible");
+            if (statusCode == "full") return Ui("ui.browser.probe_full");
+            if (statusCode == "mods_disallowed") return Ui("ui.browser.probe_mods_disallowed");
+            if (statusCode == "refused") return Ui("ui.browser.probe_refused");
+            if (statusCode == "rate_limit") return Ui("ui.psynet.rate_limit");
+            if (statusCode == "unsupported_game") return Ui("ui.psynet.unsupported_game");
+            return ManifestLoader.UiText(_manifest.UiStrings, "ui.browser.probe_unreachable", new KeyValuePair<string, string>("target", target ?? ""));
+        }
+
+        bool PromptJoinPassword(out string password)
+        {
+            password = "";
+            using (var dlg = new Form
+            {
+                Text = Ui("ui.browser.join"),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(Theme.S(340), Theme.S(130)),
+                MaximizeBox = false,
+                MinimizeBox = false,
+                BackColor = Theme.Window,
+                ForeColor = Theme.Text,
+            })
+            {
+                var lbl = new InkLabel { Text = Ui("ui.browser.password_prompt"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(16), Theme.S(14)), Size = new Size(Theme.S(308), Theme.S(22)) };
+                var box = new FluentTextBox { Font = Theme.Body, UseSystemPasswordChar = true, Location = new Point(Theme.S(16), Theme.S(44)), Size = new Size(Theme.S(308), Theme.S(28)) };
+                var cancel = new FluentButton { Text = Ui("ui.launch.warnings.cancel"), Location = new Point(Theme.S(136), Theme.S(84)), Size = new Size(Theme.S(90), Theme.S(30)) };
+                cancel.Click += (s, e) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
+                var ok = new FluentButton { Text = Ui("ui.browser.join"), Accent = true, Location = new Point(Theme.S(234), Theme.S(84)), Size = new Size(Theme.S(90), Theme.S(30)) };
+                ok.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+                dlg.Controls.Add(lbl);
+                dlg.Controls.Add(box);
+                dlg.Controls.Add(cancel);
+                dlg.Controls.Add(ok);
+                dlg.Shown += (s, e) => box.Focus();
+                if (dlg.ShowDialog(this) != DialogResult.OK) return false;
+                password = box.Text;
+                return true;
+            }
+        }
+
         void OnBrowserDirectJoinClicked()
         {
             if (_browserDirectBox == null) return;
@@ -1098,55 +1309,197 @@ namespace Psylaunch.Shell
             object uObj;
             string scheme = (_manifest.Product != null && _manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
             string[] allowedSchemes = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
+            string code;
+            string host;
+            int port;
+            string server;
+            Dictionary<string, object> invite;
             var parsed = PsyNetClient.ParseInvite(raw, PsyNetClient.DefaultPort, allowedSchemes);
             if (parsed != null)
             {
-                var pInvite = JoinIpc.BuildJoinLaunchInvite(parsed);
-                pInvite["source"] = "direct_join";
-                if (!string.IsNullOrEmpty(parsed.Code)) _session.SetHostingRoomCode(parsed.Code);
-                StartGame("multiplayer_join", pInvite);
-                return;
+                invite = JoinIpc.BuildJoinLaunchInvite(parsed);
+                invite["source"] = "direct_join";
+                code = parsed.Code ?? "";
+                host = parsed.Host ?? "";
+                port = parsed.Port;
+                server = host + ":" + port.ToString(CultureInfo.InvariantCulture);
             }
-            string code = "";
-            string host = "";
-            int port = 0;
-            string server = "";
-            if (raw.IndexOf(':') >= 0 && raw.IndexOf("://", StringComparison.Ordinal) < 0 && raw.IndexOf('@') < 0)
+            else
             {
-                int colonIdx = raw.LastIndexOf(':');
-                int pNum;
-                if (colonIdx >= 0 && int.TryParse(raw.Substring(colonIdx + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out pNum) && pNum >= 1 && pNum <= 65535)
+                code = "";
+                host = "";
+                port = 0;
+                server = "";
+                if (raw.IndexOf(':') >= 0 && raw.IndexOf("://", StringComparison.Ordinal) < 0 && raw.IndexOf('@') < 0)
                 {
-                    host = raw.Substring(0, colonIdx).Trim();
-                    port = pNum;
-                    server = raw;
+                    int colonIdx = raw.LastIndexOf(':');
+                    int pNum;
+                    if (colonIdx >= 0 && int.TryParse(raw.Substring(colonIdx + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out pNum) && pNum >= 1 && pNum <= 65535)
+                    {
+                        host = raw.Substring(0, colonIdx).Trim();
+                        port = pNum;
+                        server = raw;
+                    }
+                    else
+                    {
+                        code = raw;
+                    }
                 }
                 else
                 {
                     code = raw;
+                    var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir, null, null, _session.GetPsyNetServerOverride());
+                    if (ep != null)
+                    {
+                        host = ep.Host;
+                        port = ep.Port;
+                        server = ep.Host + ":" + ep.Port.ToString(CultureInfo.InvariantCulture);
+                    }
                 }
-            }
-            else
-            {
-                code = raw;
-                var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir, null, null, _session.GetPsyNetServerOverride());
-                if (ep != null)
+                invite = new Dictionary<string, object>(StringComparer.Ordinal)
                 {
-                    host = ep.Host;
-                    port = ep.Port;
-                    server = ep.Host + ":" + ep.Port.ToString(CultureInfo.InvariantCulture);
+                    { "code", code },
+                    { "host", host },
+                    { "port", (long)port },
+                    { "server", server },
+                    { "source", "direct_join" },
+                };
+            }
+
+            Action<string> doLaunch = pw =>
+            {
+                if (code.Length > 0) _session.SetHostingRoomCode(code);
+                if (!string.IsNullOrEmpty(pw)) _session.SetHostingPassword(pw);
+                StartGame("multiplayer_join", invite);
+            };
+
+            object mpObj, ppObj;
+            var mp = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("multiplayer", out mpObj) ? mpObj as IDictionary<string, object> : null;
+            bool preProbe = mp != null && mp.TryGetValue("preJoinProbe", out ppObj) && ppObj is bool && (bool)ppObj;
+            if (IsDemoOrSnapshot() || !preProbe)
+            {
+                doLaunch("");
+                return;
+            }
+            if (_directJoinProbeInFlight) return;
+            _directJoinProbeInFlight = true;
+            SetBrowserStatus(Ui("ui.browser.probing"));
+
+            object gidObj, pvObj, hpObj;
+            string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
+            long pv = (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj)) ? Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture)) : 1L;
+            var hostProbe = (mp.TryGetValue("hostProbe", out hpObj)) ? hpObj as IDictionary<string, object> : null;
+            bool hasProbeHook = false;
+            object hooksObj;
+            if (_runner != null && _manifest.Adapter != null && _manifest.Adapter.TryGetValue("hooks", out hooksObj) && hooksObj is IList<object>)
+            {
+                foreach (object h in (IList<object>)hooksObj)
+                {
+                    if (h is string && (string)h == "probe_host") { hasProbeHook = true; break; }
                 }
             }
-            if (code.Length > 0) _session.SetHostingRoomCode(code);
-            var invite = new Dictionary<string, object>(StringComparer.Ordinal)
+            var runner = _runner;
+            string gameDir = EffectiveGameDir();
+            string dataDir = _session.DataDir;
+            var settingsSnap = _session.AllSettingsSnapshot(false);
+            var ctrlCtx = _session.BuildControllerContext();
+            string targetLabel = !string.IsNullOrEmpty(server) ? server : (!string.IsNullOrEmpty(code) ? code : raw);
+
+            var t = new System.Threading.Thread(() =>
             {
-                { "code", code },
-                { "host", host },
-                { "port", (long)port },
-                { "server", server },
-                { "source", "direct_join" },
-            };
-            StartGame("multiplayer_join", invite);
+                string errMsg = "";
+                bool needPw = false;
+                if (hasProbeHook && runner != null)
+                {
+                    try
+                    {
+                        var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "host", host },
+                            { "port", (long)port },
+                            { "code", code },
+                            { "server", server },
+                            { "gameId", gameId },
+                            { "protocolVersion", pv },
+                            { "controller", ctrlCtx },
+                        };
+                        var ares = runner.Invoke("probe_host", gameDir, dataDir, settingsSnap, payload, null, null);
+                        if (ares.Ok && ares.Result != null)
+                        {
+                            object scObj, hpBoolObj;
+                            string sc = ares.Result.TryGetValue("statusCode", out scObj) && scObj is string ? (string)scObj : "unreachable";
+                            if (sc == "ok")
+                                needPw = ares.Result.TryGetValue("hasPassword", out hpBoolObj) && hpBoolObj is bool && (bool)hpBoolObj;
+                            else
+                                errMsg = ProbeStatusMessage(sc, targetLabel);
+                        }
+                        else
+                        {
+                            errMsg = ProbeStatusMessage("unreachable", targetLabel);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        errMsg = ProbeStatusMessage("unreachable", targetLabel);
+                    }
+                }
+                else if (!string.IsNullOrEmpty(code) && !string.IsNullOrEmpty(host) && port > 0 && !string.IsNullOrEmpty(gameId))
+                {
+                    var lres = PsyNetClient.LookupRoom(host, port, gameId, code, 1.5, pv);
+                    if (!lres.Ok)
+                    {
+                        if (lres.ErrorCode == "wrong_game" || lres.ErrorCode == "not_found" || lres.ErrorCode == "unsupported_game" || lres.ErrorCode == "rate_limit")
+                        {
+                            string ek = !string.IsNullOrEmpty(lres.ErrorStringKey) ? lres.ErrorStringKey : PsyNetClient.ErrorKeyForCode(lres.ErrorCode);
+                            errMsg = Ui(ek);
+                        }
+                        else
+                        {
+                            errMsg = ProbeStatusMessage("unreachable", targetLabel);
+                        }
+                    }
+                    else if (lres.Lobby != null)
+                    {
+                        if (!lres.Lobby.IsCompatible) errMsg = Ui("ui.browser.probe_incompatible");
+                        else if (lres.Lobby.MaxPlayers > 0 && lres.Lobby.Players >= lres.Lobby.MaxPlayers) errMsg = Ui("ui.browser.probe_full");
+                        else needPw = lres.Lobby.HasPassword;
+                    }
+                }
+                else if (hostProbe != null && !string.IsNullOrEmpty(host) && port > 0)
+                {
+                    object reqObj, prefObj, tmObj;
+                    string reqHex = hostProbe.TryGetValue("requestHex", out reqObj) && reqObj is string ? (string)reqObj : "";
+                    string prefHex = hostProbe.TryGetValue("responsePrefixHex", out prefObj) && prefObj is string ? (string)prefObj : "";
+                    int timeoutMs = hostProbe.TryGetValue("timeoutMs", out tmObj) && MiniJson.IsNumber(tmObj) ? Convert.ToInt32(tmObj, CultureInfo.InvariantCulture) : 1500;
+                    var pres = PsyNetClient.ProbeUdpHost(host, port, reqHex, prefHex, timeoutMs);
+                    if (pres.StatusCode != "ok")
+                        errMsg = ProbeStatusMessage(pres.StatusCode, host + ":" + port.ToString(CultureInfo.InvariantCulture));
+                }
+
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            _directJoinProbeInFlight = false;
+                            if (!string.IsNullOrEmpty(errMsg))
+                            {
+                                SetBrowserStatus(errMsg);
+                                return;
+                            }
+                            SetBrowserStatus("");
+                            string pw = "";
+                            if (needPw && !PromptJoinPassword(out pw)) return;
+                            doLaunch(pw);
+                        }));
+                    }
+                    else _directJoinProbeInFlight = false;
+                }
+                catch (Exception) { _directJoinProbeInFlight = false; }
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         static bool IsDemoOrSnapshot()
@@ -1221,20 +1574,28 @@ namespace Psylaunch.Shell
                 int cPad = Theme.S(12);
                 int innerW = Math.Max(Theme.S(120), contentW - cPad * 2);
                 int lblW = Math.Min(innerW, Math.Max(Theme.S(96), TextRenderer.MeasureText(_browserServerLbl.Text, _browserServerLbl.Font).Width + Theme.S(8)));
+                int pingW = _btnBrowserServerPing != null ? _btnBrowserServerPing.IdealWidth(84) : 0;
                 int applyW = _btnBrowserServerApply.IdealWidth(68);
                 int resetW = _btnBrowserServerReset.IdealWidth(68);
                 int ctrlH = Theme.S(28);
                 int rowGap = Theme.S(8);
                 int minBoxW = Theme.S(130);
-                if (lblW + Theme.S(10) + minBoxW + Theme.S(8) + applyW + Theme.S(6) + resetW <= innerW)
+                int btnsW = (pingW > 0 ? pingW + Theme.S(6) : 0) + applyW + Theme.S(6) + resetW;
+                if (lblW + Theme.S(10) + minBoxW + Theme.S(8) + btnsW <= innerW)
                 {
                     int cardH = cPad * 2 + ctrlH;
                     _browserServerCard.SetBounds(pad, y, contentW, cardH);
                     _browserServerLbl.SetBounds(cPad, cPad, lblW, ctrlH);
                     _btnBrowserServerReset.SetBounds(contentW - cPad - resetW, cPad, resetW, ctrlH);
                     _btnBrowserServerApply.SetBounds(_btnBrowserServerReset.Left - Theme.S(6) - applyW, cPad, applyW, ctrlH);
+                    int leftBtnEdge = _btnBrowserServerApply.Left;
+                    if (_btnBrowserServerPing != null)
+                    {
+                        _btnBrowserServerPing.SetBounds(_btnBrowserServerApply.Left - Theme.S(6) - pingW, cPad, pingW, ctrlH);
+                        leftBtnEdge = _btnBrowserServerPing.Left;
+                    }
                     int boxX = _browserServerLbl.Right + Theme.S(8);
-                    int boxW = Math.Max(Theme.S(80), _btnBrowserServerApply.Left - boxX - Theme.S(8));
+                    int boxW = Math.Max(Theme.S(80), leftBtnEdge - boxX - Theme.S(8));
                     _browserServerBox.SetBounds(boxX, cPad, boxW, ctrlH);
                     y += cardH + Theme.S(10);
                 }
@@ -1246,7 +1607,13 @@ namespace Psylaunch.Shell
                     int ry = cPad + ctrlH + rowGap;
                     _btnBrowserServerReset.SetBounds(contentW - cPad - resetW, ry, resetW, ctrlH);
                     _btnBrowserServerApply.SetBounds(_btnBrowserServerReset.Left - Theme.S(6) - applyW, ry, applyW, ctrlH);
-                    int boxW = Math.Max(Theme.S(80), _btnBrowserServerApply.Left - cPad - Theme.S(8));
+                    int leftBtnEdge = _btnBrowserServerApply.Left;
+                    if (_btnBrowserServerPing != null)
+                    {
+                        _btnBrowserServerPing.SetBounds(_btnBrowserServerApply.Left - Theme.S(6) - pingW, ry, pingW, ctrlH);
+                        leftBtnEdge = _btnBrowserServerPing.Left;
+                    }
+                    int boxW = Math.Max(Theme.S(80), leftBtnEdge - cPad - Theme.S(8));
                     _browserServerBox.SetBounds(cPad, ry, boxW, ctrlH);
                     y += cardH + Theme.S(10);
                 }
@@ -1357,6 +1724,12 @@ namespace Psylaunch.Shell
 
         void OnBrowserHostClicked()
         {
+            var activeTab = _manifest.TabById(_activePage);
+            if (activeTab != null && activeTab.Kind == "multiplayer" && _multiplayerPage != null && _manifest.Hosting != null)
+            {
+                SetMultiplayerSubView("host");
+                return;
+            }
             foreach (var tab in _manifest.Tabs)
             {
                 if (tab.Kind == "hosting")
@@ -1377,31 +1750,7 @@ namespace Psylaunch.Shell
             if (!lobby.IsCompatible || (lobby.MaxPlayers > 0 && lobby.Players >= lobby.MaxPlayers)) return;
 
             string pw = "";
-            if (lobby.HasPassword)
-            {
-                using (var dlg = new Form
-                {
-                    Text = Ui("ui.browser.join"),
-                    FormBorderStyle = FormBorderStyle.FixedDialog,
-                    StartPosition = FormStartPosition.CenterParent,
-                    ClientSize = new Size(Theme.S(340), Theme.S(130)),
-                    MaximizeBox = false,
-                    MinimizeBox = false,
-                    BackColor = Theme.Window,
-                    ForeColor = Theme.Text,
-                })
-                {
-                    var lbl = new InkLabel { Text = Ui("ui.browser.password_prompt"), Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(16), Theme.S(14)), Size = new Size(Theme.S(308), Theme.S(22)) };
-                    var box = new FluentTextBox { Font = Theme.Body, UseSystemPasswordChar = true, Location = new Point(Theme.S(16), Theme.S(44)), Size = new Size(Theme.S(308), Theme.S(28)) };
-                    var ok = new FluentButton { Text = Ui("ui.browser.join"), Location = new Point(Theme.S(234), Theme.S(84)), Size = new Size(Theme.S(90), Theme.S(30)) };
-                    ok.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
-                    dlg.Controls.Add(lbl);
-                    dlg.Controls.Add(box);
-                    dlg.Controls.Add(ok);
-                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                    pw = box.Text;
-                }
-            }
+            if (lobby.HasPassword && !PromptJoinPassword(out pw)) return;
 
             _session.SetHostingRoomCode(lobby.Code);
             if (!string.IsNullOrEmpty(pw)) _session.SetHostingPassword(pw);
@@ -1534,6 +1883,29 @@ namespace Psylaunch.Shell
             if (pageId == "home") _homePanel.LayoutChildren();
         }
 
+        public void ShowHostingPage()
+        {
+            foreach (var tab in _manifest.Tabs)
+            {
+                if (tab.Kind == "hosting")
+                {
+                    ShowPage(tab.Id);
+                    return;
+                }
+            }
+            foreach (var tab in _manifest.Tabs)
+            {
+                if (tab.Kind == "multiplayer")
+                {
+                    ShowPage(tab.Id);
+                    SetMultiplayerSubView("host");
+                    return;
+                }
+            }
+            if (_tabPages.ContainsKey("hosting"))
+                ShowPage("hosting");
+        }
+
         void UpdateControllerHints()
         {
             if (_hintsBar == null || _hintsLabel == null) return;
@@ -1632,6 +2004,18 @@ namespace Psylaunch.Shell
             if (action == "move_up" || action == "move_down")
             {
                 bool forward = action == "move_down";
+                if (leaf is ListBox)
+                {
+                    var lb = (ListBox)leaf;
+                    if (lb.Items.Count > 0)
+                    {
+                        int next = lb.SelectedIndex + (forward ? 1 : -1);
+                        if (next < 0) next = 0;
+                        if (next >= lb.Items.Count) next = lb.Items.Count - 1;
+                        lb.SelectedIndex = next;
+                        return;
+                    }
+                }
                 activeForm.SelectNextControl(leaf ?? activeForm, forward, true, true, true);
                 return;
             }
@@ -1709,6 +2093,12 @@ namespace Psylaunch.Shell
                 }
                 if (activeForm != this)
                 {
+                    if (_activePrepDialog != null && activeForm == _activePrepDialog)
+                    {
+                        _activePrepDialog.TriggerCancelOrClose();
+                        return;
+                    }
+                    activeForm.DialogResult = DialogResult.Cancel;
                     activeForm.Close();
                     return;
                 }
@@ -1834,7 +2224,7 @@ namespace Psylaunch.Shell
                 StartPreparation(actionId);
                 return;
             }
-            var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", actionId } };
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", actionId }, { "controller", _session.BuildControllerContext() } };
             var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
             if (res.Ok && res.Result != null)
             {
@@ -1898,7 +2288,7 @@ namespace Psylaunch.Shell
             else if ((binding.ActionId == "prepare_install" || binding.ActionId == "prepare_recomp") && _runner != null) StartPreparation(binding.ActionId);
             else if (!string.IsNullOrEmpty(binding.ActionId) && _runner != null)
             {
-                var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", binding.ActionId } };
+                var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", binding.ActionId }, { "controller", _session.BuildControllerContext() } };
                 var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
                 if (res.Ok && res.Result != null)
                 {
@@ -2279,6 +2669,8 @@ namespace Psylaunch.Shell
             if (_contentHost != null) _contentHost.BackColor = Theme.Window;
             if (_hostingPage != null) _hostingPage.BackColor = Theme.Window;
             if (_browserPage != null) _browserPage.BackColor = Theme.Window;
+            if (_multiplayerPage != null) _multiplayerPage.BackColor = Theme.Window;
+            if (_multiplayerHeader != null) _multiplayerHeader.BackColor = Theme.Window;
             if (_browserServerCard != null) { _browserServerCard.BackColor = Theme.Window; _browserServerCard.Invalidate(); }
             if (_browserListHost != null) { _browserListHost.BackColor = Theme.Window; _browserListHost.Invalidate(); }
             if (_browserList != null) { _browserList.BackColor = Theme.Card; _browserList.ForeColor = Theme.Text; _browserList.Invalidate(); }
@@ -2932,6 +3324,26 @@ namespace Psylaunch.Shell
                         StartGame(launchMode, invite, true);
                     });
                 return;
+            }
+            if (launchMode == "multiplayer_host" && !_isDemo && !IsDemoOrSnapshot())
+            {
+                object mpObj, chpObj;
+                var mpCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("multiplayer", out mpObj) ? mpObj as IDictionary<string, object> : null;
+                if (mpCap != null && mpCap.TryGetValue("checkHostPort", out chpObj) && chpObj is bool && (bool)chpObj)
+                {
+                    int hPort = _session.GetHostingPort();
+                    if (hPort < 1 || hPort > 65535)
+                    {
+                        SetStatus(Ui("ui.hosting.port_invalid"));
+                        return;
+                    }
+                    var pCheck = PsyNetClient.CheckUdpPortAvailable(hPort);
+                    if (!pCheck.Available && pCheck.ErrorCode == "port_in_use")
+                    {
+                        SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.hosting.port_in_use", new KeyValuePair<string, string>("port", hPort.ToString(CultureInfo.InvariantCulture))));
+                        return;
+                    }
+                }
             }
             bool suspendedMods = false;
             if (!_isDemo && ModManager.IsMultiplayerLaunchMode(launchMode))
@@ -3800,7 +4212,7 @@ namespace Psylaunch.Shell
             {
                 foreach (var tab in _manifest.Tabs)
                 {
-                    if (tab.Id == _activePage && (tab.Kind == "hosting" || tab.Kind == "room_browser"))
+                    if (tab.Id == _activePage && (tab.Kind == "hosting" || tab.Kind == "room_browser" || tab.Kind == "multiplayer"))
                     {
                         active = true;
                         break;
@@ -3809,6 +4221,29 @@ namespace Psylaunch.Shell
             }
             _psynetPollTimer.Interval = active ? 10000 : 30000;
             _psynetPollTimer.Start();
+        }
+
+        LanBeaconScanner EnsureLanScannerIfConfigured()
+        {
+            if (_isDemo || IsDemoOrSnapshot()) return null;
+            object mpObj, enObj, lanObj, portObj, prefObj, fmtObj, ttlObj, pvObj;
+            var mp = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("multiplayer", out mpObj) ? mpObj as IDictionary<string, object> : null;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return null;
+            if (!mp.TryGetValue("lanDiscovery", out lanObj)) return null;
+            var lan = lanObj as IDictionary<string, object>;
+            if (lan == null) return null;
+            if (!lan.TryGetValue("port", out portObj) || !MiniJson.IsNumber(portObj)) return null;
+            int port = Convert.ToInt32(portObj, CultureInfo.InvariantCulture);
+            string prefix = (lan.TryGetValue("prefix", out prefObj) && prefObj is string) ? ((string)prefObj).Trim() : "";
+            if (port < 1 || port > 65535 || string.IsNullOrEmpty(prefix)) return null;
+            if (_lanScanner != null) return _lanScanner;
+            string fmt = (lan.TryGetValue("format", out fmtObj) && fmtObj is string && !string.IsNullOrEmpty((string)fmtObj)) ? (string)fmtObj : "version_last";
+            double ttl = (lan.TryGetValue("ttlSeconds", out ttlObj) && MiniJson.IsNumber(ttlObj)) ? Convert.ToDouble(ttlObj, CultureInfo.InvariantCulture) : 6.0;
+            long pv = (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj)) ? Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture)) : 1L;
+            var scanner = new LanBeaconScanner(port, prefix, fmt, ttl, pv);
+            scanner.Start();
+            _lanScanner = scanner;
+            return scanner;
         }
 
         void PollPsyNetOnce()
@@ -3825,11 +4260,15 @@ namespace Psylaunch.Shell
                 ScheduleNextPsyNetPoll();
                 return;
             }
+            var scanner = EnsureLanScannerIfConfigured();
+            var lanRooms = scanner != null ? scanner.Poll() : new List<PsyNetLobby>();
             object gidObj;
             string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
             if (string.IsNullOrEmpty(gameId))
             {
                 _homePanel.SetPlayersOnline("");
+                if (lanRooms.Count > 0 && _browserPage != null)
+                    RenderBrowserLobbies(lanRooms, "");
                 ScheduleNextPsyNetPoll();
                 return;
             }
@@ -3848,7 +4287,7 @@ namespace Psylaunch.Shell
             var runner = _runner;
             var t = new System.Threading.Thread(() =>
             {
-                var localRooms = new List<PsyNetLobby>();
+                var localRooms = new List<PsyNetLobby>(lanRooms);
                 if (localFromAdapter && runner != null)
                 {
                     try
@@ -3861,9 +4300,9 @@ namespace Psylaunch.Shell
                         var ares = runner.Invoke("list_local_rooms", gameDir, dataDir, new Dictionary<string, object>(), payload, null, null);
                         object roomsObj;
                         if (ares.Ok && ares.Result != null && ares.Result.TryGetValue("rooms", out roomsObj))
-                            localRooms = HostingIO.ParseLocalRooms(roomsObj, (int)pv);
+                            localRooms = HostingIO.MergeLobbies(localRooms, HostingIO.ParseLocalRooms(roomsObj, (int)pv));
                     }
-                    catch (Exception) { localRooms = new List<PsyNetLobby>(); }
+                    catch (Exception) { }
                 }
 
                 var ep = PsyNetClient.DiscoverServer(caps, dataDir, null, null, serverOverride);
@@ -4015,6 +4454,11 @@ namespace Psylaunch.Shell
             {
                 _discordListener.Stop();
                 _discordListener = null;
+            }
+            if (_lanScanner != null)
+            {
+                _lanScanner.Stop();
+                _lanScanner = null;
             }
             _procTimer.Stop();
             _procTimer.Dispose();

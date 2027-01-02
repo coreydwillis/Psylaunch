@@ -1462,7 +1462,8 @@ namespace Psylaunch
                         _adapterPromptPacks = new List<ChoiceOption>();
                         try
                         {
-                            var res = AdapterRunner.Invoke("list_prompt_packs", GameDir, DataDir, AllSettingsSnapshot(false), null, null, null);
+                            var ppPayload = new Dictionary<string, object>(StringComparer.Ordinal) { { "controller", BuildControllerContext() } };
+                            var res = AdapterRunner.Invoke("list_prompt_packs", GameDir, DataDir, AllSettingsSnapshot(false), ppPayload, null, null);
                             object packsObj;
                             if (res.Ok && res.Result != null && res.Result.TryGetValue("packs", out packsObj) && packsObj is IList<object>)
                             {
@@ -1647,6 +1648,17 @@ namespace Psylaunch
             _detectedControllerStyle = normStyle;
             _detectedControllerName = normName;
             return changed;
+        }
+
+        public Dictionary<string, object> BuildControllerContext()
+        {
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "connected", _detectedControllerConnected },
+                { "family", _detectedControllerStyle },
+                { "deviceName", _detectedControllerName },
+                { "activePromptStyle", ActivePromptStyle() },
+            };
         }
 
         public string ControllerStatusText()
@@ -2037,6 +2049,7 @@ namespace Psylaunch
                     {
                         { "settingKey", settingKey },
                         { "value", value },
+                        { "controller", BuildControllerContext() },
                     };
                     AdapterResult res;
                     try
@@ -2376,7 +2389,7 @@ namespace Psylaunch
         {
             var tab = Manifest.TabById(tabId);
             if (tab == null || !tab.RestoreDefaults) return false;
-            if (tab.Kind == "hosting") return RestoreHostingDefaults(save);
+            if (tab.Kind == "hosting" || tab.Kind == "multiplayer") return RestoreHostingDefaults(save);
             bool touchedJson = false;
             bool touchedReg = false;
             var touchedIni = new HashSet<string>(StringComparer.Ordinal);
@@ -2442,6 +2455,7 @@ namespace Psylaunch
                             {
                                 { "settingKey", settingKey },
                                 { "value", defVal },
+                                { "controller", BuildControllerContext() },
                             };
                             var res = AdapterRunner.Invoke("on_setting_changed", GameDir, DataDir, AllSettingsSnapshot(false), payload, CollectSecretValues(), null);
                             if (!res.Ok)
@@ -2746,6 +2760,7 @@ namespace Psylaunch
                 var payload = new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     { "launchMode", string.IsNullOrEmpty(launchMode) ? "default" : launchMode },
+                    { "controller", BuildControllerContext() },
                 };
                 if (!string.IsNullOrEmpty(State.PreferredRuntime)) payload["runtime"] = State.PreferredRuntime;
                 var hostingCtx = BuildHostingContext();
@@ -2905,6 +2920,27 @@ namespace Psylaunch
                             }
                         }
                     }
+                }
+            }
+            object ctrlCapObj;
+            if (Manifest.Capabilities != null && Manifest.Capabilities.TryGetValue("controller", out ctrlCapObj))
+            {
+                var ctrlCap = ctrlCapObj as IDictionary<string, object>;
+                if (ctrlCap != null && BoolProp(ctrlCap, "injectSdlGamecontrollerConfig"))
+                {
+                    string swapSetting = (StrProp(ctrlCap, "sdlSwapAbxySetting", "") ?? "").Trim();
+                    bool swapAbxy = false;
+                    if (!string.IsNullOrEmpty(swapSetting))
+                    {
+                        object sv = GetValue(swapSetting);
+                        if (sv is bool) swapAbxy = (bool)sv;
+                    }
+                    string existingSdl;
+                    if (!plan.Env.TryGetValue("SDL_GAMECONTROLLERCONFIG", out existingSdl) || string.IsNullOrEmpty(existingSdl))
+                        existingSdl = Environment.GetEnvironmentVariable("SDL_GAMECONTROLLERCONFIG");
+                    plan.Env["SDL_GAMECONTROLLERCONFIG"] = ControllerNavProcessor.MergeSdlGamecontrollerConfig(
+                        existingSdl,
+                        ControllerNavProcessor.BuildSdlGamecontrollerConfig(swapAbxy));
                 }
             }
             return plan;

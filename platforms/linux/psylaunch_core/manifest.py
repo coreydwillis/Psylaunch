@@ -174,6 +174,7 @@ class HostingSessionFields:
     show_password: bool = True
     show_port: bool = True
     show_save_slot: bool = True
+    show_lan_address: bool = False
     default_port: int = 27777
 
 
@@ -647,6 +648,7 @@ def load_manifest(
             show_password=bool(raw_sf.get("showPassword", True)),
             show_port=bool(raw_sf.get("showPort", True)),
             show_save_slot=bool(raw_sf.get("showSaveSlot", True)),
+            show_lan_address=bool(raw_sf.get("showLanAddress", False)),
             default_port=int(def_port) if isinstance(def_port, int) and not isinstance(def_port, bool) and 1 <= def_port <= 65535 else 27777,
         )
         h_groups: list[HostingGroupSpec] = []

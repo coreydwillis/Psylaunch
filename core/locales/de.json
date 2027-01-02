@@ -469,6 +469,22 @@
       "keywords": ["sicherung", "snapshot", "wiederherstellen", "spielstände"]
     },
     "std.game.snapshots.subtitle": "Erstelle, stelle wieder her oder lösche lokale Sicherungen von Spielständen und Konfigurationsdateien.",
-    "std.game.snapshots.button": "Sicherungen verwalten"
+    "std.game.snapshots.button": "Sicherungen verwalten",
+    "ui.multiplayer.view_join": "Suchen & Beitreten",
+    "ui.multiplayer.view_host": "Spiel hosten",
+    "ui.hosting.lan_address": "Lokale Netzwerkadresse",
+    "ui.hosting.lan_address_hint": "Teile diese Adresse mit Spielern im selben Netzwerk",
+    "ui.hosting.port_in_use": "UDP-Port {port} wird auf diesem Computer bereits verwendet.",
+    "ui.hosting.port_invalid": "Gib einen gültigen UDP-Port zwischen 1 und 65535 ein.",
+    "ui.psynet.room_not_found": "Raum wurde auf dem Relay-Server nicht gefunden.",
+    "ui.psynet.wrong_game": "Dieser Raumcode gehört zu einem anderen Spiel.",
+    "ui.psynet.server_online": "Server online ({latency_ms} ms, {public_rooms} öffentlich)",
+    "ui.browser.ping_server": "Server testen",
+    "ui.browser.probing": "Host wird geprüft...",
+    "ui.browser.probe_unreachable": "Keine Antwort von Host {target}.",
+    "ui.browser.probe_incompatible": "Der Host verwendet eine andere Protokollversion.",
+    "ui.browser.probe_full": "Dieser Spielraum ist voll.",
+    "ui.browser.probe_mods_disallowed": "Der Host erlaubt keine Mods. Deaktiviere Mods und versuche es erneut.",
+    "ui.browser.probe_refused": "Der Host hat die Verbindung abgelehnt."
   }
 }

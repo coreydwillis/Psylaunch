@@ -26,6 +26,7 @@
         "list_prompt_packs",
         "read_settings",
         "list_local_rooms",
+        "probe_host",
         "on_game_launched",
         "on_game_exited",
         "check_game_running",
@@ -169,6 +170,9 @@
             },
             {
               "$ref": "#/$defs/listLocalRoomsResult"
+            },
+            {
+              "$ref": "#/$defs/probeHostResult"
             },
             {
               "$ref": "#/$defs/onGameLaunchedResult"
@@ -317,6 +321,60 @@
           "items": {
             "type": "object"
           }
+        }
+      }
+    },
+    "probeHostResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reachable",
+        "statusCode"
+      ],
+      "properties": {
+        "reachable": {
+          "type": "boolean"
+        },
+        "statusCode": {
+          "enum": [
+            "ok",
+            "unreachable",
+            "not_found",
+            "incompatible",
+            "full",
+            "mods_disallowed",
+            "refused",
+            "rate_limit",
+            "unsupported_game",
+            "invalid_address"
+          ]
+        },
+        "latencyMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        },
+        "hasPassword": {
+          "type": "boolean"
+        },
+        "players": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mode": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string"
+        },
+        "allowMods": {
+          "type": "boolean"
         }
       }
     },

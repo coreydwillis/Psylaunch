@@ -648,7 +648,7 @@ namespace Psylaunch.Shell
                                 form.StartDiscordListenerIfNeeded();
                                 form.StartPsyNetPollingIfNeeded();
                                 if (hostMode || launchMode == "multiplayer_host")
-                                    form.ShowPage("hosting");
+                                    form.ShowHostingPage();
                                 else if (cliInvite != null)
                                     form.HandleIncomingInvite(cliInvite);
                                 List<string> queued;

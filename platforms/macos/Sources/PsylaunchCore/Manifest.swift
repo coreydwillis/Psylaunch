@@ -255,6 +255,7 @@ public struct HostingSessionFields {
     public let showPassword: Bool
     public let showPort: Bool
     public let showSaveSlot: Bool
+    public let showLanAddress: Bool
     public let defaultPort: Int
 
     public init(
@@ -264,6 +265,7 @@ public struct HostingSessionFields {
         showPassword: Bool = true,
         showPort: Bool = true,
         showSaveSlot: Bool = true,
+        showLanAddress: Bool = false,
         defaultPort: Int = 27777
     ) {
         self.showRoomName = showRoomName
@@ -272,6 +274,7 @@ public struct HostingSessionFields {
         self.showPassword = showPassword
         self.showPort = showPort
         self.showSaveSlot = showSaveSlot
+        self.showLanAddress = showLanAddress
         self.defaultPort = defaultPort
     }
 }
@@ -771,6 +774,7 @@ public enum ManifestLoader {
                 showPassword: JsonValues.asBool(rawSf["showPassword"]) ?? true,
                 showPort: JsonValues.asBool(rawSf["showPort"]) ?? true,
                 showSaveSlot: JsonValues.asBool(rawSf["showSaveSlot"]) ?? true,
+                showLanAddress: JsonValues.asBool(rawSf["showLanAddress"]) ?? false,
                 defaultPort: defPort
             )
             var hGroups: [HostingGroupSpec] = []

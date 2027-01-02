@@ -6,6 +6,7 @@ from typing import Any
 
 from .drivers import RuntimeSession, format_number
 from .manifest import ChoiceOption, ControlSpec, HostingRuleSpec, _json_equals
+from .psynet_client import detect_lan_ip
 
 
 def normalize_tree_path(raw: Any, data_dir: Path, game_dir: Path) -> str:
@@ -330,6 +331,26 @@ def synthesize_hosting_sections(session: RuntimeSession) -> list[dict[str, Any]]
                 "placeholder": "",
             }
         )
+    if sf.show_lan_address:
+        session_controls.append(
+            {
+                "id": "hosting_lan_ip",
+                "type": "info_row",
+                "title": ui["ui.hosting.lan_address"],
+                "subtitle": ui["ui.hosting.lan_address_hint"],
+                "visible": True,
+                "enabled": True,
+                "value": detect_lan_ip(),
+                "choices": (),
+                "unit": "",
+                "button_label": "",
+                "builtin_action": None,
+                "min": None,
+                "max": None,
+                "step": None,
+                "placeholder": "",
+            }
+        )
 
     sections: list[dict[str, Any]] = [
         {
@@ -448,11 +469,18 @@ def build_ui_tree(
 
         tab_order = 0
         sections_out: list[dict[str, Any]] = []
-        if tab.kind == "hosting":
+
+        def _append_hosting_sections() -> None:
+            nonlocal tab_order
             for sec in synthesize_hosting_sections(session):
                 ctrls_out: list[dict[str, Any]] = []
                 for c in sec["controls"]:
-                    raw_val = "" if c["id"] == "hosting_room_code" else c["value"]
+                    if c["id"] == "hosting_room_code":
+                        raw_val = ""
+                    elif c["id"] == "hosting_lan_ip":
+                        raw_val = "<LAN_IP>"
+                    else:
+                        raw_val = c["value"]
                     val = normalize_control_value(
                         c["type"],
                         raw_val,
@@ -499,7 +527,9 @@ def build_ui_tree(
                         "controls": ctrls_out,
                     }
                 )
-        elif tab.kind == "room_browser":
+
+        def _append_browser_section() -> None:
+            nonlocal tab_order
             mp = session.manifest.capabilities.get("multiplayer")
             mp_enabled = isinstance(mp, dict) and mp.get("enabled") is True
             if tab_vis and mp_enabled:
@@ -578,6 +608,15 @@ def build_ui_tree(
                         "controls": ctrls_out,
                     }
                 )
+
+        if tab.kind == "hosting":
+            _append_hosting_sections()
+        elif tab.kind == "room_browser":
+            _append_browser_section()
+        elif tab.kind == "multiplayer":
+            _append_browser_section()
+            if session.manifest.hosting is not None:
+                _append_hosting_sections()
         else:
             for sec in tab.sections:
                 sec_vis = bool(tab_vis and session.is_visible(sec.visible_when))

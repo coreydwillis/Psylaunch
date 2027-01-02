@@ -60,6 +60,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var browserAdvancedExpanded: Bool = false
     @Published var selectedLobbyKey: String? = nil
     @Published var directJoinText: String = ""
+    @Published var multiplayerSubView: String = "join"
     @Published var sectionExpandedOverrides: [String: Bool] = [:]
     @Published var forceExpandAllSections: Bool = false
     var rebindDismissHandler: (() -> Void)? = nil
@@ -82,6 +83,9 @@ final class LauncherViewModel: ObservableObject {
     private var editionCacheDir: String? = nil
     private var editionCacheVal: EditionVerification? = nil
     private var psynetPollInFlight = false
+    private var directJoinProbeInFlight = false
+    private var browserPingInFlight = false
+    private var lanScanner: LanBeaconScanner? = nil
     private var browserRelayEndpoint: PsyNetEndpoint? = nil
     private var pendingRecoveryError: String? = nil
 
@@ -125,11 +129,13 @@ final class LauncherViewModel: ObservableObject {
             }
         }
         if !CommandLine.arguments.contains("--snapshot") && !CommandLine.arguments.contains("--dump-ui-tree") {
-            padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            let t = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     self?.pollController()
                 }
             }
+            RunLoop.main.add(t, forMode: .common)
+            padTimer = t
         }
     }
 
@@ -137,6 +143,7 @@ final class LauncherViewModel: ObservableObject {
         padTimer?.invalidate()
         statusPollTimer?.invalidate()
         externalWatchTimer?.invalidate()
+        lanScanner?.stop()
         if let obs = activeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -1000,7 +1007,7 @@ final class LauncherViewModel: ObservableObject {
                     gameDir: effectiveGameDir.path,
                     dataDir: session.dataDir.path,
                     settings: session.allSettingsSnapshot(includeSecrets: false),
-                    payload: ["actionId": actionId],
+                    payload: ["actionId": actionId, "controller": session.buildControllerContext()],
                     secrets: session.collectSecretValues()
                 )
                 if res.ok {
@@ -1267,6 +1274,20 @@ final class LauncherViewModel: ObservableObject {
             )
             return
         }
+        if launchMode == "multiplayer_host" && !isHeadlessOrDemo,
+           let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+           JsonValues.asBool(mp["checkHostPort"]) == true {
+            let port = session.getHostingPort()
+            if port < 1 || port > 65535 {
+                statusMessage = ui("ui.hosting.port_invalid")
+                return
+            }
+            let check = PsyNetClient.checkUdpPortAvailable(port: port)
+            if !check.available && check.errorCode == "port_in_use" {
+                statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.hosting.port_in_use", ["port": String(port)])
+                return
+            }
+        }
         var wroteSession = false
         var suspendedMods = false
         do {
@@ -1487,18 +1508,15 @@ final class LauncherViewModel: ObservableObject {
         var lx = 0.0
         var ly = 0.0
         var connected = false
-        var devName = ""
-        var style = "none"
+        var devices: [(name: String, vendorId: Int)] = []
         for controller in controllers {
             connected = true
             let vendor = (controller.vendorName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let cat = controller.productCategory.trimmingCharacters(in: .whitespacesAndNewlines)
             let detectName = "\(vendor) \(cat)".trimmingCharacters(in: .whitespacesAndNewlines)
+            let dispName = vendor.isEmpty ? cat : vendor
             let ctrlStyle = ControllerNavProcessor.detectControllerStyle(name: detectName)
-            if devName.isEmpty {
-                devName = vendor.isEmpty ? cat : vendor
-                style = ctrlStyle
-            }
+            devices.append((name: dispName.isEmpty ? detectName : dispName, vendorId: 0))
             guard let gp = controller.extendedGamepad else { continue }
             if gp.dpad.up.isPressed { buttons.insert("up") }
             if gp.dpad.down.isPressed { buttons.insert("down") }
@@ -1522,7 +1540,12 @@ final class LauncherViewModel: ObservableObject {
             if abs(sx) > abs(lx) { lx = sx }
             if abs(sy) > abs(ly) { ly = sy }
         }
-        return ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: connected ? style : "none", deviceName: devName)
+        let chosen = ControllerNavProcessor.choosePreferredController(devices)
+        return ControllerState(connected: connected, buttons: buttons, lx: lx, ly: ly, style: connected ? chosen.style : "none", deviceName: chosen.deviceName)
+    }
+
+    var hasActiveModalSheet: Bool {
+        return showingWhatsNew || showingPrep || rebindDismissHandler != nil || activeRebindTitle != nil || NSApp.modalWindow != nil
     }
 
     func syncControllerAfterCapture() {
@@ -1567,7 +1590,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func handleControllerAction(_ action: ControllerNavAction) {
-        let win = NSApp.keyWindow ?? NSApp.mainWindow
+        let win = NSApp.modalWindow ?? NSApp.keyWindow ?? NSApp.mainWindow
         let resp = win?.firstResponder
         switch action {
         case .moveUp:
@@ -1627,10 +1650,14 @@ final class LauncherViewModel: ObservableObject {
                 win?.sendEvent(ev)
             }
         case .back:
-            if showingWhatsNew {
-                showingWhatsNew = false
-            } else if showingPrep {
+            if showingPrep {
+                guard prepAllowCancel || prepFinished else { return }
                 showingPrep = false
+            } else if let modal = NSApp.modalWindow {
+                NSApp.abortModal()
+                modal.close()
+            } else if showingWhatsNew {
+                showingWhatsNew = false
             } else if let dismissRebind = rebindDismissHandler {
                 dismissRebind()
             } else if activeRebindTitle != nil {
@@ -1639,7 +1666,7 @@ final class LauncherViewModel: ObservableObject {
                 showPage("home")
             }
         case .pagePrev, .pageNext:
-            guard !showingWhatsNew, !showingPrep, rebindDismissHandler == nil, activePage != "home" else { return }
+            guard !hasActiveModalSheet, activePage != "home" else { return }
             let visibleTabs = manifest.tabs.filter { session.isVisible($0.visibleWhen) && !session.isTabHiddenBySimpleMode($0.id) }.map { $0.id }
             guard !visibleTabs.isEmpty else { return }
             let idx = visibleTabs.firstIndex(of: activePage) ?? 0
@@ -1647,7 +1674,7 @@ final class LauncherViewModel: ObservableObject {
             let nxt = visibleTabs[(idx + step + visibleTabs.count) % visibleTabs.count]
             showPage(nxt)
         case .launch:
-            guard !showingWhatsNew, !showingPrep, rebindDismissHandler == nil else { return }
+            guard !hasActiveModalSheet else { return }
             if launchState == .idle {
                 launchGame()
             }
@@ -1728,13 +1755,92 @@ final class LauncherViewModel: ObservableObject {
 
     private func scheduleNextPsyNetPoll() {
         guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
-              (mp["enabled"] as? Bool) == true else { return }
-        let active = activePage == "home" || manifest.tabs.contains(where: { $0.id == activePage && ($0.kind == "hosting" || $0.kind == "room_browser") })
+              JsonValues.asBool(mp["enabled"]) == true else { return }
+        let active = activePage == "home" || manifest.tabs.contains(where: { $0.id == activePage && ($0.kind == "hosting" || $0.kind == "room_browser" || $0.kind == "multiplayer") })
         let interval: TimeInterval = active ? 10.0 : 30.0
         psynetPollTimer?.invalidate()
         psynetPollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.pollPsyNetOnce()
+            }
+        }
+    }
+
+    private func ensureLanScannerIfConfigured() -> LanBeaconScanner? {
+        guard !isHeadlessOrDemo,
+              let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              JsonValues.asBool(mp["enabled"]) == true,
+              let lan = mp["lanDiscovery"] as? [String: Any],
+              let port = JsonValues.asInt(lan["port"]), port >= 1, port <= 65535,
+              let prefix = lan["prefix"] as? String, !prefix.isEmpty else {
+            return nil
+        }
+        if let existing = lanScanner {
+            return existing
+        }
+        let fmt = (lan["format"] as? String) ?? "version_last"
+        let ttl = JsonValues.asNumber(lan["ttlSeconds"]) ?? 6.0
+        let pv = JsonValues.asInt(mp["protocolVersion"]) ?? 1
+        let scanner = LanBeaconScanner(port: port, prefix: prefix, format: fmt, ttlSeconds: ttl, protocolVersion: pv)
+        _ = scanner.start()
+        lanScanner = scanner
+        return scanner
+    }
+
+    func pingBrowserServer() {
+        guard !isHeadlessOrDemo, !browserPingInFlight,
+              let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              JsonValues.asBool(mp["enabled"]) == true else { return }
+        let gameId = ((mp["psynetGameId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !gameId.isEmpty else {
+            browserStatus = ui("ui.psynet.offline")
+            return
+        }
+        let rawOverride = browserServerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: (String, Int)?
+        if !rawOverride.isEmpty {
+            guard let parsed = PsyNetClient.parseHostPort(rawOverride, defaultPort: PsyNetClient.defaultPort) else {
+                browserStatus = ui("ui.browser.server_invalid")
+                return
+            }
+            target = parsed
+        } else if let ep = PsyNetClient.discoverServer(
+            capabilities: manifest.capabilities,
+            dataDir: session.dataDir,
+            serverOverride: session.getPsyNetServerOverride()
+        ) {
+            target = (ep.host, ep.port)
+        } else {
+            target = nil
+        }
+        guard let hp = target else {
+            browserStatus = ui("ui.psynet.offline")
+            return
+        }
+        browserPingInFlight = true
+        browserStatus = ui("ui.browser.loading")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let res = PsyNetClient.pingServer(host: hp.0, port: hp.1, gameId: gameId, timeoutSeconds: 1.5)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.browserPingInFlight = false
+                if res.ok {
+                    var msg = ManifestLoader.uiText(
+                        self.manifest.uiStrings,
+                        "ui.psynet.server_online",
+                        ["latency_ms": String(res.latencyMs), "public_rooms": String(res.publicRooms)]
+                    )
+                    if !res.serverName.isEmpty {
+                        msg = "\(msg) - \(res.serverName)"
+                    }
+                    self.browserLastStatus = msg
+                    self.browserStatus = msg
+                } else {
+                    let key = res.errorStringKey ?? PsyNetClient.errorKeyForCode(res.errorCode ?? "offline")
+                    let msg = self.ui(key)
+                    self.browserLastStatus = msg
+                    self.browserStatus = msg
+                }
             }
         }
     }
@@ -1795,28 +1901,32 @@ final class LauncherViewModel: ObservableObject {
 
     private func pollPsyNetOnce() {
         guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
-              (mp["enabled"] as? Bool) == true else { return }
+              JsonValues.asBool(mp["enabled"]) == true else { return }
         guard !psynetPollInFlight else { return }
         let isVisible = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized }
         if launchState != .idle || !isVisible {
             scheduleNextPsyNetPoll()
             return
         }
+        let lanRooms = ensureLanScannerIfConfigured()?.poll() ?? []
         guard let gameId = mp["psynetGameId"] as? String, !gameId.isEmpty else {
             playersOnlineText = nil
+            if !lanRooms.isEmpty {
+                updateBrowserList(allLobbies: lanRooms, statusText: "")
+            }
             scheduleNextPsyNetPoll()
             return
         }
         psynetPollInFlight = true
-        let pv = (mp["protocolVersion"] as? Int) ?? 1
-        let localFromAdapter = (mp["localRoomsFromAdapter"] as? Bool) == true
+        let pv = JsonValues.asInt(mp["protocolVersion"]) ?? 1
+        let localFromAdapter = JsonValues.asBool(mp["localRoomsFromAdapter"]) == true
         let manifestCopy = manifest
         let dataDir = session.dataDir
         let gameDirPath = session.gameDir.path
         let serverOverride = session.getPsyNetServerOverride()
         let runner = adapterRunner
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var localRooms: [PsyNetLobby] = []
+            var localRooms = lanRooms
             if localFromAdapter, let runner {
                 if let ares = try? runner.invoke(
                     hook: "list_local_rooms",
@@ -1825,7 +1935,7 @@ final class LauncherViewModel: ObservableObject {
                     settings: [:],
                     payload: ["gameId": gameId, "protocolVersion": pv]
                 ), ares.ok, let resDict = ares.result {
-                    localRooms = HostingIO.parseLocalRooms(resDict["rooms"], protocolVersion: pv)
+                    localRooms = HostingIO.mergeLobbies(localRooms, HostingIO.parseLocalRooms(resDict["rooms"], protocolVersion: pv))
                 }
             }
             guard let ep = PsyNetClient.discoverServer(
@@ -1892,7 +2002,24 @@ final class LauncherViewModel: ObservableObject {
         pollPsyNetOnce()
     }
 
+    func showHostingPage() {
+        if let hostingTab = manifest.tabs.first(where: { $0.kind == "hosting" }) {
+            showPage(hostingTab.id)
+            return
+        }
+        if let mpTab = manifest.tabs.first(where: { $0.kind == "multiplayer" }) {
+            showPage(mpTab.id)
+            multiplayerSubView = "host"
+            return
+        }
+        showPage("hosting")
+    }
+
     func hostFromBrowser() {
+        if let activeTab, activeTab.kind == "multiplayer", manifest.hosting != nil {
+            multiplayerSubView = "host"
+            return
+        }
         if let hostingTab = manifest.tabs.first(where: { $0.kind == "hosting" }) {
             showPage(hostingTab.id)
             return
@@ -1900,19 +2027,25 @@ final class LauncherViewModel: ObservableObject {
         launchGame(launchMode: "multiplayer_host")
     }
 
+    private func promptJoinPassword() -> String? {
+        let ask = NSAlert()
+        ask.messageText = ui("ui.browser.join")
+        ask.informativeText = ui("ui.browser.password_prompt")
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        ask.accessoryView = field
+        ask.addButton(withTitle: ui("ui.browser.join"))
+        ask.addButton(withTitle: ui("ui.launch.warnings.cancel"))
+        ask.window.initialFirstResponder = field
+        guard ask.runModal() == .alertFirstButtonReturn else { return nil }
+        return field.stringValue
+    }
+
     func joinSelectedLobby() {
         guard let lobby = selectedLobby, canJoinSelectedLobby else { return }
         var pw = ""
         if lobby.hasPassword {
-            let ask = NSAlert()
-            ask.messageText = ui("ui.browser.join")
-            ask.informativeText = ui("ui.browser.password_prompt")
-            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-            ask.accessoryView = field
-            ask.addButton(withTitle: ui("ui.browser.join"))
-            ask.addButton(withTitle: ui("ui.launch.warnings.cancel"))
-            guard ask.runModal() == .alertFirstButtonReturn else { return }
-            pw = field.stringValue
+            guard let entered = promptJoinPassword() else { return }
+            pw = entered
         }
         session.setHostingRoomCode(lobby.code)
         if !pw.isEmpty { session.setHostingPassword(pw) }
@@ -1929,58 +2062,184 @@ final class LauncherViewModel: ObservableObject {
         launchGame(launchMode: "multiplayer_join", invite: invite)
     }
 
+    private func probeStatusMessage(_ statusCode: String, target: String) -> String {
+        switch statusCode {
+        case "not_found": return ui("ui.psynet.room_not_found")
+        case "wrong_game": return ui("ui.psynet.wrong_game")
+        case "incompatible": return ui("ui.browser.probe_incompatible")
+        case "full": return ui("ui.browser.probe_full")
+        case "mods_disallowed": return ui("ui.browser.probe_mods_disallowed")
+        case "refused": return ui("ui.browser.probe_refused")
+        case "rate_limit": return ui("ui.psynet.rate_limit")
+        case "unsupported_game": return ui("ui.psynet.unsupported_game")
+        default:
+            return ManifestLoader.uiText(manifest.uiStrings, "ui.browser.probe_unreachable", ["target": target])
+        }
+    }
+
     func directJoinLobby() {
         let raw = directJoinText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
         let scheme = ((manifest.product["uriScheme"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let allowed: [String]? = scheme.isEmpty ? nil : [scheme]
+        let code: String
+        let host: String
+        let port: Int
+        let server: String
+        let invite: [String: Any]
         if let parsed = PsyNetClient.parseInvite(raw, defaultPort: PsyNetClient.defaultPort, allowedSchemes: allowed) {
-            var invite = JoinIpc.buildJoinLaunchInvite(parsed)
-            invite["source"] = "direct_join"
-            if !parsed.code.isEmpty {
-                session.setHostingRoomCode(parsed.code)
+            var inv = JoinIpc.buildJoinLaunchInvite(parsed)
+            inv["source"] = "direct_join"
+            invite = inv
+            code = parsed.code
+            host = parsed.host
+            port = parsed.port
+            server = "\(parsed.host):\(parsed.port)"
+        } else {
+            var c = ""
+            var h = ""
+            var p = 0
+            var s = ""
+            if raw.contains(":") && !raw.contains("://") && !raw.contains("@"),
+               let colonIdx = raw.lastIndex(of: ":") {
+                let hStr = String(raw[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let pStr = String(raw[raw.index(after: colonIdx)...])
+                if let pNum = Int(pStr), pNum >= 1, pNum <= 65535 {
+                    h = hStr
+                    p = pNum
+                    s = raw
+                } else {
+                    c = raw
+                }
+            } else {
+                c = raw
+                if let ep = PsyNetClient.discoverServer(
+                    capabilities: manifest.capabilities,
+                    dataDir: session.dataDir,
+                    serverOverride: session.getPsyNetServerOverride()
+                ) {
+                    h = ep.host
+                    p = ep.port
+                    s = "\(ep.host):\(ep.port)"
+                }
             }
-            launchGame(launchMode: "multiplayer_join", invite: invite)
+            code = c
+            host = h
+            port = p
+            server = s
+            invite = [
+                "code": code,
+                "host": host,
+                "port": port,
+                "server": server,
+                "source": "direct_join"
+            ]
+        }
+
+        let doLaunch: (String) -> Void = { [weak self] pw in
+            guard let self else { return }
+            if !code.isEmpty { self.session.setHostingRoomCode(code) }
+            if !pw.isEmpty { self.session.setHostingPassword(pw) }
+            self.launchGame(launchMode: "multiplayer_join", invite: invite)
+        }
+
+        guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
+              JsonValues.asBool(mp["preJoinProbe"]) == true,
+              !isHeadlessOrDemo else {
+            doLaunch("")
             return
         }
-        var code = ""
-        var host = ""
-        var port = 0
-        var server = ""
-        if raw.contains(":") && !raw.contains("://") && !raw.contains("@"),
-           let colonIdx = raw.lastIndex(of: ":") {
-            let hStr = String(raw[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let pStr = String(raw[raw.index(after: colonIdx)...])
-            if let pNum = Int(pStr), pNum >= 1, pNum <= 65535 {
-                host = hStr
-                port = pNum
-                server = raw
-            } else {
-                code = raw
+        guard !directJoinProbeInFlight else { return }
+        directJoinProbeInFlight = true
+        browserLastStatus = ui("ui.browser.probing")
+        browserStatus = browserLastStatus
+
+        let gameId = ((mp["psynetGameId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pv = JsonValues.asInt(mp["protocolVersion"]) ?? 1
+        let hostProbe = mp["hostProbe"] as? [String: Any]
+        let rawHooks = (manifest.adapter?["hooks"] as? [String]) ?? []
+        let hasProbeHook = rawHooks.contains("probe_host") && adapterRunner != nil
+        let runner = adapterRunner
+        let gameDirPath = effectiveGameDir.path
+        let dataDirPath = session.dataDir.path
+        let settingsSnap = session.allSettingsSnapshot(includeSecrets: false)
+        let ctrlCtx = session.buildControllerContext()
+        let targetLabel = !server.isEmpty ? server : (!code.isEmpty ? code : raw)
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var errMsg = ""
+            var needPw = false
+            if hasProbeHook, let runner {
+                if let ares = try? runner.invoke(
+                    hook: "probe_host",
+                    gameDir: gameDirPath,
+                    dataDir: dataDirPath,
+                    settings: settingsSnap,
+                    payload: [
+                        "host": host,
+                        "port": port,
+                        "code": code,
+                        "server": server,
+                        "gameId": gameId,
+                        "protocolVersion": pv,
+                        "controller": ctrlCtx
+                    ]
+                ), ares.ok, let dict = ares.result {
+                    let sc = (dict["statusCode"] as? String) ?? "unreachable"
+                    if sc == "ok" {
+                        needPw = JsonValues.asBool(dict["hasPassword"]) == true
+                    } else {
+                        errMsg = self?.probeStatusMessage(sc, target: targetLabel) ?? sc
+                    }
+                } else {
+                    errMsg = ManifestLoader.uiText(self?.manifest.uiStrings ?? [:], "ui.browser.probe_unreachable", ["target": targetLabel])
+                }
+            } else if !code.isEmpty && !host.isEmpty && port > 0 && !gameId.isEmpty {
+                let lres = PsyNetClient.lookupRoom(host: host, port: port, gameId: gameId, roomCode: code, timeoutSeconds: 1.5, protocolVersion: pv)
+                if !lres.ok {
+                    if let ec = lres.errorCode, ["wrong_game", "not_found", "unsupported_game", "rate_limit"].contains(ec) {
+                        let key = lres.errorStringKey ?? PsyNetClient.errorKeyForCode(ec)
+                        errMsg = self?.ui(key) ?? ec
+                    } else {
+                        errMsg = ManifestLoader.uiText(self?.manifest.uiStrings ?? [:], "ui.browser.probe_unreachable", ["target": targetLabel])
+                    }
+                } else if let lobby = lres.lobby {
+                    if !lobby.isCompatible {
+                        errMsg = self?.ui("ui.browser.probe_incompatible") ?? "incompatible"
+                    } else if lobby.maxPlayers > 0 && lobby.players >= lobby.maxPlayers {
+                        errMsg = self?.ui("ui.browser.probe_full") ?? "full"
+                    } else {
+                        needPw = lobby.hasPassword
+                    }
+                }
+            } else if let hp = hostProbe, !host.isEmpty && port > 0 {
+                let reqHex = (hp["requestHex"] as? String) ?? ""
+                let prefHex = (hp["responsePrefixHex"] as? String) ?? ""
+                let timeoutMs = JsonValues.asInt(hp["timeoutMs"]) ?? 1500
+                let pres = PsyNetClient.probeUdpHost(host: host, port: port, requestHex: reqHex, responsePrefixHex: prefHex, timeoutMs: timeoutMs)
+                if pres.statusCode != "ok" {
+                    errMsg = self?.probeStatusMessage(pres.statusCode, target: "\(host):\(port)") ?? pres.statusCode
+                }
             }
-        } else {
-            code = raw
-            if let ep = PsyNetClient.discoverServer(
-                capabilities: manifest.capabilities,
-                dataDir: session.dataDir,
-                serverOverride: session.getPsyNetServerOverride()
-            ) {
-                host = ep.host
-                port = ep.port
-                server = "\(ep.host):\(ep.port)"
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.directJoinProbeInFlight = false
+                if !errMsg.isEmpty {
+                    self.browserLastStatus = errMsg
+                    self.browserStatus = errMsg
+                    return
+                }
+                self.browserLastStatus = ""
+                self.browserStatus = ""
+                if needPw {
+                    guard let pw = self.promptJoinPassword() else { return }
+                    doLaunch(pw)
+                } else {
+                    doLaunch("")
+                }
             }
         }
-        if !code.isEmpty {
-            session.setHostingRoomCode(code)
-        }
-        let invite: [String: Any] = [
-            "code": code,
-            "host": host,
-            "port": port,
-            "server": server,
-            "source": "direct_join"
-        ]
-        launchGame(launchMode: "multiplayer_join", invite: invite)
     }
 
     func exportHostingSetup() {

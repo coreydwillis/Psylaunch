@@ -469,6 +469,22 @@
       "keywords": ["バックアップ", "スナップショット", "復元", "セーブ"]
     },
     "std.game.snapshots.subtitle": "セーブデータと設定ファイルのローカルバックアップを作成・復元・削除します。",
-    "std.game.snapshots.button": "バックアップ管理"
+    "std.game.snapshots.button": "バックアップ管理",
+    "ui.multiplayer.view_join": "参加・検索",
+    "ui.multiplayer.view_host": "ホストする",
+    "ui.hosting.lan_address": "ローカルネットワークアドレス",
+    "ui.hosting.lan_address_hint": "同じネットワーク上のプレイヤーとこのアドレスを共有してください",
+    "ui.hosting.port_in_use": "UDPポート {port} はこのコンピューターで既に使用されています。",
+    "ui.hosting.port_invalid": "1から65535の有効なUDPポートを入力してください。",
+    "ui.psynet.room_not_found": "リレーサーバー上にルームが見つかりません。",
+    "ui.psynet.wrong_game": "このルームコードは別のゲームのものです。",
+    "ui.psynet.server_online": "サーバーオンライン ({latency_ms} ms、公開 {public_rooms})",
+    "ui.browser.ping_server": "サーバーをテスト",
+    "ui.browser.probing": "ホストを確認中...",
+    "ui.browser.probe_unreachable": "ホスト {target} から応答がありません。",
+    "ui.browser.probe_incompatible": "ホストのプロトコルバージョンが異なります。",
+    "ui.browser.probe_full": "このゲームルームは満員です。",
+    "ui.browser.probe_mods_disallowed": "ホストはModを許可していません。Modを無効にして再試行してください。",
+    "ui.browser.probe_refused": "ホストが接続を拒否しました。"
   }
 }

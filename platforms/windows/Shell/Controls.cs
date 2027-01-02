@@ -1895,19 +1895,44 @@ namespace Psylaunch.Shell
                     return new ControllerState(false, new HashSet<string>(StringComparer.Ordinal), 0.0, 0.0, "none", "");
                 ControllerState xState;
                 List<string> xCanon;
-                if (GamepadHid.TryPollXInput(out xState, out xCanon))
-                    return xState;
+                bool hasX = GamepadHid.TryPollXInput(out xState, out xCanon);
 
                 ControllerState hState;
                 List<string> hCanon;
-                if (GamepadHid.TryPollHid(out hState, out hCanon))
-                    return hState;
+                bool hasH = GamepadHid.TryPollHid(out hState, out hCanon);
+
+                if (hasX || hasH)
+                {
+                    var mergedButtons = new HashSet<string>(StringComparer.Ordinal);
+                    double mlX = 0.0;
+                    double mlY = 0.0;
+                    var devices = new List<KeyValuePair<string, int>>();
+                    if (hasX && xState != null)
+                    {
+                        foreach (string b in xState.Buttons) mergedButtons.Add(b);
+                        if (Math.Abs(xState.LX) > Math.Abs(mlX)) mlX = xState.LX;
+                        if (Math.Abs(xState.LY) > Math.Abs(mlY)) mlY = xState.LY;
+                        devices.Add(new KeyValuePair<string, int>(xState.DeviceName ?? "Xbox Controller", 0));
+                    }
+                    if (hasH && hState != null)
+                    {
+                        foreach (string b in hState.Buttons) mergedButtons.Add(b);
+                        if (Math.Abs(hState.LX) > Math.Abs(mlX)) mlX = hState.LX;
+                        if (Math.Abs(hState.LY) > Math.Abs(mlY)) mlY = hState.LY;
+                        int vid = hState.Style == "playstation" ? ControllerHid.VendorSony : (hState.Style == "nintendo" ? ControllerHid.VendorNintendo : 0);
+                        devices.Add(new KeyValuePair<string, int>(hState.DeviceName ?? "", vid));
+                    }
+                    string prefStyle;
+                    string prefName;
+                    ControllerNavProcessor.ChoosePreferredController(devices, out prefStyle, out prefName);
+                    return new ControllerState(true, mergedButtons, mlX, mlY, prefStyle, prefName);
+                }
 
                 var buttons = new HashSet<string>(StringComparer.Ordinal);
                 double lx = 0.0, ly = 0.0;
                 bool connected = false;
-                string devName = "";
-                int vendorId = 0;
+                var winmmDevices = new List<KeyValuePair<string, int>>();
+                var capsById = new Dictionary<uint, KeyValuePair<string, int>>();
                 try
                 {
                     for (uint id = 0; id < 4; id++)
@@ -1915,24 +1940,7 @@ namespace Psylaunch.Shell
                         JoyCapsW caps;
                         if (JoyGetDevCaps(id, out caps, (uint)Marshal.SizeOf(typeof(JoyCapsW))) == 0)
                         {
-                            string det = ControllerNavProcessor.DetectControllerStyle(caps.szPname ?? "", caps.wMid);
-                            if (caps.wMid == ControllerHid.VendorSony || det == "playstation")
-                            {
-                                vendorId = caps.wMid;
-                                devName = caps.szPname ?? "PlayStation Controller";
-                                break;
-                            }
-                            if (caps.wMid == ControllerHid.VendorNintendo || det == "nintendo")
-                            {
-                                vendorId = caps.wMid;
-                                devName = caps.szPname ?? "Nintendo Controller";
-                                break;
-                            }
-                            if (string.IsNullOrEmpty(devName) && !string.IsNullOrEmpty(caps.szPname))
-                            {
-                                vendorId = caps.wMid;
-                                devName = caps.szPname;
-                            }
+                            capsById[id] = new KeyValuePair<string, int>(caps.szPname ?? "", caps.wMid);
                         }
                     }
                 }
@@ -1946,6 +1954,11 @@ namespace Psylaunch.Shell
                         var info = new JoyInfoEx { dwSize = (uint)Marshal.SizeOf(typeof(JoyInfoEx)), dwFlags = 0xFF };
                         if (JoyGetPosEx(id, ref info) != 0) continue;
                         connected = true;
+                        KeyValuePair<string, int> devInfo;
+                        if (capsById.TryGetValue(id, out devInfo))
+                            winmmDevices.Add(devInfo);
+                        else
+                            winmmDevices.Add(new KeyValuePair<string, int>("", 0));
                         if ((info.dwButtons & 1u) != 0) buttons.Add("a");
                         if ((info.dwButtons & 2u) != 0) buttons.Add("b");
                         if ((info.dwButtons & 16u) != 0) buttons.Add("lb");
@@ -1968,7 +1981,10 @@ namespace Psylaunch.Shell
                 }
                 catch (DllNotFoundException) { }
                 catch (EntryPointNotFoundException) { }
-                string style = connected ? ControllerNavProcessor.DetectControllerStyle(devName, vendorId) : "none";
+                string style = "none";
+                string devName = "";
+                if (connected)
+                    ControllerNavProcessor.ChoosePreferredController(winmmDevices, out style, out devName);
                 return new ControllerState(connected, buttons, lx, ly, style, devName);
             }
 
@@ -1976,15 +1992,24 @@ namespace Psylaunch.Shell
             {
                 if (Disabled)
                     return new List<string>();
+                var merged = new List<string>();
                 ControllerState xState;
                 List<string> xCanon;
-                if (GamepadHid.TryPollXInput(out xState, out xCanon) && xCanon.Count > 0)
-                    return xCanon;
+                if (GamepadHid.TryPollXInput(out xState, out xCanon) && xCanon != null)
+                {
+                    for (int i = 0; i < xCanon.Count; i++)
+                        if (!merged.Contains(xCanon[i])) merged.Add(xCanon[i]);
+                }
 
                 ControllerState hState;
                 List<string> hCanon;
-                if (GamepadHid.TryPollHid(out hState, out hCanon) && hCanon.Count > 0)
-                    return hCanon;
+                if (GamepadHid.TryPollHid(out hState, out hCanon) && hCanon != null)
+                {
+                    for (int i = 0; i < hCanon.Count; i++)
+                        if (!merged.Contains(hCanon[i])) merged.Add(hCanon[i]);
+                }
+                if (merged.Count > 0)
+                    return merged;
 
                 var pressed = new List<string>();
                 try

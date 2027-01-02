@@ -381,6 +381,23 @@ namespace Psylaunch
                     Placeholder = "",
                 });
             }
+            if (sf.ShowLanAddress)
+            {
+                sessionControls.Add(new SynthesizedControl
+                {
+                    Id = "hosting_lan_ip",
+                    Type = "info_row",
+                    Title = ManifestLoader.UiText(manifest.UiStrings, "ui.hosting.lan_address"),
+                    Subtitle = ManifestLoader.UiText(manifest.UiStrings, "ui.hosting.lan_address_hint"),
+                    Visible = true,
+                    Enabled = true,
+                    Value = PsyNetClient.DetectLanIp(),
+                    Choices = new List<ChoiceOption>(),
+                    Unit = "",
+                    ButtonLabel = "",
+                    Placeholder = "",
+                });
+            }
 
             sections.Add(new SynthesizedSection
             {
@@ -517,14 +534,20 @@ namespace Psylaunch
 
                 long tabOrder = 0;
                 var sectionsOut = new List<object>();
-                if (tab.Kind == "hosting")
+                Action appendHostingSections = () =>
                 {
                     foreach (var sec in SynthesizeHostingSections(session))
                     {
                         var ctrlsOut = new List<object>();
                         foreach (var c in sec.Controls)
                         {
-                            object rawVal = string.Equals(c.Id, "hosting_room_code", StringComparison.Ordinal) ? (object)"" : c.Value;
+                            object rawVal;
+                            if (string.Equals(c.Id, "hosting_room_code", StringComparison.Ordinal))
+                                rawVal = "";
+                            else if (string.Equals(c.Id, "hosting_lan_ip", StringComparison.Ordinal))
+                                rawVal = "<LAN_IP>";
+                            else
+                                rawVal = c.Value;
                             object val = NormalizeControlValue(c.Type, rawVal, c.BuiltinAction, session.DataDir, session.GameDir, ready);
                             string fmt = FormatControlValue(c.Type, val, c.Choices, c.Unit, c.ButtonLabel, manifest.UiStrings);
                             bool vis = tabVis && sec.Visible && c.Visible && !session.IsControlHiddenBySimpleMode(c.Id);
@@ -556,8 +579,8 @@ namespace Psylaunch
                             { "controls", ctrlsOut },
                         });
                     }
-                }
-                else if (tab.Kind == "room_browser")
+                };
+                Action appendBrowserSection = () =>
                 {
                     object mpObj;
                     var mp = session.Manifest.Capabilities != null && session.Manifest.Capabilities.TryGetValue("multiplayer", out mpObj)
@@ -644,6 +667,22 @@ namespace Psylaunch
                             { "defaultCollapsed", false },
                             { "controls", ctrlsOut },
                         });
+                    }
+                };
+                if (tab.Kind == "hosting")
+                {
+                    appendHostingSections();
+                }
+                else if (tab.Kind == "room_browser")
+                {
+                    appendBrowserSection();
+                }
+                else if (tab.Kind == "multiplayer")
+                {
+                    appendBrowserSection();
+                    if (session.Manifest.Hosting != null)
+                    {
+                        appendHostingSections();
                     }
                 }
                 else

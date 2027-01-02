@@ -74,6 +74,66 @@ public final class ControllerNavProcessor {
         return env["SteamDeck"] == "1" || env["SteamGamepadUI"] == "1" || env["SteamTenfoot"] == "1"
     }
 
+    public static func isSteamVirtualPad(name: String = "", vendorId: Int = 0) -> Bool {
+        if vendorId == 0x28DE { return true }
+        let low = name.lowercased()
+        return low.contains("steam virtual") || low.contains("steam deck")
+            || low.contains("valve") || low.contains("neptune") || low.contains("virtual gamepad")
+    }
+
+    public static func choosePreferredController(_ devices: [(name: String, vendorId: Int)]) -> (style: String, deviceName: String) {
+        guard !devices.isEmpty else { return ("none", "") }
+        var bestPrio = -1
+        var bestStyle = "xbox"
+        var bestName = ""
+        for dev in devices {
+            let virt = isSteamVirtualPad(name: dev.name, vendorId: dev.vendorId)
+            let st = virt ? "xbox" : detectControllerStyle(name: dev.name, vendorId: dev.vendorId)
+            let prio: Int
+            if !virt && (st == "playstation" || st == "nintendo") {
+                prio = 3
+            } else if !virt {
+                prio = 2
+            } else {
+                prio = 1
+            }
+            if prio > bestPrio {
+                bestPrio = prio
+                bestStyle = st
+                bestName = dev.name
+            }
+        }
+        return (bestStyle, bestName)
+    }
+
+    public static func buildSdlGamecontrollerConfig(swapAbxy: Bool = false) -> String {
+        let swAb = swapAbxy ? "b:b1,a:b0" : "a:b1,b:b0"
+        let swXy = swapAbxy ? "y:b3,x:b2" : "x:b3,y:b2"
+        return [
+            "030000004c050000c405000011010000,PS4 Controller,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+            "030000004c050000cc09000011010000,PS4 Controller v2,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+            "030000004c050000e60c000011010000,PS5 DualSense,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,",
+            "030000007e0500000920000011010000,Nintendo Switch Pro Controller,\(swAb),\(swXy),back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b12,leftshoulder:b4,leftstick:b10,lefttrigger:b6,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b11,righttrigger:b7,rightx:a2,righty:a3,start:b9,",
+            "030000005e040000120b000005050000,Xbox Series Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,"
+        ].joined(separator: "\n")
+    }
+
+    public static func mergeSdlGamecontrollerConfig(existing: String?, extra: String) -> String {
+        var out: [String] = []
+        var seen: Set<String> = []
+        for block in [existing ?? "", extra] {
+            for raw in block.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty { continue }
+                let guid = line.split(separator: ",", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+                if !guid.isEmpty && seen.contains(guid) { continue }
+                if !guid.isEmpty { seen.insert(guid) }
+                out.append(line)
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
     public func reset() {
         prevButtons.removeAll()
         repeatDir = nil

@@ -3237,4 +3237,371 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(bigImp.totalBytes, Int64(bigData.count))
         XCTAssertEqual(bigOut, bigData)
     }
+
+    func testWave3D2ControllerAndNetworking() throws {
+        // 1. Controller helpers and SDL_GAMECONTROLLERCONFIG
+        XCTAssertTrue(ControllerNavProcessor.isSteamVirtualPad(name: "Steam Virtual Gamepad", vendorId: 0x28DE))
+        XCTAssertTrue(ControllerNavProcessor.isSteamVirtualPad(name: "Generic Valve Pad", vendorId: 0))
+        XCTAssertFalse(ControllerNavProcessor.isSteamVirtualPad(name: "DualSense Wireless Controller", vendorId: 0x054C))
+
+        let emptyPref = ControllerNavProcessor.choosePreferredController([])
+        XCTAssertEqual(emptyPref.style, "none")
+        XCTAssertEqual(emptyPref.deviceName, "")
+        let steamOnly = ControllerNavProcessor.choosePreferredController([("Steam Virtual Gamepad", 0x28DE)])
+        XCTAssertEqual(steamOnly.style, "xbox")
+        let dsPref = ControllerNavProcessor.choosePreferredController([("Steam Virtual Gamepad", 0x28DE), ("DualSense Wireless Controller", 0x054C)])
+        XCTAssertEqual(dsPref.style, "playstation")
+        XCTAssertEqual(dsPref.deviceName, "DualSense Wireless Controller")
+        let swPref = ControllerNavProcessor.choosePreferredController([("Steam Deck", 0x28DE), ("Pro Controller", 0x057E)])
+        XCTAssertEqual(swPref.style, "nintendo")
+
+        let cfgNorm = ControllerNavProcessor.buildSdlGamecontrollerConfig(swapAbxy: false)
+        let cfgSwap = ControllerNavProcessor.buildSdlGamecontrollerConfig(swapAbxy: true)
+        XCTAssertTrue(cfgNorm.contains("a:b1,b:b0"))
+        XCTAssertTrue(cfgSwap.contains("b:b1,a:b0"))
+        let merged = ControllerNavProcessor.mergeSdlGamecontrollerConfig(
+            existing: "030000004C050000E60C000011010000,Custom DualSense,a:b1,b:b0,\n",
+            extra: cfgNorm
+        )
+        let mergedLines = merged.split(separator: "\n").map(String.init)
+        XCTAssertEqual(mergedLines.count, 5)
+        XCTAssertEqual(mergedLines.filter { $0.lowercased().hasPrefix("030000004c050000e60c000011010000,") }.count, 1)
+        XCTAssertTrue(merged.contains("Custom DualSense"))
+
+        // 2. assembleLaunchPlan SDL injection + UITree showLanAddress & multiplayer tab
+        try withTempDir { td in
+            let fm = FileManager.default
+            let game = td.appendingPathComponent("game", isDirectory: true)
+            let data = td.appendingPathComponent("data", isDirectory: true)
+            let mDir = td.appendingPathComponent("manifest", isDirectory: true)
+            try fm.createDirectory(at: game, withIntermediateDirectories: true)
+            try fm.createDirectory(at: data, withIntermediateDirectories: true)
+            try fm.createDirectory(at: mDir, withIntermediateDirectories: true)
+            for fname in ["launcher.json", "strings.json", "hosting-options.json"] {
+                try fm.copyItem(at: demoDir.appendingPathComponent(fname), to: mDir.appendingPathComponent(fname))
+            }
+
+            let launcherURL = mDir.appendingPathComponent("launcher.json")
+            var mDoc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: launcherURL)) as? [String: Any])
+            var caps = (mDoc["capabilities"] as? [String: Any]) ?? [:]
+            caps["controller"] = [
+                "enabled": true,
+                "injectSdlGamecontrollerConfig": true,
+                "sdlSwapAbxySetting": "vsync"
+            ]
+            mDoc["capabilities"] = caps
+            try JSONSerialization.data(withJSONObject: mDoc).write(to: launcherURL)
+
+            let manifest = try ManifestLoader.load(manifestDir: mDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let sess = try RuntimeSession(manifest: manifest, dataDir: data, gameDir: game)
+            try sess.setValue("vsync", value: true, save: false)
+            let adapterScript = td.appendingPathComponent("sdl_adapter.py")
+            let scriptBody = """
+            import json, sys
+            req = json.loads(sys.stdin.read())
+            if req['hook'] == 'build_launch_plan':
+                print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {
+                    'executable': 'game.bin', 'args': [],
+                    'env': {'SDL_GAMECONTROLLERCONFIG': '030000004c050000e60c000011010000,AdapterPad,a:b0,b:b1,'}
+                }}))
+            else:
+                print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {}}))
+            """
+            try scriptBody.write(to: adapterScript, atomically: true, encoding: .utf8)
+            let runner = try GameAdapterRunner(command: ["python3", adapterScript.path], manifestDir: td, platform: "macos", environment: "native")
+            let plan = try sess.assembleLaunchPlan(adapterRunner: runner)
+            let sdlEnv = plan.env["SDL_GAMECONTROLLERCONFIG"] ?? ""
+            XCTAssertTrue(sdlEnv.contains("AdapterPad"))
+            XCTAssertTrue(sdlEnv.contains("b:b1,a:b0"))
+            XCTAssertEqual(sdlEnv.split(separator: "\n").filter { $0.lowercased().hasPrefix("030000004c050000e60c000011010000,") }.count, 1)
+
+            var tabs = try XCTUnwrap(mDoc["tabs"] as? [[String: Any]])
+            tabs[tabs.count - 1]["kind"] = "multiplayer"
+            mDoc["tabs"] = tabs
+            try JSONSerialization.data(withJSONObject: mDoc).write(to: launcherURL)
+            let hostingURL = mDir.appendingPathComponent("hosting-options.json")
+            var hDoc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: hostingURL)) as? [String: Any])
+            var sf = (hDoc["sessionFields"] as? [String: Any]) ?? [:]
+            sf["showLanAddress"] = true
+            hDoc["sessionFields"] = sf
+            try JSONSerialization.data(withJSONObject: hDoc).write(to: hostingURL)
+
+            let mMp = try ManifestLoader.load(manifestDir: mDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let sMp = try RuntimeSession(manifest: mMp, dataDir: data, gameDir: game)
+            let tree = UITreeBuilder.buildUITree(session: sMp, theme: "light")
+            let outTabs = try XCTUnwrap(tree["tabs"] as? [[String: Any]])
+            let mpTab = try XCTUnwrap(outTabs.last)
+            XCTAssertEqual(mpTab["kind"] as? String, "multiplayer")
+            let secs = try XCTUnwrap(mpTab["sections"] as? [[String: Any]])
+            XCTAssertEqual(secs.first?["id"] as? String, "browser")
+            var ids: [String] = []
+            var visOrders: [Int] = []
+            var hidOrders: [Int] = []
+            var lanCtrl: [String: Any]?
+            for sec in secs {
+                let ctrls = (sec["controls"] as? [[String: Any]]) ?? []
+                for c in ctrls {
+                    let cid = (c["id"] as? String) ?? ""
+                    let ord = JsonValues.asInt(c["tabOrder"]) ?? -99
+                    ids.append(cid)
+                    if JsonValues.asBool(c["visible"]) == true {
+                        visOrders.append(ord)
+                    } else {
+                        hidOrders.append(ord)
+                    }
+                    if cid == "hosting_lan_ip" { lanCtrl = c }
+                }
+            }
+            let saveIdx = try XCTUnwrap(ids.firstIndex(of: "hosting_save_slot"))
+            let lanIdx = try XCTUnwrap(ids.firstIndex(of: "hosting_lan_ip"))
+            XCTAssertGreaterThan(lanIdx, saveIdx)
+            XCTAssertEqual(lanCtrl?["type"] as? String, "info_row")
+            XCTAssertEqual(lanCtrl?["value"] as? String, "<LAN_IP>")
+            XCTAssertEqual(visOrders, Array(0..<visOrders.count))
+            XCTAssertTrue(hidOrders.allSatisfy { $0 == -1 })
+        }
+
+        // 3. Packet parsing and error codes
+        XCTAssertEqual(PsyNetClient.errorKeyForCode("not_found"), "ui.psynet.room_not_found")
+        XCTAssertEqual(PsyNetClient.errorKeyForCode("wrong_game"), "ui.psynet.wrong_game")
+        if case .pong(let pub, let tot, let sname, let motd) = PsyNetClient.parseServerPacket("PSYRELAY1|PONG|3|7|Relay Alpha|Welcome") {
+            XCTAssertEqual(pub, 3)
+            XCTAssertEqual(tot, 7)
+            XCTAssertEqual(sname, "Relay Alpha")
+            XCTAssertEqual(motd, "Welcome")
+        } else {
+            XCTFail("Expected .pong")
+        }
+        if case .invalid = PsyNetClient.parseServerPacket("PSYRELAY1|PONG|bad|2") { } else { XCTFail("Expected .invalid") }
+        if case .room(let rGame, let lobby) = PsyNetClient.parseServerPacket("PSYRELAY1|ROOM|ABCD|demo|2|3|8|1|coop|HUB|Alice|My Room|42") {
+            XCTAssertEqual(rGame, "demo")
+            XCTAssertEqual(lobby.code, "ABCD")
+            XCTAssertEqual(lobby.pingMs, 42)
+            XCTAssertTrue(lobby.hasPassword)
+        } else {
+            XCTFail("Expected .room")
+        }
+        if case .invalid = PsyNetClient.parseServerPacket("PSYRELAY1|ROOM|ABCD|demo|2|9|8|0|coop|HUB|Alice|My Room") { } else { XCTFail("Expected .invalid") }
+        if case .notFound(let nfCode) = PsyNetClient.parseServerPacket("PSYRELAY1|NOTFOUND|ZZ-1") {
+            XCTAssertEqual(nfCode, "ZZ-1")
+        } else {
+            XCTFail("Expected .notFound")
+        }
+        if case .unsupportedGame = PsyNetClient.parseServerPacket("PSYRELAY1|UNSUPPORTED_GAME") { } else { XCTFail("Expected .unsupportedGame") }
+
+        // 4. Loopback UDP mock for pingServer, lookupRoom, checkUdpPortAvailable
+        #if canImport(Darwin)
+        let udpType = SOCK_DGRAM
+        #else
+        let udpType = Int32(SOCK_DGRAM.rawValue)
+        #endif
+        let srvFd = socket(AF_INET, udpType, 0)
+        XCTAssertGreaterThanOrEqual(srvFd, 0)
+        var bindAddr = sockaddr_in()
+        bindAddr.sin_family = sa_family_t(AF_INET)
+        bindAddr.sin_port = 0
+        bindAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &bindAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                #if canImport(Darwin)
+                Darwin.bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #else
+                Glibc.bind(srvFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #endif
+            }
+        }
+        XCTAssertEqual(bound, 0)
+        var tv = timeval(tv_sec: 0, tv_usec: 100_000)
+        setsockopt(srvFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var actualAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actualAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(srvFd, sa, &addrLen)
+            }
+        }
+        let srvPort = Int(UInt16(bigEndian: actualAddr.sin_port))
+        let stopLock = NSLock()
+        var stopSrv = false
+        let srvDone = expectation(description: "wave3d2 relay mock done")
+        DispatchQueue.global().async {
+            var buf = [UInt8](repeating: 0, count: 1024)
+            while true {
+                stopLock.lock()
+                let shouldStop = stopSrv
+                stopLock.unlock()
+                if shouldStop { break }
+                var remote = sockaddr_storage()
+                var rlen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let n = withUnsafeMutablePointer(to: &remote) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(srvFd, &buf, buf.count, 0, sa, &rlen)
+                    }
+                }
+                if n <= 0 { continue }
+                let msg = String(decoding: buf[0..<n], as: UTF8.self)
+                let parts = msg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count >= 3, parts[0] == "PSYRELAY1" else { continue }
+                var reply: String?
+                if parts[1] == "PING" {
+                    reply = parts[2] == "demo" ? "PSYRELAY1|PONG|2|5|Mock Relay|Hi" : "PSYRELAY1|UNSUPPORTED_GAME|\(parts[2])"
+                } else if parts[1] == "LOOKUP3", parts.count >= 4 {
+                    if parts.count == 4 { reply = "PSYRELAY1|LIST_CHALLENGE|123-456" }
+                    else if parts[3] == "GOOD1" { reply = "PSYRELAY1|ROOM|GOOD1|demo|1|2|8|0|coop|HUB|Host|Nice|15" }
+                    else if parts[3] == "WRONG1" { reply = "PSYRELAY1|ROOM|WRONG1|other|1|2|8|0|coop|HUB|Host|Other|15" }
+                    else if parts[3] == "OLDVER" { reply = "PSYRELAY1|ROOM|OLDVER|demo|9|2|8|0|coop|HUB|Host|Old|15" }
+                    else { reply = "PSYRELAY1|NOTFOUND|\(parts[3])" }
+                }
+                if let r = reply {
+                    let bytes = Array(r.utf8)
+                    _ = bytes.withUnsafeBytes { bptr in
+                        withUnsafePointer(to: &remote) { rptr in
+                            rptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                                sendto(srvFd, bptr.baseAddress, bytes.count, 0, sa, rlen)
+                            }
+                        }
+                    }
+                }
+            }
+            srvDone.fulfill()
+        }
+
+        let pOk = PsyNetClient.pingServer(host: "127.0.0.1", port: srvPort, gameId: "demo", timeoutSeconds: 1.0)
+        XCTAssertTrue(pOk.ok)
+        XCTAssertEqual(pOk.publicRooms, 2)
+        XCTAssertEqual(pOk.serverName, "Mock Relay")
+        let pBad = PsyNetClient.pingServer(host: "127.0.0.1", port: srvPort, gameId: "nope", timeoutSeconds: 1.0)
+        XCTAssertFalse(pBad.ok)
+        XCTAssertEqual(pBad.errorCode, "unsupported_game")
+
+        let lOk = PsyNetClient.lookupRoom(host: "127.0.0.1", port: srvPort, gameId: "demo", roomCode: "GOOD1", timeoutSeconds: 1.0, protocolVersion: 1)
+        XCTAssertTrue(lOk.ok)
+        XCTAssertEqual(lOk.lobby?.isCompatible, true)
+        let lOld = PsyNetClient.lookupRoom(host: "127.0.0.1", port: srvPort, gameId: "demo", roomCode: "OLDVER", timeoutSeconds: 1.0, protocolVersion: 1)
+        XCTAssertTrue(lOld.ok)
+        XCTAssertEqual(lOld.lobby?.isCompatible, false)
+        let lNf = PsyNetClient.lookupRoom(host: "127.0.0.1", port: srvPort, gameId: "demo", roomCode: "MISS1", timeoutSeconds: 1.0, protocolVersion: 1)
+        XCTAssertFalse(lNf.ok)
+        XCTAssertEqual(lNf.errorCode, "not_found")
+        let lWg = PsyNetClient.lookupRoom(host: "127.0.0.1", port: srvPort, gameId: "demo", roomCode: "WRONG1", timeoutSeconds: 1.0, protocolVersion: 1)
+        XCTAssertFalse(lWg.ok)
+        XCTAssertEqual(lWg.errorCode, "wrong_game")
+
+        XCTAssertEqual(PsyNetClient.checkUdpPortAvailable(port: 0).errorCode, "invalid_port")
+        XCTAssertEqual(PsyNetClient.checkUdpPortAvailable(port: 70000).errorCode, "invalid_port")
+        let busy = PsyNetClient.checkUdpPortAvailable(port: srvPort, host: "127.0.0.1")
+        XCTAssertFalse(busy.available)
+        XCTAssertEqual(busy.errorCode, "port_in_use")
+
+        stopLock.lock()
+        stopSrv = true
+        stopLock.unlock()
+        wait(for: [srvDone], timeout: 2.0)
+        close(srvFd)
+        XCTAssertTrue(PsyNetClient.checkUdpPortAvailable(port: srvPort, host: "127.0.0.1").available)
+        XCTAssertEqual(PsyNetClient.pingServer(host: "127.0.0.1", port: srvPort, gameId: "demo", timeoutSeconds: 0.15).errorCode, "offline")
+
+        // 5. probeUdpHost invalid, silent, ok, refused
+        XCTAssertEqual(PsyNetClient.probeUdpHost(host: "127.0.0.1", port: 12345, requestHex: "zz").statusCode, "invalid_address")
+        XCTAssertFalse(PsyNetClient.probeUdpHost(host: "127.0.0.1", port: srvPort, requestHex: "deadbeef", timeoutMs: 200).reachable)
+        let echoFd = socket(AF_INET, udpType, 0)
+        XCTAssertGreaterThanOrEqual(echoFd, 0)
+        var eAddr = sockaddr_in()
+        eAddr.sin_family = sa_family_t(AF_INET)
+        eAddr.sin_port = 0
+        eAddr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let eBound = withUnsafePointer(to: &eAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                #if canImport(Darwin)
+                Darwin.bind(echoFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #else
+                Glibc.bind(echoFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #endif
+            }
+        }
+        XCTAssertEqual(eBound, 0)
+        setsockopt(echoFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var eActual = sockaddr_in()
+        var eLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &eActual) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(echoFd, sa, &eLen)
+            }
+        }
+        let echoPort = Int(UInt16(bigEndian: eActual.sin_port))
+        var stopEcho = false
+        let echoDone = expectation(description: "wave3d2 echo mock done")
+        DispatchQueue.global().async {
+            var buf = [UInt8](repeating: 0, count: 256)
+            while true {
+                stopLock.lock()
+                let done = stopEcho
+                stopLock.unlock()
+                if done { break }
+                var remote = sockaddr_storage()
+                var rlen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let n = withUnsafeMutablePointer(to: &remote) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(echoFd, &buf, buf.count, 0, sa, &rlen)
+                    }
+                }
+                if n <= 0 { continue }
+                let outBytes: [UInt8] = (n == 4 && Array(buf[0..<4]) == [0xDE, 0xAD, 0xBE, 0xEF]) ? [0xCA, 0xFE, 0x01] : [0x00, 0x99]
+                _ = outBytes.withUnsafeBytes { bptr in
+                    withUnsafePointer(to: &remote) { rptr in
+                        rptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                            sendto(echoFd, bptr.baseAddress, outBytes.count, 0, sa, rlen)
+                        }
+                    }
+                }
+            }
+            echoDone.fulfill()
+        }
+        let prOk = PsyNetClient.probeUdpHost(host: "127.0.0.1", port: echoPort, requestHex: "deadbeef", responsePrefixHex: "cafe", timeoutMs: 500)
+        XCTAssertTrue(prOk.reachable)
+        XCTAssertEqual(prOk.statusCode, "ok")
+        let prRef = PsyNetClient.probeUdpHost(host: "127.0.0.1", port: echoPort, requestHex: "0102", responsePrefixHex: "cafe", timeoutMs: 250)
+        XCTAssertTrue(prRef.reachable)
+        XCTAssertEqual(prRef.statusCode, "refused")
+        stopLock.lock()
+        stopEcho = true
+        stopLock.unlock()
+        wait(for: [echoDone], timeout: 2.0)
+        close(echoFd)
+
+        // 6. parseLanBeacon and LanBeaconScanner
+        let bVl7 = try XCTUnwrap(PsyNetClient.parseLanBeacon("BT1|27777|1|4|coop|HUB|Alice", senderIp: "192.168.1.10", prefix: "BT1", format: "version_last", protocolVersion: 1))
+        XCTAssertEqual(bVl7.version, 1)
+        XCTAssertTrue(bVl7.isLan)
+        XCTAssertTrue(bVl7.isCompatible)
+        let bVl10 = try XCTUnwrap(PsyNetClient.parseLanBeacon("BT1|27777|2|4|coop|HUB|Alice|1|Room|3", senderIp: "192.168.1.10", prefix: "BT1", format: "version_last", protocolVersion: 2))
+        XCTAssertEqual(bVl10.version, 3)
+        XCTAssertTrue(bVl10.hasPassword)
+        XCTAssertFalse(bVl10.isCompatible)
+        let bVf9 = try XCTUnwrap(PsyNetClient.parseLanBeacon("DC1|2|27778|1|4|coop|HUB|Bob|0", senderIp: "10.0.0.5", prefix: "DC1", format: "version_first", protocolVersion: 2))
+        XCTAssertEqual(bVf9.version, 2)
+        XCTAssertTrue(bVf9.isCompatible)
+        let bVf10 = try XCTUnwrap(PsyNetClient.parseLanBeacon("DC1|2|27778|1|4|coop|HUB|Bob|1|BobRoom", senderIp: "10.0.0.5", prefix: "DC1", format: "version_first", protocolVersion: 2))
+        XCTAssertEqual(bVf10.serverName, "BobRoom")
+        XCTAssertNil(PsyNetClient.parseLanBeacon("OTHER|27777|1|4|coop|HUB|Alice", senderIp: "192.168.1.10", prefix: "BT1", format: "version_last"))
+        XCTAssertNil(PsyNetClient.parseLanBeacon("DC1|2|27778|1|4|coop\u{01}|HUB|Bob|0", senderIp: "10.0.0.5", prefix: "DC1", format: "version_first"))
+        XCTAssertNil(PsyNetClient.parseLanBeacon("DC1|2|27778|1|4|coop|HUB|Bob|maybe", senderIp: "10.0.0.5", prefix: "DC1", format: "version_first"))
+
+        let scanner = LanBeaconScanner(port: 27779, prefix: "BT1", format: "version_last", ttlSeconds: 5.0, protocolVersion: 1, localSubnet24: "192.168.1")
+        scanner.feedPacket("BT1|27777|1|4|coop|HUB|SameHost", senderIp: "10.0.0.9", now: 10.0)
+        scanner.feedPacket("BT1|27777|1|4|coop|HUB|SameHost", senderIp: "192.168.1.44", now: 10.5)
+        scanner.feedPacket("BT1|27777|2|4|coop|HUB|SameHost", senderIp: "10.0.0.9", now: 11.0)
+        let rooms = scanner.poll(now: 11.5)
+        XCTAssertEqual(rooms.count, 1)
+        XCTAssertEqual(rooms[0].hostIp, "192.168.1.44")
+        XCTAssertEqual(rooms[0].players, 2)
+        scanner.feedPacket("BT1|27778|1|4|coop|HUB|Other", senderIp: "172.16.0.2", now: 20.0)
+        scanner.feedPacket("BT1|27778|1|4|coop|HUB|Other", senderIp: "172.17.0.3", now: 21.5)
+        XCTAssertEqual(scanner.poll(now: 22.0).first(where: { $0.hostName == "Other" })?.hostIp, "172.16.0.2")
+        XCTAssertEqual(scanner.poll(now: 30.0).count, 0)
+        for i in 0..<(PsyNetClient.maxRooms + 10) {
+            scanner.feedPacket("BT1|\(20000 + i)|1|4|coop|HUB|Host\(i)", senderIp: "192.168.2.\(1 + (i % 200))", now: 40.0 + Double(i) * 0.01)
+        }
+        XCTAssertEqual(scanner.poll(now: 42.0).count, PsyNetClient.maxRooms)
+    }
 }

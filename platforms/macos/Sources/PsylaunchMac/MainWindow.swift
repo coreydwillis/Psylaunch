@@ -518,6 +518,8 @@ struct MainLauncherView: View {
                     hostingTabView
                 } else if tab.kind == "room_browser" {
                     roomBrowserTabView
+                } else if tab.kind == "multiplayer" {
+                    multiplayerTabView
                 } else {
                     settingsTabView(tab)
                 }
@@ -1007,6 +1009,7 @@ struct MainLauncherView: View {
                                 if c.id == "hosting_password" { return vm.session.getHostingPassword() }
                                 if c.id == "hosting_port" { return vm.session.getHostingPort() }
                                 if c.id == "hosting_save_slot" { return vm.session.getHostingSaveSlot() }
+                                if c.id == "hosting_lan_ip" { return PsyNetClient.detectLanIp() }
                                 if let rk = c.ruleKey { return vm.session.getHostingRule(rk) }
                                 return nil
                             },
@@ -1021,6 +1024,7 @@ struct MainLauncherView: View {
                                     if let p = JsonValues.asInt(val) { try? vm.session.setHostingPort(p); vm.bump() }
                                 }
                                 else if c.id == "hosting_save_slot" { try? vm.session.setHostingSaveSlot(String(describing: val ?? "")); vm.bump() }
+                                else if c.id == "hosting_lan_ip" { }
                                 else if let rk = c.ruleKey { vm.setHostingRule(rk, value: val) }
                             }
                         )
@@ -1048,6 +1052,30 @@ struct MainLauncherView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var multiplayerTabView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Picker("", selection: $vm.multiplayerSubView) {
+                    Text(vm.ui("ui.multiplayer.view_join")).tag("join")
+                    Text(vm.ui("ui.multiplayer.view_host")).tag("host")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 340)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+
+            if vm.multiplayerSubView == "host" && vm.manifest.hosting != nil {
+                hostingTabView
+            } else {
+                roomBrowserTabView
+            }
+        }
     }
 
     private var roomBrowserTabView: some View {
@@ -1105,6 +1133,10 @@ struct MainLauncherView: View {
                         .onSubmit {
                             vm.applyBrowserServerOverride()
                         }
+                    Button(vm.ui("ui.browser.ping_server")) {
+                        vm.pingBrowserServer()
+                    }
+                    .buttonStyle(.bordered)
                     Button(vm.ui("ui.browser.server_apply")) {
                         vm.applyBrowserServerOverride()
                     }

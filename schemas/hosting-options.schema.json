@@ -34,6 +34,7 @@
         "showPassword": { "type": "boolean", "default": true },
         "showPort": { "type": "boolean", "default": true },
         "showSaveSlot": { "type": "boolean", "default": true },
+        "showLanAddress": { "type": "boolean", "default": false },
         "defaultPort": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 27777 }
       }
     },

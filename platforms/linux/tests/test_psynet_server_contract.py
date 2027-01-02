@@ -64,6 +64,39 @@ class TestPsyNetServerContract(unittest.TestCase):
                 self.assertFalse(bad.ok)
                 self.assertEqual(bad.error_code, "unsupported_game")
 
+                pong = PsyNetClient.ping_server("127.0.0.1", port, "demo", timeout_seconds=1.5)
+                self.assertTrue(pong.ok, f"Expected PING to succeed, got error={pong.error_code}")
+                self.assertEqual(pong.public_rooms, 0)
+
+                bad_ping = PsyNetClient.ping_server("127.0.0.1", port, "unknown_game", timeout_seconds=1.5)
+                self.assertFalse(bad_ping.ok)
+                self.assertEqual(bad_ping.error_code, "unsupported_game")
+
+                missing = PsyNetClient.lookup_room("127.0.0.1", port, "demo", "NOPE-99", timeout_seconds=1.5, protocol_version=1)
+                self.assertFalse(missing.ok)
+                self.assertEqual(missing.error_code, "not_found")
+
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as host_sock:
+                    host_sock.settimeout(1.5)
+                    host_sock.sendto(b"PSYRELAY1|PROVE", ("127.0.0.1", port))
+                    prove_reply, _ = host_sock.recvfrom(512)
+                    parts = prove_reply.decode("utf-8", errors="replace").strip().split("|")
+                    if len(parts) >= 3 and parts[1] == "LIST_CHALLENGE":
+                        reg_msg = f"PSYRELAY1|REGISTER3|TEST-42|2|8|coop|HUB|HostOne|1|0|Contract Room|demo|1|{parts[2]}"
+                    else:
+                        reg_msg = "PSYRELAY1|REGISTER3|TEST-42|2|8|coop|HUB|HostOne|1|0|Contract Room|demo|1"
+                    host_sock.sendto(reg_msg.encode("utf-8"), ("127.0.0.1", port))
+                    reg_reply, _ = host_sock.recvfrom(512)
+                    self.assertTrue(reg_reply.startswith(b"PSYRELAY1|REGISTERED|TEST-42|"), reg_reply)
+
+                found = PsyNetClient.lookup_room("127.0.0.1", port, "demo", "TEST-42", timeout_seconds=1.5, protocol_version=1)
+                self.assertTrue(found.ok, f"Expected LOOKUP3 to find TEST-42, got error={found.error_code}")
+                self.assertIsNotNone(found.lobby)
+                assert found.lobby is not None
+                self.assertEqual(found.lobby.code, "TEST-42")
+                self.assertEqual(found.lobby.players, 2)
+                self.assertTrue(found.lobby.is_compatible)
+
                 dead_port = _free_udp_port()
                 timed_out = PsyNetClient.list_lobbies("127.0.0.1", dead_port, "demo", timeout_seconds=0.25, protocol_version=1)
                 self.assertFalse(timed_out.ok)

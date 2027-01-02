@@ -3003,6 +3003,7 @@ namespace PsylaunchTests
                 TestGyroImuRadialAndModalCancel(demoDir, stdPath);
                 TestDiscoveryOnboardingRecoveryRegistryLegacyAndSnapshots(demoDir, stdPath);
                 TestModManagerAndStagedAddonInstaller(demoDir, stdPath);
+                TestWave3D2ControllerAndNetworking(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }
@@ -3990,6 +3991,314 @@ namespace PsylaunchTests
                 Console.WriteLine("PASS mod_manager_and_staged_addon_installer");
             }
             finally { try { Directory.Delete(td, true); } catch { } }
+        }
+
+        static void TestWave3D2ControllerAndNetworking(string demoDir, string stdPath)
+        {
+            // 1. Controller helpers and SDL_GAMECONTROLLERCONFIG
+            Assert(ControllerNavProcessor.IsSteamVirtualPad("Steam Virtual Gamepad", 0x28DE), "IsSteamVirtualPad VID 0x28DE");
+            Assert(ControllerNavProcessor.IsSteamVirtualPad("Generic Valve Pad", 0), "IsSteamVirtualPad Valve name");
+            Assert(!ControllerNavProcessor.IsSteamVirtualPad("DualSense Wireless Controller", 0x054C), "IsSteamVirtualPad DualSense false");
+
+            string cStyle, cName;
+            ControllerNavProcessor.ChoosePreferredController(new List<KeyValuePair<string, int>>(), out cStyle, out cName);
+            Assert(cStyle == "none" && cName == "", "empty devices returns none");
+
+            ControllerNavProcessor.ChoosePreferredController(new List<KeyValuePair<string, int>>
+            {
+                new KeyValuePair<string, int>("Steam Virtual Gamepad", 0x28DE)
+            }, out cStyle, out cName);
+            Assert(cStyle == "xbox" && cName == "Steam Virtual Gamepad", "Steam virtual pad alone returns xbox");
+
+            ControllerNavProcessor.ChoosePreferredController(new List<KeyValuePair<string, int>>
+            {
+                new KeyValuePair<string, int>("Steam Virtual Gamepad", 0x28DE),
+                new KeyValuePair<string, int>("DualSense Wireless Controller", 0x054C)
+            }, out cStyle, out cName);
+            Assert(cStyle == "playstation" && cName == "DualSense Wireless Controller", "DualSense overrides Steam virtual pad");
+
+            ControllerNavProcessor.ChoosePreferredController(new List<KeyValuePair<string, int>>
+            {
+                new KeyValuePair<string, int>("Steam Deck", 0x28DE),
+                new KeyValuePair<string, int>("Pro Controller", 0x057E)
+            }, out cStyle, out cName);
+            Assert(cStyle == "nintendo" && cName == "Pro Controller", "Switch Pro overrides Steam Deck virtual pad");
+
+            string cfgNorm = ControllerNavProcessor.BuildSdlGamecontrollerConfig(false);
+            string cfgSwap = ControllerNavProcessor.BuildSdlGamecontrollerConfig(true);
+            Assert(cfgNorm.Contains("a:b1,b:b0"), "normal Switch Pro mapping");
+            Assert(cfgSwap.Contains("b:b1,a:b0"), "swapped Switch Pro mapping");
+            string merged = ControllerNavProcessor.MergeSdlGamecontrollerConfig(
+                "030000004C050000E60C000011010000,Custom DualSense,a:b1,b:b0,\n",
+                cfgNorm);
+            string[] mergedLines = merged.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int dsCount = 0;
+            for (int i = 0; i < mergedLines.Length; i++)
+            {
+                if (mergedLines[i].ToLowerInvariant().StartsWith("030000004c050000e60c000011010000,")) dsCount++;
+            }
+            Assert(dsCount == 1 && mergedLines.Length == 5 && merged.Contains("Custom DualSense"), "SDL merge deduplicates GUID case-insensitively");
+
+            // 2. AssembleLaunchPlan SDL injection + UITree showLanAddress & multiplayer tab
+            WithTempDir(td =>
+            {
+                string game = Path.Combine(td, "game");
+                string data = Path.Combine(td, "data");
+                string mDir = Path.Combine(td, "manifest");
+                Directory.CreateDirectory(game);
+                Directory.CreateDirectory(data);
+                Directory.CreateDirectory(mDir);
+                foreach (string fname in new[] { "launcher.json", "strings.json", "hosting-options.json" })
+                    File.Copy(Path.Combine(demoDir, fname), Path.Combine(mDir, fname));
+
+                var mDoc = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(Path.Combine(mDir, "launcher.json"), Encoding.UTF8));
+                var caps = (IDictionary<string, object>)mDoc["capabilities"];
+                caps["controller"] = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "enabled", true },
+                    { "injectSdlGamecontrollerConfig", true },
+                    { "sdlSwapAbxySetting", "vsync" }
+                };
+                File.WriteAllText(Path.Combine(mDir, "launcher.json"), MiniJson.Write(mDoc, true), new UTF8Encoding(false));
+
+                var manifest = ManifestLoader.Load(mDir, "windows", "native", stdPath);
+                var sess = new RuntimeSession(manifest, data, game);
+                sess.SetValue("vsync", true, false);
+                string adapterScript = Path.Combine(td, "sdl_adapter.py");
+                File.WriteAllText(
+                    adapterScript,
+                    "import json, sys\n" +
+                    "req = json.loads(sys.stdin.read())\n" +
+                    "if req['hook'] == 'build_launch_plan':\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {\n" +
+                    "        'executable': 'game.bin', 'args': [],\n" +
+                    "        'env': {'SDL_GAMECONTROLLERCONFIG': '030000004c050000e60c000011010000,AdapterPad,a:b0,b:b1,'}\n" +
+                    "    }}))\n" +
+                    "else:\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {}}))\n",
+                    new UTF8Encoding(false));
+                var runner = new GameAdapterRunner(new[] { "python3", adapterScript }, td, "windows", "native", 10000);
+                var plan = sess.AssembleLaunchPlan(runner);
+                string sdlEnv;
+                Assert(plan.Env.TryGetValue("SDL_GAMECONTROLLERCONFIG", out sdlEnv) && sdlEnv.Contains("AdapterPad") && sdlEnv.Contains("b:b1,a:b0"), "AssembleLaunchPlan injects and merges SDL_GAMECONTROLLERCONFIG");
+
+                var tabsList = (IList<object>)mDoc["tabs"];
+                ((IDictionary<string, object>)tabsList[tabsList.Count - 1])["kind"] = "multiplayer";
+                File.WriteAllText(Path.Combine(mDir, "launcher.json"), MiniJson.Write(mDoc, true), new UTF8Encoding(false));
+                var hDoc = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(Path.Combine(mDir, "hosting-options.json"), Encoding.UTF8));
+                IDictionary<string, object> sf;
+                object sfObj;
+                if (hDoc.TryGetValue("sessionFields", out sfObj) && sfObj is IDictionary<string, object>) sf = (IDictionary<string, object>)sfObj;
+                else { sf = new Dictionary<string, object>(StringComparer.Ordinal); hDoc["sessionFields"] = sf; }
+                sf["showLanAddress"] = true;
+                File.WriteAllText(Path.Combine(mDir, "hosting-options.json"), MiniJson.Write(hDoc, true), new UTF8Encoding(false));
+
+                var mMp = ManifestLoader.Load(mDir, "windows", "native", stdPath);
+                var sMp = new RuntimeSession(mMp, data, game);
+                var tree = UITreeBuilder.BuildUITree(sMp, "light");
+                var outTabs = (IList<object>)tree["tabs"];
+                var mpTab = (IDictionary<string, object>)outTabs[outTabs.Count - 1];
+                Assert((string)mpTab["kind"] == "multiplayer", "UITree emits multiplayer tab kind");
+                var secs = (IList<object>)mpTab["sections"];
+                Assert((string)((IDictionary<string, object>)secs[0])["id"] == "browser", "multiplayer tab starts with browser section");
+                var ctrlIds = new List<string>();
+                var visOrders = new List<long>();
+                var hidOrders = new List<long>();
+                IDictionary<string, object> lanCtrl = null;
+                foreach (var secObj in secs)
+                {
+                    var ctrls = (IList<object>)((IDictionary<string, object>)secObj)["controls"];
+                    foreach (var cObj in ctrls)
+                    {
+                        var c = (IDictionary<string, object>)cObj;
+                        string cid = (string)c["id"];
+                        long ord = Convert.ToInt64(c["tabOrder"]);
+                        ctrlIds.Add(cid);
+                        if (Convert.ToBoolean(c["visible"])) visOrders.Add(ord);
+                        else hidOrders.Add(ord);
+                        if (cid == "hosting_lan_ip") lanCtrl = c;
+                    }
+                }
+                int saveIdx = ctrlIds.IndexOf("hosting_save_slot");
+                int lanIdx = ctrlIds.IndexOf("hosting_lan_ip");
+                Assert(saveIdx >= 0 && lanIdx > saveIdx, "hosting_lan_ip follows hosting_save_slot");
+                Assert(lanCtrl != null && (string)lanCtrl["type"] == "info_row" && (string)lanCtrl["value"] == "<LAN_IP>", "hosting_lan_ip normalized to <LAN_IP>");
+                for (int i = 0; i < visOrders.Count; i++) Assert(visOrders[i] == i, "visible tabOrder is monotonic");
+                for (int i = 0; i < hidOrders.Count; i++) Assert(hidOrders[i] == -1, "hidden tabOrder is -1");
+            });
+
+            // 3. Packet parsing and error codes
+            Assert(PsyNetClient.ErrorKeyForCode("not_found") == "ui.psynet.room_not_found", "not_found error key");
+            Assert(PsyNetClient.ErrorKeyForCode("wrong_game") == "ui.psynet.wrong_game", "wrong_game error key");
+            var pongPkt = PsyNetClient.ParseServerPacket("PSYRELAY1|PONG|3|7|Relay Alpha|Welcome");
+            Assert(pongPkt.Kind == "PONG" && pongPkt.PublicRooms == 3 && pongPkt.TotalRooms == 7 && pongPkt.ServerName == "Relay Alpha" && pongPkt.Motd == "Welcome", "parse PONG full");
+            Assert(PsyNetClient.ParseServerPacket("PSYRELAY1|PONG|1|2").ServerName == "", "parse PONG short");
+            Assert(PsyNetClient.ParseServerPacket("PSYRELAY1|PONG|bad|2").Kind == "INVALID", "parse PONG bad");
+            var roomPkt = PsyNetClient.ParseServerPacket("PSYRELAY1|ROOM|ABCD|demo|2|3|8|1|coop|HUB|Alice|My Room|42");
+            Assert(roomPkt.Kind == "ROOM" && roomPkt.Game == "demo" && roomPkt.Lobby != null && roomPkt.Lobby.Code == "ABCD" && roomPkt.Lobby.PingMs == 42 && roomPkt.Lobby.HasPassword, "parse ROOM valid");
+            Assert(PsyNetClient.ParseServerPacket("PSYRELAY1|ROOM|ABCD|demo|2|9|8|0|coop|HUB|Alice|My Room").Kind == "INVALID", "parse ROOM invalid players");
+            Assert(PsyNetClient.ParseServerPacket("PSYRELAY1|NOTFOUND|ZZ-1").Kind == "NOTFOUND", "parse NOTFOUND");
+            Assert(PsyNetClient.ParseServerPacket("PSYRELAY1|UNSUPPORTED_GAME").Kind == "UNSUPPORTED_GAME", "parse 2-part UNSUPPORTED_GAME");
+
+            // 4. Loopback UDP mock for PingServer, LookupRoom, CheckUdpPortAvailable
+            using (var srv = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+            {
+                srv.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                int srvPort = ((System.Net.IPEndPoint)srv.LocalEndPoint).Port;
+                srv.ReceiveTimeout = 100;
+                bool stop = false;
+                var srvThread = new System.Threading.Thread(() =>
+                {
+                    byte[] buf = new byte[1024];
+                    while (!stop)
+                    {
+                        try
+                        {
+                            System.Net.EndPoint ep = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                            int n = srv.ReceiveFrom(buf, ref ep);
+                            string msg = Encoding.UTF8.GetString(buf, 0, n);
+                            string[] parts = msg.Split('|');
+                            if (parts.Length < 3 || parts[0] != "PSYRELAY1") continue;
+                            string reply = null;
+                            if (parts[1] == "PING")
+                                reply = parts[2] == "demo" ? "PSYRELAY1|PONG|2|5|Mock Relay|Hi" : "PSYRELAY1|UNSUPPORTED_GAME|" + parts[2];
+                            else if (parts[1] == "LOOKUP3" && parts.Length >= 4)
+                            {
+                                if (parts.Length == 4) reply = "PSYRELAY1|LIST_CHALLENGE|123-456";
+                                else if (parts[3] == "GOOD1") reply = "PSYRELAY1|ROOM|GOOD1|demo|1|2|8|0|coop|HUB|Host|Nice|15";
+                                else if (parts[3] == "WRONG1") reply = "PSYRELAY1|ROOM|WRONG1|other|1|2|8|0|coop|HUB|Host|Other|15";
+                                else if (parts[3] == "OLDVER") reply = "PSYRELAY1|ROOM|OLDVER|demo|9|2|8|0|coop|HUB|Host|Old|15";
+                                else reply = "PSYRELAY1|NOTFOUND|" + parts[3];
+                            }
+                            if (reply != null)
+                            {
+                                byte[] rb = Encoding.UTF8.GetBytes(reply);
+                                srv.SendTo(rb, ep);
+                            }
+                        }
+                        catch (System.Net.Sockets.SocketException) { }
+                        catch (ObjectDisposedException) { break; }
+                    }
+                });
+                srvThread.IsBackground = true;
+                srvThread.Start();
+                try
+                {
+                    var pOk = PsyNetClient.PingServer("127.0.0.1", srvPort, "demo", 1.0);
+                    Assert(pOk.Ok && pOk.PublicRooms == 2 && pOk.ServerName == "Mock Relay", "PingServer ok");
+                    var pBad = PsyNetClient.PingServer("127.0.0.1", srvPort, "nope", 1.0);
+                    Assert(!pBad.Ok && pBad.ErrorCode == "unsupported_game", "PingServer unsupported_game");
+
+                    var lOk = PsyNetClient.LookupRoom("127.0.0.1", srvPort, "demo", "GOOD1", 1.0, 1);
+                    Assert(lOk.Ok && lOk.Lobby != null && lOk.Lobby.IsCompatible, "LookupRoom GOOD1");
+                    var lOld = PsyNetClient.LookupRoom("127.0.0.1", srvPort, "demo", "OLDVER", 1.0, 1);
+                    Assert(lOld.Ok && lOld.Lobby != null && !lOld.Lobby.IsCompatible, "LookupRoom OLDVER incompatible");
+                    var lNf = PsyNetClient.LookupRoom("127.0.0.1", srvPort, "demo", "MISS1", 1.0, 1);
+                    Assert(!lNf.Ok && lNf.ErrorCode == "not_found", "LookupRoom NOTFOUND");
+                    var lWg = PsyNetClient.LookupRoom("127.0.0.1", srvPort, "demo", "WRONG1", 1.0, 1);
+                    Assert(!lWg.Ok && lWg.ErrorCode == "wrong_game", "LookupRoom wrong_game");
+
+                    Assert(PsyNetClient.CheckUdpPortAvailable(0).ErrorCode == "invalid_port", "port 0 invalid");
+                    Assert(PsyNetClient.CheckUdpPortAvailable(70000).ErrorCode == "invalid_port", "port 70000 invalid");
+                    var busy = PsyNetClient.CheckUdpPortAvailable(srvPort, "127.0.0.1");
+                    Assert(!busy.Available && busy.ErrorCode == "port_in_use", "bound port detected as in use");
+                    int freePort;
+                    using (var tmpS = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+                    {
+                        tmpS.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                        freePort = ((System.Net.IPEndPoint)tmpS.LocalEndPoint).Port;
+                    }
+                    Assert(PsyNetClient.CheckUdpPortAvailable(freePort, "127.0.0.1").Available, "free port available");
+                }
+                finally
+                {
+                    stop = true;
+                    srvThread.Join(1000);
+                }
+            }
+
+            // 5. ProbeUdpHost loopback
+            int deadPort;
+            using (var deadS = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+            {
+                deadS.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                deadPort = ((System.Net.IPEndPoint)deadS.LocalEndPoint).Port;
+            }
+            Assert(PsyNetClient.PingServer("127.0.0.1", deadPort, "demo", 0.15).ErrorCode == "offline", "PingServer timeout offline");
+            Assert(PsyNetClient.ProbeUdpHost("127.0.0.1", 12345, "zz").StatusCode == "invalid_address", "ProbeUdpHost invalid hex");
+            Assert(!PsyNetClient.ProbeUdpHost("127.0.0.1", deadPort, "deadbeef", "", 200).Reachable, "ProbeUdpHost silent unreachable");
+            using (var echo = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+            {
+                echo.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                int echoPort = ((System.Net.IPEndPoint)echo.LocalEndPoint).Port;
+                echo.ReceiveTimeout = 100;
+                bool stopEcho = false;
+                var echoThread = new System.Threading.Thread(() =>
+                {
+                    byte[] buf = new byte[256];
+                    while (!stopEcho)
+                    {
+                        try
+                        {
+                            System.Net.EndPoint ep = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                            int n = echo.ReceiveFrom(buf, ref ep);
+                            if (n == 4 && buf[0] == 0xDE && buf[1] == 0xAD && buf[2] == 0xBE && buf[3] == 0xEF)
+                                echo.SendTo(new byte[] { 0xCA, 0xFE, 0x01 }, ep);
+                            else
+                                echo.SendTo(new byte[] { 0x00, 0x99 }, ep);
+                        }
+                        catch (System.Net.Sockets.SocketException) { }
+                        catch (ObjectDisposedException) { break; }
+                    }
+                });
+                echoThread.IsBackground = true;
+                echoThread.Start();
+                try
+                {
+                    var prOk = PsyNetClient.ProbeUdpHost("127.0.0.1", echoPort, "deadbeef", "cafe", 500);
+                    Assert(prOk.Reachable && prOk.StatusCode == "ok", "ProbeUdpHost ok");
+                    var prRef = PsyNetClient.ProbeUdpHost("127.0.0.1", echoPort, "0102", "cafe", 250);
+                    Assert(prRef.Reachable && prRef.StatusCode == "refused", "ProbeUdpHost refused");
+                }
+                finally
+                {
+                    stopEcho = true;
+                    echoThread.Join(1000);
+                }
+            }
+
+            // 6. ParseLanBeacon and LanBeaconScanner
+            var bVl7 = PsyNetClient.ParseLanBeacon("BT1|27777|1|4|coop|HUB|Alice", "192.168.1.10", "BT1", "version_last", 1);
+            Assert(bVl7 != null && bVl7.Version == 1 && bVl7.IsLan && bVl7.IsCompatible, "version_last 7-field beacon");
+            var bVl10 = PsyNetClient.ParseLanBeacon("BT1|27777|2|4|coop|HUB|Alice|1|Room|3", "192.168.1.10", "BT1", "version_last", 2);
+            Assert(bVl10 != null && bVl10.Version == 3 && bVl10.HasPassword && !bVl10.IsCompatible, "version_last 10-field beacon");
+            var bVf9 = PsyNetClient.ParseLanBeacon("DC1|2|27778|1|4|coop|HUB|Bob|0", "10.0.0.5", "DC1", "version_first", 2);
+            Assert(bVf9 != null && bVf9.Version == 2 && bVf9.IsCompatible, "version_first 9-field beacon");
+            var bVf10 = PsyNetClient.ParseLanBeacon("DC1|2|27778|1|4|coop|HUB|Bob|1|BobRoom", "10.0.0.5", "DC1", "version_first", 2);
+            Assert(bVf10 != null && bVf10.ServerName == "BobRoom", "version_first 10-field beacon");
+            Assert(PsyNetClient.ParseLanBeacon("OTHER|27777|1|4|coop|HUB|Alice", "192.168.1.10", "BT1", "version_last") == null, "wrong prefix rejected");
+            Assert(PsyNetClient.ParseLanBeacon("DC1|2|27778|1|4|coop\x01|HUB|Bob|0", "10.0.0.5", "DC1", "version_first") == null, "control char rejected");
+            Assert(PsyNetClient.ParseLanBeacon("DC1|2|27778|1|4|coop|HUB|Bob|maybe", "10.0.0.5", "DC1", "version_first") == null, "bad pw rejected");
+
+            using (var scanner = new LanBeaconScanner(27779, "BT1", "version_last", 5.0, 1, "192.168.1"))
+            {
+                scanner.FeedPacket("BT1|27777|1|4|coop|HUB|SameHost", "10.0.0.9", 10.0);
+                scanner.FeedPacket("BT1|27777|1|4|coop|HUB|SameHost", "192.168.1.44", 10.5);
+                scanner.FeedPacket("BT1|27777|2|4|coop|HUB|SameHost", "10.0.0.9", 11.0);
+                var rooms = scanner.Poll(11.5);
+                Assert(rooms.Count == 1 && rooms[0].HostIp == "192.168.1.44" && rooms[0].Players == 2, "LAN scanner prefers local /24");
+                scanner.FeedPacket("BT1|27778|1|4|coop|HUB|Other", "172.16.0.2", 20.0);
+                scanner.FeedPacket("BT1|27778|1|4|coop|HUB|Other", "172.17.0.3", 21.5);
+                var afterOther = scanner.Poll(22.0);
+                string otherIp = "";
+                for (int i = 0; i < afterOther.Count; i++) if (afterOther[i].HostName == "Other") otherIp = afterOther[i].HostIp;
+                Assert(otherIp == "172.16.0.2", "LAN scanner keeps existing off-subnet IP within 3s");
+                Assert(scanner.Poll(30.0).Count == 0, "LAN scanner expires stale entries");
+                for (int i = 0; i < PsyNetClient.MaxRooms + 10; i++)
+                    scanner.FeedPacket("BT1|" + (20000 + i) + "|1|4|coop|HUB|Host" + i, "192.168.2." + (1 + (i % 200)), 40.0 + i * 0.01);
+                Assert(scanner.Poll(42.0).Count == PsyNetClient.MaxRooms, "LAN scanner caps at MaxRooms (64)");
+            }
+            Console.WriteLine("PASS wave3d2_controller_and_networking");
         }
     }
 }

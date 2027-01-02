@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import errno
+import ipaddress
 import os
 from pathlib import Path
 import re
 import socket
+import struct
 import time
 from typing import Any, Callable, Mapping, Sequence
 import urllib.request
@@ -24,6 +27,8 @@ _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{0,31}$")
 _FINGERPRINT_RE = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 _IPV6_HOST_RE = re.compile(r"^[0-9A-Fa-f:]{2,45}$")
+_HEX_BYTES_RE = re.compile(r"^(?:[0-9a-fA-F]{2})+$")
+_LAN_PREFIX_RE = re.compile(r"^[A-Z0-9_-]{2,32}$")
 
 _BIDI_CHARS = {
     "\u061c",
@@ -80,6 +85,46 @@ class PsyNetListResult:
     error_string_key: str | None = None
     min_version: str | None = None
     retried: bool = False
+
+
+@dataclass(frozen=True)
+class PsyNetPingResult:
+    ok: bool
+    latency_ms: int = 0
+    public_rooms: int = 0
+    total_rooms: int = 0
+    server_name: str = ""
+    motd: str = ""
+    error_code: str | None = None
+    error_string_key: str | None = None
+
+
+@dataclass(frozen=True)
+class PsyNetLookupResult:
+    ok: bool
+    lobby: PsyNetLobby | None = None
+    room_game: str = ""
+    latency_ms: int = 0
+    error_code: str | None = None
+    error_string_key: str | None = None
+    min_version: str | None = None
+
+
+@dataclass(frozen=True)
+class UdpPortCheckResult:
+    available: bool
+    port: int
+    error_code: str | None = None
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class HostProbeResult:
+    reachable: bool
+    status_code: str
+    latency_ms: int = 0
+    response_hex: str = ""
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -338,9 +383,18 @@ def error_key_for_code(error_code: str) -> str:
         "room_closed": "ui.psynet.room_closed",
         "invalid_room": "ui.psynet.invalid_room",
         "blocked_name": "ui.psynet.blocked_name",
+        "not_found": "ui.psynet.room_not_found",
+        "wrong_game": "ui.psynet.wrong_game",
         "offline": "ui.psynet.offline",
     }
     return mapping.get(error_code, "ui.psynet.offline")
+
+
+def _parse_strict_uint(raw: str, max_len: int = 10) -> int | None:
+    s = raw.strip()
+    if not s or len(s) > max_len or not s.isascii() or not s.isdigit():
+        return None
+    return int(s)
 
 
 def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
@@ -414,6 +468,69 @@ def parse_lobby_packet(packet: str) -> PsyNetLobby | None:
     )
 
 
+def parse_room_packet(packet: str) -> tuple[str, PsyNetLobby] | None:
+    if not packet or len(packet.encode("utf-8", errors="replace")) > PSYNET_MAX_PACKET_BYTES:
+        return None
+    parts = packet.rstrip("\r\n").split("|")
+    if len(parts) < 12 or parts[0] != PSYNET_PROTOCOL_PREFIX or parts[1] != "ROOM":
+        return None
+
+    code = sanitize_psynet_text(parts[2], 32)
+    if not code or not _ROOM_CODE_RE.match(code):
+        return None
+    room_game = sanitize_psynet_text(parts[3], 16)
+    if not room_game or not _GAME_ID_RE.match(room_game):
+        return None
+
+    version = _parse_strict_uint(parts[4], 10)
+    players = _parse_strict_uint(parts[5], 5)
+    max_players = _parse_strict_uint(parts[6], 5)
+    if version is None or players is None or max_players is None:
+        return None
+    if version < 1 or version > 4294967295 or max_players < 1 or max_players > 16 or players > max_players:
+        return None
+
+    pw_raw = parts[7].strip().lower()
+    if pw_raw in ("1", "true"):
+        has_password = True
+    elif pw_raw in ("0", "false", ""):
+        has_password = False
+    else:
+        return None
+
+    mode = _sanitize_utf8_exact(parts[8], 24)
+    level = _sanitize_utf8_exact(parts[9], 32)
+    host_name = _sanitize_utf8_exact(parts[10], 32)
+    server_name = _sanitize_utf8_exact(parts[11], 48)
+    if mode is None or level is None or host_name is None or server_name is None:
+        return None
+    if (mode and not _ROOM_CODE_RE.match(mode)) or (level and not _ROOM_CODE_RE.match(level)):
+        return None
+
+    ping_ms: int | None = None
+    if len(parts) >= 13 and parts[12].strip():
+        parsed_ping = _parse_strict_uint(parts[12], 5)
+        if parsed_ping is None or parsed_ping < 1 or parsed_ping > 5000:
+            return None
+        ping_ms = parsed_ping
+
+    lobby = PsyNetLobby(
+        code=code,
+        host_ip="",
+        port=0,
+        players=players,
+        max_players=max_players,
+        mode=mode,
+        level=level,
+        host_name=host_name,
+        has_password=has_password,
+        server_name=server_name,
+        version=version,
+        ping_ms=ping_ms,
+    )
+    return room_game, lobby
+
+
 def parse_server_packet(packet: str) -> dict[str, Any]:
     if not packet or len(packet.encode("utf-8", errors="replace")) > PSYNET_MAX_PACKET_BYTES:
         return {"kind": "INVALID"}
@@ -431,6 +548,28 @@ def parse_server_packet(packet: str) -> dict[str, Any]:
         if lobby is not None:
             return {"kind": "LOBBY", "lobby": lobby}
         return {"kind": "INVALID"}
+    if kind == "ROOM":
+        parsed_room = parse_room_packet(packet)
+        if parsed_room is not None:
+            room_game, lobby = parsed_room
+            return {"kind": "ROOM", "game": room_game, "lobby": lobby}
+        return {"kind": "INVALID"}
+    if kind == "NOTFOUND" and len(parts) >= 3:
+        return {"kind": "NOTFOUND", "code": sanitize_psynet_text(parts[2], 32)}
+    if kind == "PONG" and len(parts) >= 4:
+        pub_count = _parse_strict_uint(parts[2], 8)
+        total_count = _parse_strict_uint(parts[3], 8)
+        if pub_count is None or total_count is None or pub_count > 100000 or total_count > 100000:
+            return {"kind": "INVALID"}
+        server_name = sanitize_psynet_text(parts[4], 64) if len(parts) >= 5 else ""
+        motd = sanitize_psynet_text(parts[5], 128) if len(parts) >= 6 else ""
+        return {
+            "kind": "PONG",
+            "public_rooms": pub_count,
+            "total_rooms": total_count,
+            "server_name": server_name,
+            "motd": motd,
+        }
     if kind == "LIST_END" and len(parts) >= 3:
         try:
             count = int(parts[2].strip())
@@ -439,8 +578,9 @@ def parse_server_packet(packet: str) -> dict[str, Any]:
         if count < 0 or count > PSYNET_MAX_ROOMS:
             return {"kind": "INVALID"}
         return {"kind": "LIST_END", "count": count}
-    if kind == "UNSUPPORTED_GAME" and len(parts) >= 3:
-        return {"kind": "UNSUPPORTED_GAME", "game": sanitize_psynet_text(parts[2], 32)}
+    if kind == "UNSUPPORTED_GAME" and len(parts) >= 2:
+        game = sanitize_psynet_text(parts[2], 32) if len(parts) >= 3 else ""
+        return {"kind": "UNSUPPORTED_GAME", "game": game}
     if kind == "UPDATE_REQUIRED" and len(parts) >= 4:
         return {
             "kind": "UPDATE_REQUIRED",
@@ -730,3 +870,653 @@ class PsyNetClient:
                         error_string_key=error_key_for_code(err_code),
                         retried=retried,
                     )
+
+    @staticmethod
+    def ping_server(
+        host: str,
+        port: int,
+        game_id: str,
+        timeout_seconds: float = 2.0,
+    ) -> PsyNetPingResult:
+        if not _GAME_ID_RE.match(game_id) or not _is_valid_host(host) or port < 1 or port > 65535:
+            return PsyNetPingResult(
+                ok=False,
+                error_code="offline",
+                error_string_key=error_key_for_code("offline"),
+            )
+        try:
+            addr_infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
+        except OSError:
+            return PsyNetPingResult(
+                ok=False,
+                error_code="offline",
+                error_string_key=error_key_for_code("offline"),
+            )
+        if not addr_infos:
+            return PsyNetPingResult(
+                ok=False,
+                error_code="offline",
+                error_string_key=error_key_for_code("offline"),
+            )
+        req = f"{PSYNET_PROTOCOL_PREFIX}|PING|{game_id}".encode("utf-8")
+        last_res = PsyNetPingResult(
+            ok=False,
+            error_code="offline",
+            error_string_key=error_key_for_code("offline"),
+        )
+        for family, socktype, proto, _, sockaddr in addr_infos:
+            with socket.socket(family, socktype, proto) as sock:
+                start = time.monotonic()
+                deadline = start + max(0.05, timeout_seconds)
+                try:
+                    sock.sendto(req, sockaddr)
+                except OSError:
+                    continue
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    sock.settimeout(remaining)
+                    try:
+                        data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
+                    except OSError:
+                        break
+                    if remote[:2] != sockaddr[:2]:
+                        continue
+                    parsed = parse_server_packet(data.decode("utf-8", errors="replace"))
+                    kind = parsed.get("kind")
+                    elapsed_ms = max(0, int((time.monotonic() - start) * 1000))
+                    if kind == "PONG":
+                        return PsyNetPingResult(
+                            ok=True,
+                            latency_ms=elapsed_ms,
+                            public_rooms=int(parsed["public_rooms"]),
+                            total_rooms=int(parsed["total_rooms"]),
+                            server_name=str(parsed.get("server_name") or ""),
+                            motd=str(parsed.get("motd") or ""),
+                        )
+                    if kind == "UNSUPPORTED_GAME":
+                        return PsyNetPingResult(
+                            ok=False,
+                            latency_ms=elapsed_ms,
+                            error_code="unsupported_game",
+                            error_string_key=error_key_for_code("unsupported_game"),
+                        )
+                    if kind == "UPDATE_REQUIRED":
+                        return PsyNetPingResult(
+                            ok=False,
+                            latency_ms=elapsed_ms,
+                            error_code="update_required",
+                            error_string_key=error_key_for_code("update_required"),
+                        )
+                    if kind == "RATE_LIMIT":
+                        return PsyNetPingResult(
+                            ok=False,
+                            latency_ms=elapsed_ms,
+                            error_code="rate_limit",
+                            error_string_key=error_key_for_code("rate_limit"),
+                        )
+                    if kind in ("ROOM_CLOSED", "INVALID_ROOM", "BLOCKED_NAME"):
+                        err_code = str(kind).lower()
+                        return PsyNetPingResult(
+                            ok=False,
+                            latency_ms=elapsed_ms,
+                            error_code=err_code,
+                            error_string_key=error_key_for_code(err_code),
+                        )
+        return last_res
+
+    @staticmethod
+    def lookup_room(
+        host: str,
+        port: int,
+        game_id: str,
+        room_code: str,
+        timeout_seconds: float = 2.0,
+        protocol_version: int | None = None,
+    ) -> PsyNetLookupResult:
+        code = (room_code or "").strip()
+        if (
+            not _GAME_ID_RE.match(game_id)
+            or not _ROOM_CODE_RE.match(code)
+            or not _is_valid_host(host)
+            or port < 1
+            or port > 65535
+        ):
+            return PsyNetLookupResult(
+                ok=False,
+                error_code="offline",
+                error_string_key=error_key_for_code("offline"),
+            )
+        try:
+            addr_infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
+        except OSError:
+            return PsyNetLookupResult(
+                ok=False,
+                error_code="offline",
+                error_string_key=error_key_for_code("offline"),
+            )
+        if not addr_infos:
+            return PsyNetLookupResult(
+                ok=False,
+                error_code="offline",
+                error_string_key=error_key_for_code("offline"),
+            )
+        last_res = PsyNetLookupResult(
+            ok=False,
+            error_code="offline",
+            error_string_key=error_key_for_code("offline"),
+        )
+        for family, socktype, proto, _, sockaddr in addr_infos:
+            for _attempt in range(2):
+                res = PsyNetClient._single_lookup_attempt(
+                    family=family,
+                    socktype=socktype,
+                    proto=proto,
+                    sockaddr=sockaddr,
+                    game_id=game_id,
+                    room_code=code,
+                    timeout_seconds=timeout_seconds,
+                    protocol_version=protocol_version,
+                )
+                last_res = res
+                if res.ok or res.error_code != "offline":
+                    return res
+        return last_res
+
+    @staticmethod
+    def _single_lookup_attempt(
+        family: int,
+        socktype: int,
+        proto: int,
+        sockaddr: Any,
+        game_id: str,
+        room_code: str,
+        timeout_seconds: float,
+        protocol_version: int | None = None,
+    ) -> PsyNetLookupResult:
+        with socket.socket(family, socktype, proto) as sock:
+            start = time.monotonic()
+            initial_req = f"{PSYNET_PROTOCOL_PREFIX}|LOOKUP3|{game_id}|{room_code}".encode("utf-8")
+            try:
+                sock.sendto(initial_req, sockaddr)
+            except OSError:
+                return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+
+            token: str | None = None
+            deadline = start + max(0.05, timeout_seconds)
+            while token is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+                sock.settimeout(remaining)
+                try:
+                    data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
+                except OSError:
+                    return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+                if remote[:2] != sockaddr[:2]:
+                    continue
+                parsed = parse_server_packet(data.decode("utf-8", errors="replace"))
+                kind = parsed.get("kind")
+                elapsed_ms = max(0, int((time.monotonic() - start) * 1000))
+                if kind == "LIST_CHALLENGE":
+                    token = str(parsed["token"])
+                elif kind == "UNSUPPORTED_GAME":
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code="unsupported_game", error_string_key=error_key_for_code("unsupported_game"))
+                elif kind == "UPDATE_REQUIRED":
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code="update_required", error_string_key=error_key_for_code("update_required"), min_version=str(parsed.get("min_version") or ""))
+                elif kind == "RATE_LIMIT":
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code="rate_limit", error_string_key=error_key_for_code("rate_limit"))
+                elif kind in ("ROOM_CLOSED", "INVALID_ROOM", "BLOCKED_NAME"):
+                    err_code = str(kind).lower()
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code=err_code, error_string_key=error_key_for_code(err_code))
+
+            challenged_req = f"{PSYNET_PROTOCOL_PREFIX}|LOOKUP3|{game_id}|{room_code}|{token}".encode("utf-8")
+            if len(challenged_req) > PSYNET_MAX_PACKET_BYTES:
+                return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+            try:
+                sock.sendto(challenged_req, sockaddr)
+            except OSError:
+                return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+
+            deadline = time.monotonic() + max(0.05, timeout_seconds)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+                sock.settimeout(remaining)
+                try:
+                    data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
+                except OSError:
+                    return PsyNetLookupResult(ok=False, error_code="offline", error_string_key=error_key_for_code("offline"))
+                if remote[:2] != sockaddr[:2]:
+                    continue
+                parsed = parse_server_packet(data.decode("utf-8", errors="replace"))
+                kind = parsed.get("kind")
+                elapsed_ms = max(0, int((time.monotonic() - start) * 1000))
+                if kind == "ROOM":
+                    room_game = str(parsed["game"])
+                    lobby: PsyNetLobby = parsed["lobby"]
+                    if room_game != game_id:
+                        return PsyNetLookupResult(
+                            ok=False,
+                            room_game=room_game,
+                            latency_ms=elapsed_ms,
+                            error_code="wrong_game",
+                            error_string_key=error_key_for_code("wrong_game"),
+                        )
+                    if protocol_version is not None and lobby.version != protocol_version:
+                        lobby = PsyNetLobby(
+                            code=lobby.code,
+                            host_ip=lobby.host_ip,
+                            port=lobby.port,
+                            players=lobby.players,
+                            max_players=lobby.max_players,
+                            mode=lobby.mode,
+                            level=lobby.level,
+                            host_name=lobby.host_name,
+                            has_password=lobby.has_password,
+                            server_name=lobby.server_name,
+                            version=lobby.version,
+                            ping_ms=lobby.ping_ms,
+                            is_compatible=False,
+                            is_lan=lobby.is_lan,
+                        )
+                    return PsyNetLookupResult(ok=True, lobby=lobby, room_game=room_game, latency_ms=elapsed_ms)
+                if kind == "NOTFOUND":
+                    return PsyNetLookupResult(
+                        ok=False,
+                        latency_ms=elapsed_ms,
+                        error_code="not_found",
+                        error_string_key=error_key_for_code("not_found"),
+                    )
+                if kind == "UNSUPPORTED_GAME":
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code="unsupported_game", error_string_key=error_key_for_code("unsupported_game"))
+                if kind == "UPDATE_REQUIRED":
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code="update_required", error_string_key=error_key_for_code("update_required"), min_version=str(parsed.get("min_version") or ""))
+                if kind == "RATE_LIMIT":
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code="rate_limit", error_string_key=error_key_for_code("rate_limit"))
+                if kind in ("ROOM_CLOSED", "INVALID_ROOM", "BLOCKED_NAME"):
+                    err_code = str(kind).lower()
+                    return PsyNetLookupResult(ok=False, latency_ms=elapsed_ms, error_code=err_code, error_string_key=error_key_for_code(err_code))
+
+
+def _subnet24(ip: str) -> str:
+    parts = (ip or "").split(".")
+    if len(parts) != 4:
+        return ""
+    try:
+        ipaddress.IPv4Address(ip)
+    except ValueError:
+        return ""
+    return ".".join(parts[:3])
+
+
+def detect_local_ipv4_addresses() -> list[str]:
+    """Return non-loopback local IPv4 addresses (best effort, zero network traffic)."""
+    seen: list[str] = []
+
+    def _add(addr: str) -> None:
+        text = (addr or "").strip()
+        if not text or text in seen:
+            return
+        try:
+            ip = ipaddress.IPv4Address(text)
+        except ValueError:
+            return
+        if ip.is_loopback or ip.is_unspecified:
+            return
+        seen.append(str(ip))
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            _add(s.getsockname()[0])
+    except OSError:
+        pass
+
+    try:
+        for ip_str in socket.gethostbyname_ex(socket.gethostname())[2]:
+            _add(ip_str)
+    except OSError:
+        pass
+
+    if os.name == "posix":
+        try:
+            import fcntl
+
+            siocgifconf = 0x8912
+            buf_size = 4096
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                import array
+
+                arr = array.array("B", b"\0" * buf_size)
+                outbytes = struct.unpack("iL", fcntl.ioctl(s.fileno(), siocgifconf, struct.pack("iL", buf_size, arr.buffer_info()[0])))[0]
+                data = arr.tobytes()[:outbytes]
+                # Linux x86_64/arm64 struct ifreq is 40 bytes; IPv4 address sits at offset 20..24.
+                step = 40 if struct.calcsize("P") == 8 else 32
+                for off in range(0, len(data) - step + 1, step):
+                    if data[off + 16 : off + 18] == struct.pack("<H", socket.AF_INET) or struct.unpack_from("=H", data, off + 16)[0] == socket.AF_INET:
+                        _add(socket.inet_ntoa(data[off + 20 : off + 24]))
+        except Exception:
+            pass
+
+    return seen
+
+
+def detect_lan_ip() -> str:
+    """Best-effort detection of the host's primary LAN IPv4 address (zero network traffic)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+                return ip
+    except OSError:
+        pass
+    addrs = detect_local_ipv4_addresses()
+    if addrs:
+        return addrs[0]
+    return "127.0.0.1"
+
+
+def check_udp_port_available(port: int, host: str = "") -> UdpPortCheckResult:
+    """Test whether a UDP port can be bound exclusively on this host."""
+    if isinstance(port, bool) or not isinstance(port, int) or port < 1 or port > 65535:
+        return UdpPortCheckResult(available=False, port=int(port) if isinstance(port, int) else 0, error_code="invalid_port", detail="Port must be between 1 and 65535")
+    bind_host = (host or "").strip() or "0.0.0.0"
+    family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
+    sock = None
+    try:
+        sock = socket.socket(family, socket.SOCK_DGRAM)
+        sock.bind((bind_host, port))
+        return UdpPortCheckResult(available=True, port=port)
+    except OSError as exc:
+        if exc.errno in (errno.EADDRINUSE, 10048):
+            return UdpPortCheckResult(available=False, port=port, error_code="port_in_use", detail=str(exc))
+        return UdpPortCheckResult(available=False, port=port, error_code="bind_error", detail=str(exc))
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def parse_lan_beacon(
+    payload: str,
+    sender_ip: str,
+    prefix: str,
+    fmt: str = "version_last",
+    protocol_version: int | None = None,
+) -> PsyNetLobby | None:
+    """Parse one LAN discovery beacon (version_last or version_first format)."""
+    if not payload or not _LAN_PREFIX_RE.match(prefix or ""):
+        return None
+    if len(payload.encode("utf-8", errors="replace")) > PSYNET_MAX_PACKET_BYTES:
+        return None
+    ip_text = (sender_ip or "").strip()
+    if not _is_valid_host(ip_text):
+        return None
+    parts = payload.rstrip("\r\n").split("|")
+    if not parts or parts[0] != prefix:
+        return None
+
+    if fmt == "version_first":
+        if len(parts) not in (9, 10):
+            return None
+        version = _parse_strict_uint(parts[1], 5)
+        port = _parse_strict_uint(parts[2], 5)
+        players = _parse_strict_uint(parts[3], 5)
+        max_players = _parse_strict_uint(parts[4], 5)
+        if version is None or port is None or players is None or max_players is None:
+            return None
+        if version > 65535 or port < 1 or port > 65535 or max_players < 1 or max_players > 255 or players > max_players:
+            return None
+        for fld in parts[5:]:
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in fld):
+                return None
+        mode = sanitize_psynet_text(parts[5], 24)
+        level = sanitize_psynet_text(parts[6], 24)
+        host_name = sanitize_psynet_text(parts[7], 24)
+        pw_raw = parts[8]
+        server_name = sanitize_psynet_text(parts[9], 48) if len(parts) == 10 else ""
+        if len(parts[5]) >= 24 or len(parts[6]) >= 24 or not host_name or len(parts[7]) >= 24 or pw_raw not in ("0", "1"):
+            return None
+        if len(parts) == 10 and len(parts[9]) >= 49:
+            return None
+        has_password = pw_raw == "1"
+    elif fmt == "version_last":
+        if len(parts) < 7 or len(parts) > 10:
+            return None
+        port = _parse_strict_uint(parts[1], 6)
+        players = _parse_strict_uint(parts[2], 6)
+        max_players = _parse_strict_uint(parts[3], 6)
+        if port is None or players is None or max_players is None:
+            return None
+        if port < 1 or port > 65535 or players > 255 or max_players < 1 or max_players > 255 or players > max_players:
+            return None
+        mode = sanitize_psynet_text(parts[4], 32)
+        level = sanitize_psynet_text(parts[5], 32)
+        host_name = sanitize_psynet_text(parts[6], 32)
+        if not host_name:
+            return None
+        has_password = False
+        if len(parts) >= 8:
+            pw_raw = parts[7].strip().lower()
+            if pw_raw in ("1", "true"):
+                has_password = True
+            elif pw_raw in ("0", "false", ""):
+                has_password = False
+            else:
+                return None
+        server_name = sanitize_psynet_text(parts[8], 48) if len(parts) >= 9 else ""
+        version = 1
+        if len(parts) >= 10 and parts[9].strip():
+            parsed_ver = _parse_strict_uint(parts[9], 6)
+            if parsed_ver is None or parsed_ver > 65535:
+                return None
+            version = parsed_ver
+    else:
+        return None
+
+    return PsyNetLobby(
+        code=f"lan:{ip_text}:{port}",
+        host_ip=ip_text,
+        port=port,
+        players=players,
+        max_players=max_players,
+        mode=mode,
+        level=level,
+        host_name=host_name,
+        has_password=has_password,
+        server_name=server_name,
+        version=version,
+        ping_ms=0,
+        is_compatible=(protocol_version is None or version == protocol_version),
+        is_lan=True,
+    )
+
+
+class LanBeaconScanner:
+    """Non-blocking UDP listener for LAN game beacons with multi-NIC /24 deduplication."""
+
+    _MAX_BEACONS_PER_POLL = 64
+
+    def __init__(
+        self,
+        port: int,
+        prefix: str,
+        fmt: str = "version_last",
+        ttl_seconds: float = 6.0,
+        protocol_version: int | None = None,
+        local_subnet24: str | None = None,
+    ) -> None:
+        self.port = int(port)
+        self.prefix = prefix
+        self.fmt = fmt
+        self.ttl_seconds = max(1.0, float(ttl_seconds))
+        self.protocol_version = protocol_version
+        self._local_sub24 = _subnet24(detect_lan_ip()) if local_subnet24 is None else local_subnet24
+        self._sock: socket.socket | None = None
+        self._entries: dict[tuple[str, int], tuple[float, PsyNetLobby]] = {}
+
+    def start(self) -> bool:
+        self.stop()
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except OSError:
+                    pass
+            sock.setblocking(False)
+            sock.bind(("", self.port))
+            self._sock = sock
+            return True
+        except OSError:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            return False
+
+    def stop(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+    def feed_packet(self, data: bytes | str, sender_ip: str, now: float | None = None) -> PsyNetLobby | None:
+        stamp = time.monotonic() if now is None else float(now)
+        text = data.decode("utf-8", errors="ignore") if isinstance(data, (bytes, bytearray)) else str(data)
+        parsed = parse_lan_beacon(
+            text,
+            sender_ip=sender_ip,
+            prefix=self.prefix,
+            fmt=self.fmt,
+            protocol_version=self.protocol_version,
+        )
+        if parsed is None:
+            return None
+        key = (parsed.host_name.lower(), parsed.port)
+        existing_pair = self._entries.get(key)
+        if existing_pair is None and len(self._entries) >= PSYNET_MAX_ROOMS:
+            oldest_key = min(self._entries.items(), key=lambda item: item[1][0])[0]
+            del self._entries[oldest_key]
+        chosen_ip = parsed.host_ip
+        if existing_pair is not None:
+            prev_seen, prev_lobby = existing_pair
+            if prev_lobby.host_ip != parsed.host_ip:
+                ex_same = bool(self._local_sub24) and (_subnet24(prev_lobby.host_ip) == self._local_sub24)
+                new_same = bool(self._local_sub24) and (_subnet24(parsed.host_ip) == self._local_sub24)
+                if ex_same and not new_same:
+                    chosen_ip = prev_lobby.host_ip
+                elif not new_same and (stamp - prev_seen) < 3.0:
+                    chosen_ip = prev_lobby.host_ip
+        final_lobby = parsed if chosen_ip == parsed.host_ip else PsyNetLobby(
+            code=f"lan:{chosen_ip}:{parsed.port}",
+            host_ip=chosen_ip,
+            port=parsed.port,
+            players=parsed.players,
+            max_players=parsed.max_players,
+            mode=parsed.mode,
+            level=parsed.level,
+            host_name=parsed.host_name,
+            has_password=parsed.has_password,
+            server_name=parsed.server_name,
+            version=parsed.version,
+            ping_ms=0,
+            is_compatible=parsed.is_compatible,
+            is_lan=True,
+        )
+        self._entries[key] = (stamp, final_lobby)
+        return final_lobby
+
+    def poll(self, now: float | None = None) -> list[PsyNetLobby]:
+        stamp = time.monotonic() if now is None else float(now)
+        if self._sock is not None:
+            for _ in range(self._MAX_BEACONS_PER_POLL):
+                try:
+                    data, addr = self._sock.recvfrom(PSYNET_MAX_PACKET_BYTES)
+                except (BlockingIOError, OSError):
+                    break
+                self.feed_packet(data, addr[0], now=stamp)
+        self._entries = {k: v for k, v in self._entries.items() if (stamp - v[0]) <= self.ttl_seconds}
+        ordered = sorted(self._entries.values(), key=lambda pair: (-pair[0], pair[1].host_ip, pair[1].port))
+        return [pair[1] for pair in ordered]
+
+
+def probe_udp_host(
+    host: str,
+    port: int,
+    request_hex: str,
+    response_prefix_hex: str = "",
+    timeout_ms: int = 1500,
+) -> HostProbeResult:
+    """Send a UDP probe datagram with 250ms retries and validate optional response prefix."""
+    host_text = (host or "").strip()
+    if not _is_valid_host(host_text) or isinstance(port, bool) or not isinstance(port, int) or port < 1 or port > 65535:
+        return HostProbeResult(reachable=False, status_code="invalid_address", detail="Invalid host or port")
+    req_hex = (request_hex or "").strip()
+    if not _HEX_BYTES_RE.match(req_hex) or len(req_hex) > 256:
+        return HostProbeResult(reachable=False, status_code="invalid_address", detail="Invalid requestHex")
+    prefix_hex = (response_prefix_hex or "").strip()
+    if prefix_hex and (not _HEX_BYTES_RE.match(prefix_hex) or len(prefix_hex) > 64):
+        return HostProbeResult(reachable=False, status_code="invalid_address", detail="Invalid responsePrefixHex")
+    req_bytes = bytes.fromhex(req_hex)
+    prefix_bytes = bytes.fromhex(prefix_hex) if prefix_hex else b""
+    clamped_ms = max(100, min(10000, int(timeout_ms)))
+
+    try:
+        addr_infos = socket.getaddrinfo(host_text, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
+    except OSError as exc:
+        return HostProbeResult(reachable=False, status_code="unreachable", detail=str(exc))
+    if not addr_infos:
+        return HostProbeResult(reachable=False, status_code="unreachable", detail="DNS returned no addresses")
+
+    saw_mismatch = False
+    for family, socktype, proto, _, sockaddr in addr_infos:
+        with socket.socket(family, socktype, proto) as sock:
+            start = time.monotonic()
+            deadline = start + (clamped_ms / 1000.0)
+            next_send = start
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                if now >= next_send:
+                    try:
+                        sock.sendto(req_bytes, sockaddr)
+                    except OSError:
+                        break
+                    next_send = now + 0.25
+                wait_slice = min(deadline - now, max(0.02, next_send - now))
+                sock.settimeout(max(0.02, wait_slice))
+                try:
+                    data, remote = sock.recvfrom(PSYNET_MAX_PACKET_BYTES + 64)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if remote[:2] != sockaddr[:2]:
+                    continue
+                elapsed_ms = max(0, int((time.monotonic() - start) * 1000))
+                if not prefix_bytes or data.startswith(prefix_bytes):
+                    return HostProbeResult(
+                        reachable=True,
+                        status_code="ok",
+                        latency_ms=elapsed_ms,
+                        response_hex=data[:64].hex(),
+                    )
+                saw_mismatch = True
+
+    if saw_mismatch:
+        return HostProbeResult(reachable=True, status_code="refused", detail="Unexpected probe response")
+    return HostProbeResult(reachable=False, status_code="unreachable", detail="No response before timeout")
+

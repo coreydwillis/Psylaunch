@@ -3061,19 +3061,24 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(scRest.restoredCount, 1)
 
         // Rollback save failure preserves mp-mod-suspension.json
+        var rawRb = rawM
+        var rbSchema = (rawRb["settingsSchema"] as? [String: Any]) ?? ["version": 1]
+        rbSchema["storeFile"] = "sub/settings.json"
+        rawRb["settingsSchema"] = rbSchema
+        let rbManifestDir = tmp.appendingPathComponent("rb_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: rbManifestDir)
+        try JSONSerialization.data(withJSONObject: rawRb, options: [.sortedKeys]).write(to: rbManifestDir.appendingPathComponent("launcher.json"))
+        let mRb = try ManifestLoader.load(manifestDir: rbManifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
         let rbData = tmp.appendingPathComponent("rb_data", isDirectory: true)
         try fm.createDirectory(at: rbData, withIntermediateDirectories: true)
-        let rbSession = try RuntimeSession(manifest: m, dataDir: rbData, gameDir: gameDir)
+        let rbSession = try RuntimeSession(manifest: mRb, dataDir: rbData, gameDir: gameDir)
         try rbSession.setValue("mod_order", value: [["id": "alpha", "name": "Alpha", "enabled": true]], save: true)
-        let rbSettings = rbData.appendingPathComponent("settings.json")
-        let rbSaved = try Data(contentsOf: rbSettings)
-        try fm.removeItem(at: rbSettings)
-        try fm.createDirectory(at: rbSettings, withIntermediateDirectories: true)
-        try Data("lock".utf8).write(to: rbSettings.appendingPathComponent("lock"))
+        let rbSub = rbData.appendingPathComponent("sub")
+        try fm.removeItem(at: rbSub)
+        try Data("blocker".utf8).write(to: rbSub)
         XCTAssertThrowsError(try ModManager.suspendModsForMp(session: rbSession))
         XCTAssertTrue(fm.fileExists(atPath: try ModManager.mpSuspensionURL(dataDir: rbData).path))
-        try fm.removeItem(at: rbSettings)
-        try rbSaved.write(to: rbSettings)
+        try fm.removeItem(at: rbSub)
 
         // Staged add-on install, conflict, corrupt backup recovery, strict fileCount check, remove
         let src1 = tmp.appendingPathComponent("addon1", isDirectory: true)

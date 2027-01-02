@@ -328,7 +328,7 @@ public enum StagedAddonInstaller {
 
     static func parseEntry(_ raw: [String: Any]) -> StagedAddonEntry? {
         guard let rel = raw["relPath"] as? String,
-              let existed = raw["existedBefore"] as? Bool,
+              let existed = JsonValues.asBool(raw["existedBefore"]),
               let origSha = raw["originalSha256"] as? String,
               let instSha = raw["installedSha256"] as? String,
               let sizeInt = JsonValues.asInt(raw["size"]), sizeInt >= 0,
@@ -367,7 +367,7 @@ public enum StagedAddonInstaller {
         }
         let fileCount: Int
         if let rawFc = doc["fileCount"] {
-            guard !(rawFc is Bool), let fc = JsonValues.asInt(rawFc) else { return nil }
+            guard !JsonValues.isBool(rawFc), let fc = JsonValues.asInt(rawFc) else { return nil }
             fileCount = fc
         } else if strict {
             return nil
@@ -709,7 +709,7 @@ public enum ModManager {
 
     public static func maxModZipBytes(manifest: ResolvedManifest) -> Int64 {
         let cap = modsCap(manifest)
-        if let raw = cap["maxZipBytes"], !(raw is Bool), let val = JsonValues.asInt(raw) {
+        if let raw = cap["maxZipBytes"], !JsonValues.isBool(raw), let val = JsonValues.asInt(raw) {
             return max(minMaxModZipBytes, min(maxMaxModZipBytes, Int64(val)))
         }
         return defaultMaxModZipBytes

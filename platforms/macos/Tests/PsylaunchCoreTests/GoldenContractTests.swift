@@ -2814,5 +2814,17 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: dataDir, snapshotId: "../escape", resolveBase: session.resolveBaseDir))
         XCTAssertTrue(try session.deleteSnapshot(s3.id))
         XCTAssertEqual(session.listSnapshots().count, 1)
+
+        var rawNoSnap = rawM
+        var nsCaps = (rawNoSnap["capabilities"] as? [String: Any]) ?? [:]
+        var nsSnap = (nsCaps["snapshots"] as? [String: Any]) ?? [:]
+        nsSnap["enabled"] = false
+        nsCaps["snapshots"] = nsSnap
+        rawNoSnap["capabilities"] = nsCaps
+        let noSnapDir = tmp.appendingPathComponent("no_snap_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: noSnapDir)
+        try JSONSerialization.data(withJSONObject: rawNoSnap, options: [.sortedKeys]).write(to: noSnapDir.appendingPathComponent("launcher.json"))
+        let mNoSnap = try ManifestLoader.load(manifestDir: noSnapDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: mNoSnap, dataDir: tmp.appendingPathComponent("no_snap_data"), resolveBase: session.resolveBaseDir))
     }
 }

@@ -152,6 +152,9 @@ public enum SnapshotManager {
     ) throws -> SnapshotInfo {
         let fm = FileManager.default
         let cap = (manifest.capabilities["snapshots"] as? [String: Any]) ?? [:]
+        guard JsonValues.asBool(cap["enabled"]) == true else {
+            throw ManifestError("Snapshots capability is not enabled.")
+        }
         let maxSnaps = max(1, JsonValues.asInt(cap["maxSnapshots"]) ?? 10)
         let includeSettings = JsonValues.asBool(cap["includeLauncherSettings"]) ?? true
 

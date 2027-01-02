@@ -2406,6 +2406,29 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             plan = leg_sess.assemble_launch_plan(runner)
             self.assertEqual(plan.args, ["proton"])
 
+            # Disabled snapshots capability must reject create_snapshot
+            raw_no_snap = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_no_snap["capabilities"]["snapshots"]["enabled"] = False
+            no_snap_dir = base / "no_snap_manifest"
+            shutil.copytree(manifest_dir, no_snap_dir)
+            (no_snap_dir / "launcher.json").write_text(json.dumps(raw_no_snap), encoding="utf-8")
+            m_no_snap = load_manifest(no_snap_dir, platform="linux", environment="native")
+            with self.assertRaises(ManifestError):
+                create_snapshot(m_no_snap, base / "no_snap_data", session.resolve_base_dir)
+
+            # HKLM legacy import failure must not abort startup or mark import complete
+            raw_hklm = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_hklm["tabs"][-1]["sections"][0]["controls"][0]["bind"]["hive"] = "HKLM"
+            hklm_dir = base / "hklm_manifest"
+            shutil.copytree(manifest_dir, hklm_dir)
+            (hklm_dir / "launcher.json").write_text(json.dumps(raw_hklm), encoding="utf-8")
+            m_hklm = load_manifest(hklm_dir, platform="linux", environment="native")
+            hklm_data = base / "hklm_data"
+            hklm_data.mkdir()
+            hklm_sess = RuntimeSession(m_hklm, hklm_data, inst_steam, adapter_runner=runner)
+            self.assertFalse(hklm_sess.launcher_state.legacy_config_imported)
+            self.assertFalse(hklm_sess.legacy_config_imported_this_session)
+
 
 if __name__ == "__main__":
     unittest.main()

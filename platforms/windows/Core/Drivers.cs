@@ -281,7 +281,7 @@ namespace Psylaunch
                 idx++;
             }
             try { File.Move(FilePath, backup); }
-            catch { try { File.Copy(FilePath, backup, true); } catch { } }
+            catch { File.Copy(FilePath, backup, true); }
             Data = new Dictionary<string, object>(StringComparer.Ordinal);
             Data["schemaVersion"] = TargetVersion;
             RecoveredFromCorruption = true;
@@ -1260,6 +1260,7 @@ namespace Psylaunch
 
             bool touchedJson = false;
             bool touchedReg = false;
+            bool hadSettingError = false;
             var touchedIni = new HashSet<string>(StringComparer.Ordinal);
             object settingsObj;
             if (res.Result.TryGetValue("settings", out settingsObj) && settingsObj is IDictionary<string, object>)
@@ -1303,8 +1304,14 @@ namespace Psylaunch
                         }
                         else if (drv == "registry")
                         {
-                            RegistryStore.SetTyped(StrProp(ctrl.Bind, "hive", "HKCU"), StrProp(ctrl.Bind, "view", "default"), StrProp(ctrl.Bind, "key"), StrProp(ctrl.Bind, "value"), kv.Value, StrProp(ctrl.Bind, "valueType", "string"));
-                            touchedReg = true;
+                            try
+                            {
+                                RegistryStore.SetTyped(StrProp(ctrl.Bind, "hive", "HKCU"), StrProp(ctrl.Bind, "view", "default"), StrProp(ctrl.Bind, "key"), StrProp(ctrl.Bind, "value"), kv.Value, StrProp(ctrl.Bind, "valueType", "string"));
+                                touchedReg = true;
+                            }
+                            catch (InvalidOperationException) { hadSettingError = true; }
+                            catch (ArgumentException) { hadSettingError = true; }
+                            catch (ManifestException) { hadSettingError = true; }
                         }
                         else
                         {
@@ -1329,6 +1336,7 @@ namespace Psylaunch
                 _iniDrivers.Clear();
                 State.SetGameDir(GameDir, false);
             }
+            if (hadSettingError) return false;
             State.SetLegacyConfigImported(true, true);
             LegacyConfigImportedThisSession = true;
             LegacyImportMessage = StrProp(res.Result, "message", "");

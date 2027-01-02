@@ -1080,6 +1080,7 @@ class RuntimeSession:
         imported_settings = res.result.get("settings")
         touched_json = False
         touched_reg = False
+        had_setting_error = False
         touched_ini: set[Path] = set()
         if isinstance(imported_settings, dict):
             for key, val in imported_settings.items():
@@ -1122,15 +1123,18 @@ class RuntimeSession:
                         )
                         touched_ini.add(ini.path)
                     elif drv == "registry":
-                        self.registry_store.set_typed(
-                            str(bind.get("hive") or "HKCU"),
-                            str(bind.get("view") or "default"),
-                            str(bind["key"]),
-                            str(bind["value"]),
-                            val,
-                            value_type=str(bind.get("valueType") or "string"),
-                        )
-                        touched_reg = True
+                        try:
+                            self.registry_store.set_typed(
+                                str(bind.get("hive") or "HKCU"),
+                                str(bind.get("view") or "default"),
+                                str(bind["key"]),
+                                str(bind["value"]),
+                                val,
+                                value_type=str(bind.get("valueType") or "string"),
+                            )
+                            touched_reg = True
+                        except (PermissionError, ValueError, ManifestError):
+                            had_setting_error = True
                     else:
                         self._memory[ctrl.id] = copy.deepcopy(val)
                 elif isinstance(key, str) and re.match(r"^[a-z][a-zA-Z0-9_.]*$", key):
@@ -1149,6 +1153,8 @@ class RuntimeSession:
                 self.game_dir = gd_path.resolve()
                 self._ini_drivers.clear()
                 self.launcher_state.set_game_dir(str(self.game_dir), save=False)
+        if had_setting_error:
+            return False
         self.launcher_state.set_legacy_config_imported(True, save=True)
         self.legacy_config_imported_this_session = True
         msg = res.result.get("message")

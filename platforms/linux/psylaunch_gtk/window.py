@@ -1551,12 +1551,18 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         elif binding.builtin_action == "check_for_updates":
             self._on_check_for_updates()
         elif binding.builtin_action == "create_snapshot":
+            snap_cap = self.manifest.capabilities.get("snapshots")
+            if not isinstance(snap_cap, dict) or snap_cap.get("enabled") is not True:
+                return
             try:
                 info = self.session.create_snapshot()
                 self._set_status(ui_text(self.ui, "ui.snapshots.created", id=info.id))
             except Exception as exc:
                 self._set_status(ui_text(self.ui, "ui.snapshots.failed", reason=str(exc)))
         elif binding.builtin_action == "manage_snapshots":
+            snap_cap = self.manifest.capabilities.get("snapshots")
+            if not isinstance(snap_cap, dict) or snap_cap.get("enabled") is not True:
+                return
             self._open_snapshots_dialog()
         elif binding.builtin_action == "open_link":
             links = self.manifest.product.get("links") or {}

@@ -181,10 +181,12 @@ namespace Psylaunch
             object capObj;
             var cap = manifest.Capabilities != null && manifest.Capabilities.TryGetValue("snapshots", out capObj)
                 ? capObj as IDictionary<string, object> : null;
-            object maxObj, incObj, targetsObj;
-            int maxSnaps = cap != null && cap.TryGetValue("maxSnapshots", out maxObj) && MiniJson.IsNumber(maxObj)
+            object enabledObj, maxObj, incObj, targetsObj;
+            if (!(cap != null && cap.TryGetValue("enabled", out enabledObj) && enabledObj is bool && (bool)enabledObj))
+                throw new ManifestException("Snapshots capability is not enabled.");
+            int maxSnaps = cap.TryGetValue("maxSnapshots", out maxObj) && MiniJson.IsNumber(maxObj)
                 ? Math.Max(1, Convert.ToInt32(maxObj, CultureInfo.InvariantCulture)) : 10;
-            bool includeSettings = !(cap != null && cap.TryGetValue("includeLauncherSettings", out incObj) && incObj is bool && !(bool)incObj);
+            bool includeSettings = !(cap.TryGetValue("includeLauncherSettings", out incObj) && incObj is bool && !(bool)incObj);
 
             string root = SnapshotsRoot(dataDir);
             Directory.CreateDirectory(root);

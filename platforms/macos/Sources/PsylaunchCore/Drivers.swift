@@ -100,7 +100,7 @@ public final class JsonStoreDriver {
         do {
             try fm.moveItem(at: url, to: backup)
         } catch {
-            try? fm.copyItem(at: url, to: backup)
+            try fm.copyItem(at: url, to: backup)
         }
         data = ["schemaVersion": targetVersion]
         recoveredFromCorruption = true
@@ -926,6 +926,7 @@ public final class RuntimeSession {
         }
         var touchedJson = false
         var touchedReg = false
+        var hadSettingError = false
         var touchedIni = Set<URL>()
         if let imported = dict["settings"] as? [String: Any] {
             for (k, v) in imported {
@@ -966,15 +967,19 @@ public final class RuntimeSession {
                     } else if drv == "registry",
                               let rk = bind["key"] as? String,
                               let rv = bind["value"] as? String {
-                        try? registryStore.setTyped(
-                            hive: (bind["hive"] as? String) ?? "HKCU",
-                            view: (bind["view"] as? String) ?? "default",
-                            key: rk,
-                            valueName: rv,
-                            value: v,
-                            valueType: (bind["valueType"] as? String) ?? "string"
-                        )
-                        touchedReg = true
+                        do {
+                            try registryStore.setTyped(
+                                hive: (bind["hive"] as? String) ?? "HKCU",
+                                view: (bind["view"] as? String) ?? "default",
+                                key: rk,
+                                valueName: rv,
+                                value: v,
+                                valueType: (bind["valueType"] as? String) ?? "string"
+                            )
+                            touchedReg = true
+                        } catch {
+                            hadSettingError = true
+                        }
                     } else {
                         memory[ctrl.id] = v
                     }
@@ -995,6 +1000,9 @@ public final class RuntimeSession {
                 self.iniDrivers.removeAll()
                 launcherState.setGameDir(self.gameDir.path, save: false)
             }
+        }
+        if hadSettingError {
+            return false
         }
         launcherState.setLegacyConfigImported(true, save: true)
         legacyConfigImportedThisSession = true

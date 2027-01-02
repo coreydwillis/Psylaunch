@@ -178,6 +178,8 @@ def create_snapshot(
     """Atomically capture configured save/config targets and launcher settings into a snapshot."""
     cap = manifest.capabilities.get("snapshots")
     cap_dict = cap if isinstance(cap, dict) else {}
+    if cap_dict.get("enabled") is not True:
+        raise ManifestError("Snapshots capability is not enabled.")
     max_snaps = int(cap_dict.get("maxSnapshots") or 10)
     include_settings = cap_dict.get("includeLauncherSettings", True) is not False
 

@@ -884,10 +884,14 @@ final class LauncherViewModel: ObservableObject {
             return
         }
         if builtinAction == "create_snapshot" {
+            guard let snapCap = manifest.capabilities["snapshots"] as? [String: Any],
+                  JsonValues.asBool(snapCap["enabled"]) == true else { return }
             createNewSnapshot()
             return
         }
         if builtinAction == "manage_snapshots" {
+            guard let snapCap = manifest.capabilities["snapshots"] as? [String: Any],
+                  JsonValues.asBool(snapCap["enabled"]) == true else { return }
             openSnapshots()
             return
         }

@@ -1851,6 +1851,9 @@ namespace Psylaunch.Shell
             else if (binding.BuiltinAction == "check_for_updates") CheckForUpdates();
             else if (binding.BuiltinAction == "create_snapshot")
             {
+                object scObj, enObj;
+                var sc = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("snapshots", out scObj) ? scObj as IDictionary<string, object> : null;
+                if (!(sc != null && sc.TryGetValue("enabled", out enObj) && enObj is bool && (bool)enObj)) return;
                 try
                 {
                     var info = _session.CreateSnapshot();
@@ -1861,7 +1864,13 @@ namespace Psylaunch.Shell
                     SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.failed", new KeyValuePair<string, string>("reason", ex.Message)));
                 }
             }
-            else if (binding.BuiltinAction == "manage_snapshots") ShowSnapshotsDialog();
+            else if (binding.BuiltinAction == "manage_snapshots")
+            {
+                object scObj, enObj;
+                var sc = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("snapshots", out scObj) ? scObj as IDictionary<string, object> : null;
+                if (!(sc != null && sc.TryGetValue("enabled", out enObj) && enObj is bool && (bool)enObj)) return;
+                ShowSnapshotsDialog();
+            }
             else if (binding.BuiltinAction == "open_link")
             {
                 object linksObj, targetObj;

@@ -3543,6 +3543,21 @@ namespace PsylaunchTests
                 catch (ManifestException) { travThrew = true; }
                 Assert(travThrew, "snapshot traversal rejected");
                 Assert(session.DeleteSnapshot(s3.Id) && session.ListSnapshots().Count == 1, "snapshot deleted");
+
+                var rawNoSnap = MiniJson.Parse(MiniJson.Write(rawM, false)) as Dictionary<string, object>;
+                var nsCaps = rawNoSnap["capabilities"] as Dictionary<string, object>;
+                var nsSnap = nsCaps["snapshots"] as Dictionary<string, object>;
+                nsSnap["enabled"] = false;
+                string noSnapDir = Path.Combine(td, "no_snap_manifest");
+                Directory.CreateDirectory(noSnapDir);
+                foreach (string fn in Directory.GetFiles(manifestDir))
+                    File.Copy(fn, Path.Combine(noSnapDir, Path.GetFileName(fn)), true);
+                File.WriteAllText(Path.Combine(noSnapDir, "launcher.json"), MiniJson.Write(rawNoSnap, true), System.Text.Encoding.UTF8);
+                var mNoSnap = ManifestLoader.Load(noSnapDir, "windows", "native", stdPath);
+                bool noSnapThrew = false;
+                try { SnapshotManager.CreateSnapshot(mNoSnap, Path.Combine(td, "no_snap_data"), session.ResolveBaseDir); }
+                catch (ManifestException) { noSnapThrew = true; }
+                Assert(noSnapThrew, "disabled snapshots capability rejected");
             }
             finally { try { Directory.Delete(td, true); } catch { } }
         }

@@ -117,7 +117,7 @@ namespace Psylaunch
             catch (UnauthorizedAccessException) { return true; }
         }
 
-        static SnapshotInfo ParseDoc(IDictionary<string, object> doc)
+        static SnapshotInfo ParseDoc(IDictionary<string, object> doc, bool strict = false)
         {
             object idObj;
             if (doc == null || !doc.TryGetValue("id", out idObj) || !(idObj is string)) return null;
@@ -129,25 +129,40 @@ namespace Psylaunch
             if (doc.TryGetValue("productId", out v) && v is string) info.ProductId = (string)v;
             if (doc.TryGetValue("productVersion", out v) && v is string) info.ProductVersion = (string)v;
             if (doc.TryGetValue("label", out v) && v is string) info.Label = (string)v;
-            if (doc.TryGetValue("entries", out v) && v is IList<object>)
+            if (doc.TryGetValue("entries", out v))
             {
-                foreach (var item in (IList<object>)v)
+                var rawList = v as IList<object>;
+                if (rawList == null) return null;
+                foreach (var item in rawList)
                 {
                     var d = item as IDictionary<string, object>;
-                    if (d == null) continue;
+                    if (d == null)
+                    {
+                        if (strict) return null;
+                        continue;
+                    }
                     object tidO, bO, tpO, rpO, shO, szO, isFileO;
                     string tid = d.TryGetValue("targetId", out tidO) && tidO is string ? (string)tidO : "";
                     string b = d.TryGetValue("base", out bO) && bO is string ? (string)bO : "";
                     string tp = d.TryGetValue("targetPath", out tpO) && tpO is string ? (string)tpO : "";
                     string rp = d.TryGetValue("relPath", out rpO) && rpO is string ? (string)rpO : "";
                     string sh = d.TryGetValue("sha256", out shO) && shO is string ? ((string)shO).ToLowerInvariant() : "";
-                    if (tid.Length == 0 || !IdRegex.IsMatch(tid) || b.Length == 0 || tp.Length == 0 || rp.Length == 0 || sh.Length == 0) continue;
+                    if (tid.Length == 0 || !IdRegex.IsMatch(tid) || b.Length == 0 || tp.Length == 0 || rp.Length == 0 || sh.Length == 0)
+                    {
+                        if (strict) return null;
+                        continue;
+                    }
                     long sz = d.TryGetValue("size", out szO) && MiniJson.IsNumber(szO) ? Convert.ToInt64(szO, CultureInfo.InvariantCulture) : 0L;
                     bool isFile = d.TryGetValue("isFile", out isFileO) && isFileO is bool && (bool)isFileO;
                     info.Entries.Add(new SnapshotEntry { TargetId = tid, Base = b, TargetPath = tp, RelPath = rp, Size = sz, Sha256 = sh, IsFile = isFile });
                 }
             }
+            else if (strict)
+            {
+                return null;
+            }
             info.FileCount = doc.TryGetValue("fileCount", out v) && MiniJson.IsNumber(v) ? Convert.ToInt32(v, CultureInfo.InvariantCulture) : info.Entries.Count;
+            if (strict && info.FileCount != info.Entries.Count) return null;
             info.TotalBytes = doc.TryGetValue("totalBytes", out v) && MiniJson.IsNumber(v) ? Convert.ToInt64(v, CultureInfo.InvariantCulture) : 0L;
             return info;
         }
@@ -374,7 +389,7 @@ namespace Psylaunch
             if (!File.Exists(meta) || (File.GetAttributes(meta) & FileAttributes.ReparsePoint) != 0)
                 throw new ManifestException("Snapshot metadata missing: " + sid);
             var raw = MiniJson.Parse(File.ReadAllText(meta, Encoding.UTF8)) as IDictionary<string, object>;
-            var info = ParseDoc(raw);
+            var info = ParseDoc(raw, true);
             if (info == null) throw new ManifestException("Invalid snapshot metadata: " + sid);
 
             string rawFilesDir = Path.GetFullPath(Path.Combine(snapDir, "files"));

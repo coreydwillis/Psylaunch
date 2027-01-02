@@ -92,13 +92,22 @@ def snapshots_root(data_dir: Path) -> Path:
     return data_dir.resolve() / "snapshots"
 
 
-def _parse_snapshot_doc(doc: dict[str, Any]) -> SnapshotInfo | None:
+def _parse_snapshot_doc(doc: dict[str, Any], *, strict: bool = False) -> SnapshotInfo | None:
     sid = doc.get("id")
     if not isinstance(sid, str) or not SNAPSHOT_ID_RE.match(sid):
         return None
+    raw_entries = doc.get("entries")
+    if raw_entries is None:
+        if strict:
+            return None
+        raw_entries = []
+    if not isinstance(raw_entries, list):
+        return None
     entries: list[SnapshotEntry] = []
-    for raw in doc.get("entries") or []:
+    for raw in raw_entries:
         if not isinstance(raw, dict):
+            if strict:
+                return None
             continue
         tid = str(raw.get("targetId") or "")
         base = str(raw.get("base") or "")
@@ -106,6 +115,8 @@ def _parse_snapshot_doc(doc: dict[str, Any]) -> SnapshotInfo | None:
         rel = str(raw.get("relPath") or "")
         sha = str(raw.get("sha256") or "")
         if not tid or not base or not tpath or not rel or not sha or not SNAPSHOT_ID_RE.match(tid):
+            if strict:
+                return None
             continue
         entries.append(
             SnapshotEntry(
@@ -118,13 +129,16 @@ def _parse_snapshot_doc(doc: dict[str, Any]) -> SnapshotInfo | None:
                 is_file=bool(raw.get("isFile", False)),
             )
         )
+    file_count = int(doc.get("fileCount") if doc.get("fileCount") is not None else len(entries))
+    if strict and file_count != len(entries):
+        return None
     return SnapshotInfo(
         id=sid,
         created_at_utc=str(doc.get("createdAtUtc") or ""),
         product_id=str(doc.get("productId") or ""),
         product_version=str(doc.get("productVersion") or ""),
         label=str(doc.get("label") or ""),
-        file_count=int(doc.get("fileCount") or len(entries)),
+        file_count=file_count,
         total_bytes=int(doc.get("totalBytes") or sum(e.size for e in entries)),
         entries=tuple(entries),
     )
@@ -317,7 +331,7 @@ def restore_snapshot(
     if not meta_file.is_file() or meta_file.is_symlink():
         raise ManifestError(f"Snapshot metadata missing: {sid}")
     raw = json.loads(meta_file.read_text(encoding="utf-8"))
-    info = _parse_snapshot_doc(raw) if isinstance(raw, dict) else None
+    info = _parse_snapshot_doc(raw, strict=True) if isinstance(raw, dict) else None
     if info is None:
         raise ManifestError(f"Invalid snapshot metadata: {sid}")
 

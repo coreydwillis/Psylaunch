@@ -87,19 +87,24 @@ public enum SnapshotManager {
         dataDir.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("snapshots", isDirectory: true)
     }
 
-    private static func parseDoc(_ doc: [String: Any]) -> SnapshotInfo? {
+    private static func parseDoc(_ doc: [String: Any], strict: Bool = false) -> SnapshotInfo? {
         guard let sid = doc["id"] as? String else { return nil }
         let range = NSRange(location: 0, length: sid.utf16.count)
         guard idRegex.firstMatch(in: sid, range: range) != nil else { return nil }
         var entries: [SnapshotEntry] = []
-        if let rawEntries = doc["entries"] as? [[String: Any]] {
-            for r in rawEntries {
-                guard let tid = r["targetId"] as? String, !tid.isEmpty,
+        if let rawAny = doc["entries"] {
+            guard let rawEntries = rawAny as? [Any] else { return nil }
+            for item in rawEntries {
+                guard let r = item as? [String: Any],
+                      let tid = r["targetId"] as? String, !tid.isEmpty,
                       let base = r["base"] as? String, !base.isEmpty,
                       let tpath = r["targetPath"] as? String, !tpath.isEmpty,
                       let rel = r["relPath"] as? String, !rel.isEmpty,
                       let sha = r["sha256"] as? String, !sha.isEmpty,
-                      idRegex.firstMatch(in: tid, range: NSRange(location: 0, length: tid.utf16.count)) != nil else { continue }
+                      idRegex.firstMatch(in: tid, range: NSRange(location: 0, length: tid.utf16.count)) != nil else {
+                    if strict { return nil }
+                    continue
+                }
                 entries.append(SnapshotEntry(
                     targetId: tid,
                     base: base,
@@ -110,6 +115,12 @@ public enum SnapshotManager {
                     isFile: JsonValues.asBool(r["isFile"]) == true
                 ))
             }
+        } else if strict {
+            return nil
+        }
+        let fileCount = JsonValues.asInt(doc["fileCount"]) ?? entries.count
+        if strict && fileCount != entries.count {
+            return nil
         }
         return SnapshotInfo(
             id: sid,
@@ -117,7 +128,7 @@ public enum SnapshotManager {
             productId: (doc["productId"] as? String) ?? "",
             productVersion: (doc["productVersion"] as? String) ?? "",
             label: (doc["label"] as? String) ?? "",
-            fileCount: JsonValues.asInt(doc["fileCount"]) ?? entries.count,
+            fileCount: fileCount,
             totalBytes: Int64(JsonValues.asInt(doc["totalBytes"]) ?? 0),
             entries: entries
         )
@@ -324,7 +335,7 @@ public enum SnapshotManager {
         }
         let data = try Data(contentsOf: meta)
         guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let info = parseDoc(raw) else {
+              let info = parseDoc(raw, strict: true) else {
             throw ManifestError("Invalid snapshot metadata: \(sid)")
         }
 

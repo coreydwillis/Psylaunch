@@ -53,7 +53,6 @@ namespace Psylaunch.Shell
                 Multiline = true,
                 ReadOnly = true,
                 BorderStyle = BorderStyle.None,
-                TabStop = false,
                 ScrollBars = ScrollBars.Vertical,
                 Text = (update.Notes ?? "").Replace("\n", "\r\n"),
                 BackColor = Theme.Card,

@@ -18,6 +18,12 @@ on:
       - "tools/**"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      checkout_ref:
+        description: "Optional git ref to check out instead of github.ref"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -28,6 +34,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
       - name: Install GTK 4 + libadwaita + dbus-x11 + xvfb
         run: |
           sudo apt-get update
@@ -48,6 +56,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
       - name: Checkout pinned GitHub canaries
         run: |
           python3 tools/run_gate5_canaries.py --checkout-only --checkouts-dir .canary-checkouts
@@ -66,6 +76,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
@@ -90,6 +102,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: gate5-canary-linux

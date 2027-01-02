@@ -23,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.tag.outputs.name }}
+      checkout_ref: ${{ steps.tag.outputs.checkout_ref }}
     steps:
       - name: Validate release tag
         id: tag
@@ -80,11 +81,17 @@ jobs:
 
   gates:
     name: Parity CI (Gates 1-4)
+    needs: [verify]
     uses: ./.github/workflows/parity.yml
+    with:
+      checkout_ref: ${{ needs.verify.outputs.checkout_ref }}
 
   gate5:
     name: Gate 5 - Consumer Canaries
+    needs: [verify]
     uses: ./.github/workflows/gate5-canary.yml
+    with:
+      checkout_ref: ${{ needs.verify.outputs.checkout_ref }}
 
   publish:
     name: Publish immutable GitHub Release

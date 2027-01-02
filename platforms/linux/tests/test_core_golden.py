@@ -2493,6 +2493,426 @@ class LinuxCoreGoldenTests(unittest.TestCase):
                     os.chmod(ro_docs, 0o755)
                     os.chmod(ro_ini, 0o644)
 
+    def test_mod_manager_and_staged_addon_installer(self) -> None:
+        import shutil
+        import zipfile
+        from psylaunch_core import (
+            ModPackageInfo,
+            compute_mod_conflicts,
+            discover_mods,
+            import_mod_zip,
+            install_staged_addon,
+            is_multiplayer_launch_mode,
+            is_safe_mod_thumbnail,
+            is_unsafe_relative_path,
+            list_installed_addons,
+            merge_discovered_mods,
+            recover_interrupted_addon,
+            remove_staged_addon,
+            restore_suspended_mods,
+            suspend_mods_for_mp,
+        )
+
+        self.assertTrue(is_multiplayer_launch_mode("multiplayer_host"))
+        self.assertTrue(is_multiplayer_launch_mode("multiplayer_join"))
+        self.assertFalse(is_multiplayer_launch_mode("default"))
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            manifest_dir = base / "manifest"
+            shutil.copytree(DEMO_DIR, manifest_dir)
+            raw_m = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_m["capabilities"]["mods"] = {
+                "enabled": True,
+                "supportsLoadOrder": True,
+                "modsDir": "mods",
+                "allowZipImport": True,
+                "suspendInMultiplayer": True,
+                "maxZipBytes": 2 * 1024 * 1024,
+            }
+            (manifest_dir / "launcher.json").write_text(json.dumps(raw_m), encoding="utf-8")
+            m = load_manifest(manifest_dir, platform="linux", environment="native")
+
+            game_dir = base / "game"
+            data_dir = base / "data"
+            game_dir.mkdir()
+            data_dir.mkdir()
+            (game_dir / "skyline_data.pak").write_bytes(b"orig")
+            (game_dir / "cfg").mkdir()
+            (game_dir / "cfg" / "base.ini").write_text("orig=1\n", encoding="utf-8")
+
+            # Disabled allowZipImport rejects import
+            raw_no_zip = json.loads(json.dumps(raw_m))
+            raw_no_zip["capabilities"]["mods"]["allowZipImport"] = False
+            no_zip_dir = base / "no_zip_manifest"
+            shutil.copytree(manifest_dir, no_zip_dir)
+            (no_zip_dir / "launcher.json").write_text(json.dumps(raw_no_zip), encoding="utf-8")
+            m_no_zip = load_manifest(no_zip_dir, platform="linux", environment="native")
+
+            # Create valid zip with single-root wrapper, mod.json, thumbnail, and payload
+            good_zip = base / "good_mod.zip"
+            with zipfile.ZipFile(good_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Wrapper/mod.json", json.dumps({
+                    "id": "alpha",
+                    "name": "Alpha Pack",
+                    "version": "1.2.0",
+                    "author": "Tester",
+                    "description": "High-res textures",
+                    "thumbnail": "thumb.png",
+                }))
+                zf.writestr("Wrapper/thumb.png", b"\x89PNG\r\n\x1a\n")
+                zf.writestr("Wrapper/assets/tex.bin", b"A" * 64)
+                zf.writestr("Wrapper/assets/shared.bin", b"alpha")
+
+            with self.assertRaises(ManifestError):
+                import_mod_zip(good_zip, game_dir, m_no_zip)
+
+            # Low disk space rejected
+            with self.assertRaises(ManifestError):
+                import_mod_zip(good_zip, game_dir, m, available_bytes_override=10)
+
+            imp = import_mod_zip(good_zip, game_dir, m, available_bytes_override=10_000_000)
+            self.assertEqual(imp.mod.id, "alpha")
+            self.assertEqual(imp.mod.name, "Alpha Pack")
+            self.assertEqual(imp.mod.version, "1.2.0")
+            merged = merge_discovered_mods(["keep-me", "alpha"], [imp.mod])
+            self.assertEqual([x["id"] for x in merged], ["keep-me", "alpha"])
+            self.assertTrue(merged[0]["enabled"])
+            self.assertIsNotNone(imp.mod.thumbnail_path)
+            self.assertTrue(is_safe_mod_thumbnail(imp.mod.thumbnail_path, game_dir, m))
+            self.assertFalse(is_safe_mod_thumbnail(base / "outside.png", game_dir, m))
+
+            # Duplicate install rejected
+            with self.assertRaises(ManifestError):
+                import_mod_zip(good_zip, game_dir, m, available_bytes_override=10_000_000)
+
+            # Bad zips: traversal, reserved device name, encrypted, symlink, duplicate
+            bad_trav = base / "trav.zip"
+            with zipfile.ZipFile(bad_trav, "w") as zf:
+                zf.writestr("../escape.txt", b"x")
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_trav, game_dir, m, available_bytes_override=10_000_000)
+
+            bad_res = base / "res.zip"
+            with zipfile.ZipFile(bad_res, "w") as zf:
+                zf.writestr("CON.txt", b"x")
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_res, game_dir, m, available_bytes_override=10_000_000)
+
+            bad_sym = base / "sym.zip"
+            with zipfile.ZipFile(bad_sym, "w") as zf:
+                zi = zipfile.ZipInfo("link.txt")
+                zi.external_attr = (0o120777 << 16)
+                zf.writestr(zi, b"/etc/passwd")
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_sym, game_dir, m, available_bytes_override=10_000_000)
+
+            bad_dup = base / "dup.zip"
+            with zipfile.ZipFile(bad_dup, "w") as zf:
+                zf.writestr("a.bin", b"1")
+                zf.writestr("A.bin", b"2")
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_dup, game_dir, m, available_bytes_override=10_000_000)
+
+            bad_enc = base / "enc.zip"
+            with zipfile.ZipFile(bad_enc, "w") as zf:
+                zf.writestr("secret.bin", b"x")
+            raw_enc = bytearray(bad_enc.read_bytes())
+            raw_enc[6] |= 0x01
+            cd_idx = raw_enc.index(b"PK\x01\x02")
+            raw_enc[cd_idx + 8] |= 0x01
+            bad_enc.write_bytes(bytes(raw_enc))
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_enc, game_dir, m, available_bytes_override=10_000_000)
+
+            # Discover mods ignores symlinked mod directory and computes conflicts
+            outside = base / "outside_mod"
+            outside.mkdir()
+            (outside / "x.bin").write_bytes(b"ext")
+            (game_dir / "mods" / "symmod").symlink_to(outside)
+            found = discover_mods(game_dir, m)
+            self.assertEqual([x.id for x in found], ["alpha"])
+
+            conflicts = compute_mod_conflicts([
+                ModPackageInfo(id="alpha", name="Alpha", rel_files=("Assets/shared.bin", "only_a.bin"), enabled=True),
+                ModPackageInfo(id="beta", name="Beta", rel_files=("assets/shared.bin", "only_b.bin"), enabled=True),
+                ModPackageInfo(id="gamma", name="Gamma", rel_files=("assets/shared.bin",), enabled=False),
+            ])
+            self.assertEqual(conflicts["alpha"].winning_count, 1)
+            self.assertEqual(conflicts["alpha"].overridden_count, 0)
+            self.assertEqual(conflicts["beta"].overridden_count, 1)
+            self.assertEqual(conflicts["beta"].overridden_by, {"assets/shared.bin": "alpha"})
+            self.assertEqual(conflicts["gamma"].overridden_count, 0)
+
+            # Unsafe modsDir rejected
+            raw_bad_dir = json.loads(json.dumps(raw_m))
+            raw_bad_dir["capabilities"]["mods"]["modsDir"] = "../escape"
+            bad_dir_m = base / "bad_dir_manifest"
+            shutil.copytree(manifest_dir, bad_dir_m)
+            (bad_dir_m / "launcher.json").write_text(json.dumps(raw_bad_dir), encoding="utf-8")
+            m_bad_dir = load_manifest(bad_dir_m, platform="linux", environment="native")
+            with self.assertRaises(ManifestError):
+                discover_mods(game_dir, m_bad_dir)
+
+            # MP mod suspension and crash-safe restore
+            session = RuntimeSession(m, data_dir, game_dir)
+            session.set_value("mod_order", [
+                {"id": "alpha", "name": "Alpha", "enabled": True},
+                {"id": "beta", "name": "Beta", "enabled": False},
+            ])
+            susp = suspend_mods_for_mp(session)
+            self.assertEqual(susp.suspended_count, 1)
+            self.assertTrue((data_dir / "mp-mod-suspension.json").is_file())
+            self.assertFalse(session.get_value("mod_order")[0]["enabled"])
+            # Cannot restore while game is running
+            r_busy = restore_suspended_mods(session, is_game_running=True)
+            self.assertEqual(r_busy.restored_count, 0)
+            self.assertTrue((data_dir / "mp-mod-suspension.json").is_file())
+            # Restores and removes state file when idle
+            r_ok = restore_suspended_mods(session, is_game_running=False)
+            self.assertEqual(r_ok.restored_count, 1)
+            self.assertFalse((data_dir / "mp-mod-suspension.json").exists())
+            vals = session.get_value("mod_order")
+            self.assertTrue(vals[0]["enabled"])
+            self.assertFalse(vals[1]["enabled"])
+
+            # Staged add-on installer: install, conflict, list, corrupt backup, remove, recovery
+            src1 = base / "addon1"
+            (src1 / "cfg").mkdir(parents=True)
+            (src1 / "cfg" / "base.ini").write_text("modded=2\n", encoding="utf-8")
+            (src1 / "newdir").mkdir()
+            (src1 / "newdir" / "extra.dat").write_bytes(b"extra")
+
+            with self.assertRaises(ManifestError):
+                install_staged_addon("addon-1", "1.0", src1, game_dir, data_dir, available_bytes_override=1)
+
+            res1 = install_staged_addon("addon-1", "1.0", src1, game_dir, data_dir, available_bytes_override=10_000_000)
+            self.assertEqual(res1.file_count, 2)
+            self.assertEqual((game_dir / "cfg" / "base.ini").read_text(encoding="utf-8"), "modded=2\n")
+            self.assertEqual(len(list_installed_addons(data_dir)), 1)
+
+            # Conflict rejected
+            src2 = base / "addon2"
+            (src2 / "CFG").mkdir(parents=True)
+            (src2 / "CFG" / "BASE.INI").write_text("other=3\n", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                install_staged_addon("addon-2", "1.0", src2, game_dir, data_dir, available_bytes_override=10_000_000)
+
+            # Corrupt backup rejects removal cleanly
+            bak_ini = data_dir / "addons" / "installed" / "addon-1" / "backups" / "cfg" / "base.ini"
+            orig_bak = bak_ini.read_bytes()
+            bak_ini.write_bytes(b"tampered")
+            with self.assertRaises(ManifestError):
+                remove_staged_addon("addon-1", game_dir, data_dir)
+            bak_ini.write_bytes(orig_bak)
+            # Clear leftover removing journal before testing clean recovery
+            jpath = data_dir / "addons" / "journal.json"
+            self.assertTrue(jpath.is_file())
+            rec_res = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_res)
+            self.assertEqual((game_dir / "cfg" / "base.ini").read_text(encoding="utf-8"), "orig=1\n")
+            self.assertFalse((game_dir / "newdir" / "extra.dat").exists())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(list_installed_addons(data_dir), [])
+
+            # Re-install, test strict fileCount mismatch rejection, then remove cleanly
+            install_staged_addon("addon-1", "1.0", src1, game_dir, data_dir, available_bytes_override=10_000_000)
+            meta_file = data_dir / "addons" / "installed" / "addon-1" / "manifest.json"
+            mdoc = json.loads(meta_file.read_text(encoding="utf-8"))
+            mdoc["fileCount"] = 99
+            meta_file.write_text(json.dumps(mdoc), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                remove_staged_addon("addon-1", game_dir, data_dir)
+            mdoc["fileCount"] = 2
+            meta_file.write_text(json.dumps(mdoc), encoding="utf-8")
+            rem = remove_staged_addon("addon-1", game_dir, data_dir)
+            self.assertEqual(rem.recovered_count, 2)
+            self.assertEqual((game_dir / "cfg" / "base.ini").read_text(encoding="utf-8"), "orig=1\n")
+
+            # ZIP64 extra-field marker (0x0001) rejected even when 32-bit sizes are small
+            bad_z64 = base / "zip64_extra.zip"
+            with zipfile.ZipFile(bad_z64, "w") as zf:
+                zi = zipfile.ZipInfo("tiny.bin")
+                zi.extra = b"\x01\x00\x08\x00" + (b"\x00" * 8)
+                zf.writestr(zi, b"ok")
+            with self.assertRaises(ManifestError):
+                import_mod_zip(bad_z64, game_dir, m, available_bytes_override=10_000_000)
+
+            # showConflicts-only ordered_list on a non-mods tab/id/bind is suspended for MP
+            raw_sc = json.loads(json.dumps(raw_m))
+            for tab in raw_sc["tabs"]:
+                if tab["id"] == "display":
+                    tab["sections"][0]["controls"].append({
+                        "id": "extra_order",
+                        "type": "ordered_list",
+                        "titleKey": "control.mod_order.title",
+                        "bind": {"driver": "launcher_json", "key": "custom.extraOrder"},
+                        "showConflicts": True,
+                        "detailsPane": False,
+                    })
+                    break
+            sc_dir = base / "sc_manifest"
+            shutil.copytree(manifest_dir, sc_dir)
+            (sc_dir / "launcher.json").write_text(json.dumps(raw_sc), encoding="utf-8")
+            m_sc = load_manifest(sc_dir, platform="linux", environment="native")
+            sc_data = base / "sc_data"
+            sc_data.mkdir()
+            sc_session = RuntimeSession(m_sc, sc_data, game_dir)
+            sc_session.set_value("extra_order", [{"id": "x1", "name": "X1", "enabled": True}], save=True)
+            sc_susp = suspend_mods_for_mp(sc_session)
+            self.assertEqual(sc_susp.suspended_count, 1)
+            self.assertIn("extra_order", sc_susp.control_ids)
+            self.assertFalse(sc_session.get_value("extra_order")[0]["enabled"])
+            sc_rest = restore_suspended_mods(sc_session, is_game_running=False)
+            self.assertEqual(sc_rest.restored_count, 1)
+            self.assertTrue(sc_session.get_value("extra_order")[0]["enabled"])
+
+            # Rollback failure retains mp-mod-suspension.json for startup recovery
+            class _FailSetSession:
+                def __init__(self, inner: RuntimeSession) -> None:
+                    self._inner = inner
+                    self.manifest = inner.manifest
+                    self.data_dir = inner.data_dir
+                    self.game_dir = inner.game_dir
+
+                def get_value(self, cid: str) -> Any:
+                    return self._inner.get_value(cid)
+
+                def set_value(self, cid: str, val: Any, save: bool = True) -> None:
+                    raise OSError("simulated disk failure")
+
+            rb_data = base / "rb_data"
+            rb_data.mkdir()
+            rb_session = RuntimeSession(m, rb_data, game_dir)
+            rb_session.set_value("mod_order", [{"id": "alpha", "name": "Alpha", "enabled": True}], save=True)
+            with self.assertRaises(OSError):
+                suspend_mods_for_mp(_FailSetSession(rb_session))
+            self.assertTrue((rb_data / "mp-mod-suspension.json").is_file())
+
+            # phase="restored" journal clears cleanly even if addon_dir was already removed
+            (data_dir / "addons").mkdir(parents=True, exist_ok=True)
+            jpath.write_text(
+                json.dumps({
+                    "id": "gone-addon",
+                    "version": "1.0",
+                    "phase": "restored",
+                    "fileCount": 1,
+                    "totalBytes": 4,
+                    "entries": [{
+                        "relPath": "cfg/base.ini",
+                        "existedBefore": True,
+                        "originalSha256": "0" * 64,
+                        "installedSha256": "1" * 64,
+                        "size": 4,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            rec_done = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_done)
+            self.assertEqual(rec_done.recovered_count, 0)
+            self.assertFalse(jpath.exists())
+
+            # restore_suspended_mods fails and preserves state file when control or recorded mod entry is missing
+            miss_data = base / "miss_data"
+            miss_data.mkdir()
+            miss_session = RuntimeSession(m, miss_data, game_dir)
+            miss_session.set_value("mod_order", [{"id": "only", "name": "Only", "enabled": False}], save=True)
+            mp_file = miss_data / "mp-mod-suspension.json"
+            mp_file.write_text(json.dumps({"version": 1, "controls": {"mod_order": ["missing-id"]}}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                restore_suspended_mods(miss_session, is_game_running=False)
+            self.assertTrue(mp_file.is_file())
+            mp_file.write_text(json.dumps({"version": 1, "controls": {"nonexistent_ctrl": ["a"]}}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                restore_suspended_mods(miss_session, is_game_running=False)
+            self.assertTrue(mp_file.is_file())
+
+            # remove_staged_addon rejects externally modified destination file and preserves journal + addon_dir + file
+            install_staged_addon("addon-1", "1.0", src1, game_dir, data_dir, available_bytes_override=10_000_000)
+            dest_ini = game_dir / "cfg" / "base.ini"
+            dest_ini.write_text("user-edited=9\n", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                remove_staged_addon("addon-1", game_dir, data_dir)
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "user-edited=9\n")
+            self.assertTrue(jpath.is_file())
+            self.assertTrue((data_dir / "addons" / "installed" / "addon-1").is_dir())
+            # Restore expected installed content so recovery completes cleanly
+            dest_ini.write_text("modded=2\n", encoding="utf-8")
+            rec_ext = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_ext)
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "orig=1\n")
+            self.assertFalse(jpath.exists())
+
+            # phase="preparing" cleans orphaned addon_dir without modifying game_dir
+            prep_dir = data_dir / "addons" / "installed" / "prep-orphan"
+            prep_dir.mkdir(parents=True)
+            (prep_dir / "partial.bak").write_bytes(b"tmp")
+            jpath.write_text(
+                json.dumps({
+                    "id": "prep-orphan",
+                    "version": "1.0",
+                    "phase": "preparing",
+                    "fileCount": 1,
+                    "totalBytes": 4,
+                    "entries": [{
+                        "relPath": "cfg/base.ini",
+                        "existedBefore": True,
+                        "originalSha256": "0" * 64,
+                        "installedSha256": "1" * 64,
+                        "size": 4,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            rec_prep = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_prep)
+            self.assertEqual(rec_prep.recovered_count, 0)
+            self.assertFalse(prep_dir.exists())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "orig=1\n")
+
+            # NTFS alternate data stream colon rejected in every segment
+            self.assertTrue(is_unsafe_relative_path("config.ini:payload"))
+            self.assertTrue(is_unsafe_relative_path("sub/data.txt:stream"))
+
+            # phase="committed" and phase="installing" with valid manifest keep addon_dir and game_dir intact
+            install_staged_addon("addon-commit", "1.0", src1, game_dir, data_dir, available_bytes_override=10_000_000)
+            commit_dir = data_dir / "addons" / "installed" / "addon-commit"
+            commit_meta = json.loads((commit_dir / "manifest.json").read_text(encoding="utf-8"))
+            commit_jdoc = dict(commit_meta)
+            commit_jdoc["phase"] = "committed"
+            jpath.write_text(json.dumps(commit_jdoc), encoding="utf-8")
+            rec_c = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_c)
+            self.assertEqual(rec_c.recovered_count, 0)
+            self.assertTrue(commit_dir.is_dir())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "modded=2\n")
+
+            inst_jdoc = dict(commit_meta)
+            inst_jdoc["phase"] = "installing"
+            jpath.write_text(json.dumps(inst_jdoc), encoding="utf-8")
+            rec_i = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_i)
+            self.assertEqual(rec_i.recovered_count, 0)
+            self.assertTrue(commit_dir.is_dir())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "modded=2\n")
+
+            # list_installed_addons fails closed if addons/installed cannot be enumerated
+            bad_data = base / "bad_inst_data"
+            (bad_data / "addons").mkdir(parents=True)
+            (bad_data / "addons" / "installed").write_text("not-a-dir", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                list_installed_addons(bad_data)
+
+            # Non-hidden installed add-on dir missing manifest.json fails closed
+            miss_meta_data = base / "miss_meta_data"
+            (miss_meta_data / "addons" / "installed" / "orphan-no-manifest").mkdir(parents=True)
+            with self.assertRaises(ManifestError):
+                list_installed_addons(miss_meta_data)
+
 
 if __name__ == "__main__":
     unittest.main()

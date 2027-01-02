@@ -926,7 +926,11 @@ struct MainLauncherView: View {
                 diagramLayout: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramLayout(ctrl) } : nil,
                 diagramCallouts: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramCallouts(ctrl) } : nil,
                 diagramExtraHints: ctrl.type == "controller_diagram" ? { lay in vm.session.resolveDiagramExtraHints(ctrl, layout: lay) } : nil,
-                nintendoConfirmEast: vm.manifest.nintendoConfirmEast
+                nintendoConfirmEast: vm.manifest.nintendoConfirmEast,
+                detailsPane: ctrl.detailsPane,
+                showConflicts: ctrl.showConflicts,
+                allowZipDrop: ctrl.allowZipDrop,
+                onStatus: { vm.statusMessage = $0 }
             )
             GenericControlRow(desc: desc, vm: vm)
         }

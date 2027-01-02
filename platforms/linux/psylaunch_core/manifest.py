@@ -93,6 +93,9 @@ class ControlSpec:
     extra_hints: tuple[DiagramHintSpec, ...] = ()
     link_key: str | None = None
     subtitle_preview: dict[str, str] | None = None
+    details_pane: bool = False
+    show_conflicts: bool = False
+    allow_zip_drop: bool = False
 
 
 @dataclass(frozen=True)
@@ -929,6 +932,9 @@ def load_manifest(
                     extra_hints=tuple(extra_hints),
                     link_key=str(merged["linkKey"]) if merged.get("linkKey") else None,
                     subtitle_preview=sub_preview,
+                    details_pane=bool(merged.get("detailsPane") is True),
+                    show_conflicts=bool(merged.get("showConflicts") is True),
+                    allow_zip_drop=bool(merged.get("allowZipDrop") is True),
                 )
                 controls.append(spec)
                 controls_by_id[spec.id] = spec

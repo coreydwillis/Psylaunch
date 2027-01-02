@@ -448,6 +448,24 @@
             },
             "supportsLoadOrder": {
               "type": "boolean"
+            },
+            "modsDir": {
+              "$ref": "#/$defs/relativePath",
+              "default": "mods"
+            },
+            "allowZipImport": {
+              "type": "boolean",
+              "default": false
+            },
+            "suspendInMultiplayer": {
+              "type": "boolean",
+              "default": false
+            },
+            "maxZipBytes": {
+              "type": "integer",
+              "minimum": 1048576,
+              "maximum": 2147483648,
+              "default": 536870912
             }
           }
         },
@@ -1728,6 +1746,18 @@
             }
           },
           "description": "Optional dynamic hint lines shown above the menu navigation hint on controller_diagram (supports layout filtering, predicates, and {var} substitution from linked controls)."
+        },
+        "detailsPane": {
+          "type": "boolean",
+          "description": "For ordered_list controls, enables the side details pane showing metadata, thumbnail, and conflict summary."
+        },
+        "showConflicts": {
+          "type": "boolean",
+          "description": "For ordered_list controls, computes and displays file-overlap conflicts and winning priority badges."
+        },
+        "allowZipDrop": {
+          "type": "boolean",
+          "description": "For ordered_list controls, enables importing .zip mod archives via button and drag-and-drop."
         },
         "visibleWhen": {
           "$ref": "#/$defs/predicate"

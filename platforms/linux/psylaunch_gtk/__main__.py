@@ -165,14 +165,19 @@ def run_headless_play(
         acquire_play_instance_lock,
         acquire_running_game_lock,
         is_game_running_externally,
+        is_multiplayer_launch_mode,
         needs_pre_launch_prepare,
         record_pre_launch_stamp,
+        recover_interrupted_addon,
+        restore_suspended_mods,
+        suspend_mods_for_mp,
         wrap_gamescope_command,
     )
     from psylaunch_core.manifest import ui_text
 
     play_lock = None
     wrote_session = False
+    suspended_mods = False
     try:
         if not dry_run:
             play_lock = acquire_play_instance_lock(session.data_dir)
@@ -183,6 +188,20 @@ def run_headless_play(
                     logger.info("launcher.play.already_running")
                 sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.already_running") + "\n")
                 return 0
+            try:
+                rec = recover_interrupted_addon(session.data_dir, session.game_dir)
+                if rec is not None:
+                    sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.addons.staged_recovered", id=rec.id, count=rec.recovered_count) + "\n")
+            except Exception as exc:
+                sys.stderr.write(f"{exc}\n")
+                return 1
+            try:
+                rest = restore_suspended_mods(session, is_game_running=False)
+                if rest.restored_count > 0:
+                    sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.mods.mp_restored", count=rest.restored_count) + "\n")
+            except Exception as exc:
+                sys.stderr.write(f"{exc}\n")
+                return 1
             if runner is not None and needs_pre_launch_prepare(session.manifest, session.data_dir, session.game_dir):
                 sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.rebuilding") + "\n")
                 coord = PreparationCoordinator(session.data_dir, session.game_dir)
@@ -198,6 +217,11 @@ def run_headless_play(
                 record_pre_launch_stamp(session.manifest, session.data_dir, session.game_dir)
                 if prep.result.get("refreshSettings") is True:
                     session.reload_all_stores()
+            if is_multiplayer_launch_mode(launch_mode):
+                susp = suspend_mods_for_mp(session)
+                if susp.suspended_count > 0:
+                    suspended_mods = True
+                    sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.mods.mp_suspended") + "\n")
 
         plan = session.assemble_launch_plan(runner, launch_mode=launch_mode, invite=invite)
         payload: dict[str, Any] = {
@@ -309,6 +333,13 @@ def run_headless_play(
                 sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.exited_nonzero", code=str(exit_code)) + "\n")
         return exit_code
     finally:
+        if suspended_mods:
+            try:
+                rest = restore_suspended_mods(session, is_game_running=False)
+                if rest.restored_count > 0:
+                    sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.mods.mp_restored", count=rest.restored_count) + "\n")
+            except Exception as exc:
+                sys.stderr.write(f"{exc}\n")
         if wrote_session:
             try:
                 PsyNetFiles.delete_session(session.data_dir)

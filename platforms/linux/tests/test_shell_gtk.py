@@ -750,6 +750,268 @@ class LinuxShellTests(unittest.TestCase):
                 raise errors[0]
             self.assertEqual(ran, [True])
 
+    def test_rich_ordered_list_details_conflicts_and_zip_button(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.controls import ControlBinding, build_control_widget
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+        import shutil
+
+        def _collect_labels_and_buttons(root_w: Gtk.Widget) -> tuple[list[str], list[str]]:
+            labels: list[str] = []
+            buttons: list[str] = []
+            stack = [root_w]
+            while stack:
+                w = stack.pop()
+                if isinstance(w, Gtk.Button):
+                    lbl = w.get_label()
+                    if lbl:
+                        buttons.append(lbl)
+                elif isinstance(w, Gtk.Label):
+                    labels.append(w.get_label())
+                child = w.get_first_child()
+                while child is not None:
+                    stack.append(child)
+                    child = child.get_next_sibling()
+            return labels, buttons
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_dir = root / "manifest"
+            shutil.copytree(DEMO_DIR, manifest_dir)
+            m_doc = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            m_doc["capabilities"]["mods"] = {
+                "enabled": True,
+                "supportsLoadOrder": True,
+                "modsDir": "mods",
+                "allowZipImport": True,
+                "suspendInMultiplayer": False,
+            }
+            (manifest_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            manifest = load_manifest(manifest_dir, platform="linux", environment="native")
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            items = [
+                {"id": "a", "name": "Alpha", "enabled": True, "files": ["shared.pak"]},
+                {"id": "b", "name": "Beta", "enabled": True, "files": ["shared.pak"]},
+            ]
+            binding = ControlBinding(
+                id="mod_order",
+                type="ordered_list",
+                title="Mod Order",
+                subtitle="",
+                choices=(),
+                unit="",
+                button_label="",
+                placeholder="",
+                picker_mode="",
+                min_value=None,
+                max_value=None,
+                step=None,
+                builtin_action=None,
+                action_id=None,
+                getter=lambda: items,
+                setter=lambda _v: None,
+                is_visible=lambda: True,
+                is_enabled=lambda: True,
+                details_pane=True,
+                show_conflicts=True,
+                allow_zip_drop=True,
+            )
+            rc = build_control_widget(
+                binding,
+                session=session,
+                parent_window=Gtk.Window(),
+                on_changed=lambda: None,
+                on_action=lambda _b: None,
+                game_ready_fn=lambda: True,
+            )
+            rc.refresh()
+            labels, buttons = _collect_labels_and_buttons(rc.widget)
+            self.assertIn(manifest.ui_strings["ui.mods.details_title"], labels)
+            self.assertIn(manifest.ui_strings["ui.mods.import_zip"], buttons)
+            self.assertTrue(any("wins 1" in lbl for lbl in labels), labels)
+            self.assertTrue(any("Overridden by a" in lbl for lbl in labels), labels)
+
+    def test_corrupt_journal_blocks_gui_launch_until_repaired(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.window import PsylaunchWindow
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            (data_dir / "addons").mkdir(parents=True)
+            game_dir.mkdir()
+            (game_dir / "skyline_data.pak").write_bytes(b"ok")
+            jpath = data_dir / "addons" / "journal.json"
+            jpath.write_text("{broken json", encoding="utf-8")
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="io.psylaunch.test.recovery_gate")
+            ran: list[bool] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark", is_demo=False, enable_pad_poll=False)
+                try:
+                    win._is_headless = False
+                    # Startup recovery fails on corrupt journal and blocks launch
+                    self.assertFalse(win._ensure_pending_recovery_resolved())
+                    self.assertTrue(bool(win._pending_recovery_error))
+                    self.assertTrue(jpath.exists())
+                    called: list[bool] = []
+                    orig_assemble = session.assemble_launch_plan
+                    session.assemble_launch_plan = lambda *a, **kw: called.append(True)  # type: ignore[method-assign]
+                    try:
+                        win._start_game()
+                        self.assertEqual(called, [])
+                        # Repair journal with phase="restored" and verify launch proceeds past recovery gate
+                        jpath.write_text(
+                            json.dumps(
+                                {
+                                    "id": "repaired",
+                                    "version": "1.0",
+                                    "phase": "restored",
+                                    "fileCount": 0,
+                                    "totalBytes": 0,
+                                    "entries": [],
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        from types import SimpleNamespace
+                        win._spawn_launch_plan = lambda *a, **kw: called.append(True)  # type: ignore[method-assign]
+                        session.assemble_launch_plan = lambda *a, **kw: SimpleNamespace(executable="/bin/true", preflight_warnings=[])  # type: ignore[method-assign]
+                        win._start_game()
+                        self.assertIsNone(win._pending_recovery_error)
+                        self.assertFalse(jpath.exists())
+                        self.assertEqual(called, [True])
+                    finally:
+                        session.assemble_launch_plan = orig_assemble  # type: ignore[method-assign]
+                    ran.append(True)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(ran, [True])
+
+    def test_rich_ordered_list_mutation_keeps_raw_fields(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.controls import ControlBinding, build_control_widget
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+        import shutil
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_dir = root / "manifest"
+            shutil.copytree(DEMO_DIR, manifest_dir)
+            m_doc = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            m_doc["capabilities"]["mods"] = {
+                "enabled": True,
+                "supportsLoadOrder": True,
+                "modsDir": "mods",
+                "allowZipImport": True,
+                "suspendInMultiplayer": False,
+            }
+            (manifest_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            manifest = load_manifest(manifest_dir, platform="linux", environment="native")
+            data_dir = root / "data"
+            game_dir = root / "game"
+            mod_dir = game_dir / "mods" / "a"
+            mod_dir.mkdir(parents=True)
+            data_dir.mkdir()
+            (mod_dir / "mod.json").write_text(
+                json.dumps({"id": "a", "name": "Alpha", "version": "9.9.9", "author": "Discovered", "thumbnail": "thumb.png"}),
+                encoding="utf-8",
+            )
+            (mod_dir / "thumb.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (mod_dir / "shared.pak").write_bytes(b"data")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            raw_items = [{"id": "a", "name": "Alpha", "enabled": True}]
+            saved: list[Any] = []
+            binding = ControlBinding(
+                id="mod_order",
+                type="ordered_list",
+                title="Mod Order",
+                subtitle="",
+                choices=(),
+                unit="",
+                button_label="",
+                placeholder="",
+                picker_mode="",
+                min_value=None,
+                max_value=None,
+                step=None,
+                builtin_action=None,
+                action_id=None,
+                getter=lambda: raw_items,
+                setter=lambda v: saved.append(v),
+                is_visible=lambda: True,
+                is_enabled=lambda: True,
+                details_pane=True,
+                show_conflicts=True,
+                allow_zip_drop=False,
+            )
+            rc = build_control_widget(
+                binding,
+                session=session,
+                parent_window=Gtk.Window(),
+                on_changed=lambda: None,
+                on_action=lambda _b: None,
+                game_ready_fn=lambda: True,
+            )
+            rc.refresh()
+            stack = [rc.widget]
+            sw = None
+            while stack:
+                w = stack.pop()
+                if isinstance(w, Gtk.Switch):
+                    sw = w
+                    break
+                child = w.get_first_child()
+                while child is not None:
+                    stack.append(child)
+                    child = child.get_next_sibling()
+            self.assertIsNotNone(sw)
+            sw.set_active(False)
+            self.assertTrue(saved)
+            mutated = saved[-1][0]
+            self.assertFalse(mutated["enabled"])
+            for ui_only in ("version", "author", "thumbnailPath", "files"):
+                self.assertNotIn(ui_only, mutated)
+
 
 if __name__ == "__main__":
     unittest.main()

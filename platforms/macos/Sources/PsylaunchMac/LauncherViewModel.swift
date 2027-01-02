@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import GameController
 import PsylaunchCore
@@ -82,6 +83,7 @@ final class LauncherViewModel: ObservableObject {
     private var editionCacheVal: EditionVerification? = nil
     private var psynetPollInFlight = false
     private var browserRelayEndpoint: PsyNetEndpoint? = nil
+    private var pendingRecoveryError: String? = nil
 
     init(manifest: ResolvedManifest, session: RuntimeSession, adapterRunner: GameAdapterRunner?, theme: String, isDemo: Bool = false) {
         self.manifest = manifest
@@ -176,6 +178,7 @@ final class LauncherViewModel: ObservableObject {
                         self.externalWatchTimer = nil
                         self.watchingExternal = false
                         self.launchState = .idle
+                        self.restoreModsQuietly(showStatus: true)
                         self.bump()
                     }
                 }
@@ -184,12 +187,85 @@ final class LauncherViewModel: ObservableObject {
         bump()
     }
 
+    private static func pathExistsOrInaccessible(_ url: URL) -> Bool {
+        var st = stat()
+        if lstat(url.path, &st) == 0 {
+            return true
+        }
+        return errno != ENOENT
+    }
+
+    @discardableResult
+    func ensurePendingRecoveryResolved() -> Bool {
+        let dd = session.dataDir
+        let gd = effectiveGameDir
+        let jpath = dd.appendingPathComponent("addons/journal.json")
+        let mpath = dd.appendingPathComponent("mp-mod-suspension.json")
+        let hasJournal = Self.pathExistsOrInaccessible(jpath)
+        let hasMp = Self.pathExistsOrInaccessible(mpath)
+        if pendingRecoveryError == nil && !hasJournal && !hasMp {
+            return true
+        }
+        if hasJournal {
+            do {
+                if let rec = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dd, gameDir: gd) {
+                    statusMessage = ManifestLoader.uiText(
+                        manifest.uiStrings,
+                        "ui.addons.staged_recovered",
+                        ["id": rec.id, "count": String(rec.recoveredCount)]
+                    )
+                }
+            } catch {
+                pendingRecoveryError = error.localizedDescription
+                statusMessage = error.localizedDescription
+                bump()
+                return false
+            }
+        }
+        if hasMp {
+            do {
+                let res = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
+                if res.restoredCount > 0 {
+                    statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.mods.mp_restored", ["count": String(res.restoredCount)])
+                    bump()
+                }
+            } catch {
+                pendingRecoveryError = error.localizedDescription
+                statusMessage = error.localizedDescription
+                bump()
+                return false
+            }
+        }
+        pendingRecoveryError = nil
+        return true
+    }
+
+    func restoreModsQuietly(showStatus: Bool = true) {
+        do {
+            let res = try ModManager.restoreSuspendedMods(session: session, isGameRunning: false)
+            pendingRecoveryError = nil
+            if res.restoredCount > 0 {
+                if showStatus {
+                    statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.mods.mp_restored", ["count": String(res.restoredCount)])
+                }
+                bump()
+            }
+        } catch {
+            pendingRecoveryError = error.localizedDescription
+            if showStatus {
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+
     func checkExternalGameOnStartup() {
         guard !isHeadlessOrDemo, launchState == .idle else { return }
         let dd = session.dataDir
         let gd = effectiveGameDir
         let m = manifest
         let r = adapterRunner
+        let hasPendingJournal = Self.pathExistsOrInaccessible(dd.appendingPathComponent("addons/journal.json"))
+        let hasPendingMp = Self.pathExistsOrInaccessible(dd.appendingPathComponent("mp-mod-suspension.json"))
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let running = RunningGameTracker.isGameRunningExternally(
                 dataDir: dd,
@@ -200,8 +276,16 @@ final class LauncherViewModel: ObservableObject {
                 bundleRunningCheck: LauncherViewModel.isBundleRunning
             )
             Task { @MainActor in
-                guard let self, running, self.launchState == .idle else { return }
-                self.enterExternalWatchMode()
+                guard let self else { return }
+                if running {
+                    if self.launchState == .idle {
+                        self.enterExternalWatchMode()
+                    }
+                    return
+                }
+                if hasPendingJournal || hasPendingMp {
+                    self.ensurePendingRecoveryResolved()
+                }
             }
         }
     }
@@ -1164,6 +1248,9 @@ final class LauncherViewModel: ObservableObject {
             enterExternalWatchMode()
             return
         }
+        if !isHeadlessOrDemo && !ensurePendingRecoveryResolved() {
+            return
+        }
         if !skipPreLaunch && !isHeadlessOrDemo, adapterRunner != nil,
            PreparationCoordinator.needsPreLaunchPrepare(manifest: manifest, dataDir: session.dataDir, gameDir: effectiveGameDir) {
             statusMessage = ui("ui.launch.rebuilding")
@@ -1181,11 +1268,21 @@ final class LauncherViewModel: ObservableObject {
             return
         }
         var wroteSession = false
+        var suspendedMods = false
         do {
+            if !isHeadlessOrDemo && ModManager.isMultiplayerLaunchMode(launchMode) {
+                let susp = try ModManager.suspendModsForMp(session: session)
+                if susp.suspendedCount > 0 {
+                    suspendedMods = true
+                    statusMessage = ui("ui.mods.mp_suspended")
+                    bump()
+                }
+            }
             wroteSession = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
             let plan = try session.assembleLaunchPlan(adapterRunner: adapterRunner, launchMode: launchMode, invite: invite)
             guard !plan.executable.isEmpty else {
                 if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+                if suspendedMods { restoreModsQuietly(showStatus: true) }
                 return
             }
             if !plan.preflightWarnings.isEmpty {
@@ -1197,12 +1294,14 @@ final class LauncherViewModel: ObservableObject {
                 alert.addButton(withTitle: ui("ui.launch.warnings.cancel"))
                 guard alert.runModal() == .alertFirstButtonReturn else {
                     if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+                    if suspendedMods { restoreModsQuietly(showStatus: true) }
                     return
                 }
             }
-            try spawnLaunchPlan(plan, launchMode: launchMode, invite: invite, wroteSession: wroteSession)
+            try spawnLaunchPlan(plan, launchMode: launchMode, invite: invite, wroteSession: wroteSession, suspendedMods: suspendedMods)
         } catch {
             if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+            if suspendedMods { restoreModsQuietly(showStatus: false) }
             stopStatusPolling()
             launchState = .idle
             statusMessage = error.localizedDescription
@@ -1214,7 +1313,8 @@ final class LauncherViewModel: ObservableObject {
         _ plan: LaunchPlan,
         launchMode: String = "default",
         invite: [String: Any]? = nil,
-        wroteSession: Bool = false
+        wroteSession: Bool = false,
+        suspendedMods: Bool = false
     ) throws {
         let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
         var isDir: ObjCBool = false
@@ -1222,12 +1322,18 @@ final class LauncherViewModel: ObservableObject {
               !isDir.boolValue,
               FileManager.default.isExecutableFile(atPath: exeURL.path) else {
             if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+            if suspendedMods { restoreModsQuietly(showStatus: false) }
             statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.launch.exe_not_found", ["executable": plan.executable])
             return
         }
         var didWrite = wroteSession
         if !didWrite {
-            didWrite = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
+            do {
+                didWrite = try writeLaunchSessionIfNeeded(launchMode: launchMode, invite: invite)
+            } catch {
+                if suspendedMods { restoreModsQuietly(showStatus: false) }
+                throw error
+            }
         }
         let effMode = launchMode.isEmpty ? "default" : launchMode
         activeLaunchMode = effMode
@@ -1302,6 +1408,8 @@ final class LauncherViewModel: ObservableObject {
                 self.gameStartedAt = nil
                 self.launchState = .idle
                 self.activeLaunchMode = "default"
+                let hasFailureNotice = !finalSuppress && (!finalFailure.isEmpty || exitCode != 0)
+                self.restoreModsQuietly(showStatus: !hasFailureNotice)
                 if finalRefresh {
                     self.invalidateEditionCache()
                     self.session.reloadAllStores()
@@ -1321,6 +1429,7 @@ final class LauncherViewModel: ObservableObject {
             try proc.run()
         } catch {
             if didWrite { _ = PsyNetFiles.deleteSession(dataDir: dataDirForCleanup) }
+            if suspendedMods { restoreModsQuietly(showStatus: false) }
             stopStatusPolling()
             activeLaunchMode = "default"
             throw error

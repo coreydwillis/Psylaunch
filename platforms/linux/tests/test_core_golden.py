@@ -1820,6 +1820,7 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(reloaded.launcher_state.update_channel, "prerelease")
 
             self.assertTrue(is_github_api_url("https://api.github.com/repos/a/b/releases"))
+            self.assertFalse(is_github_api_url("https://api.github.com:8443/repos/a/b/releases"))
             self.assertFalse(is_github_api_url("https://objects.githubusercontent.com/file"))
             self.assertEqual(
                 resolve_github_token(env={"PSYLAUNCH_GITHUB_TOKEN": "tok_psy", "GH_TOKEN": "tok_gh"}, gh_token_runner=lambda: "tok_cli"),

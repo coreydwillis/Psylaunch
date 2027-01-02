@@ -241,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         theme = resolve_theme(args, data_dir)
         session = RuntimeSession(manifest, data_dir=data_dir, game_dir=game_dir, adapter_runner=runner)
-        logger = LauncherLogger(data_dir, extra_secrets=session.collect_secret_values())
+        logger = LauncherLogger(data_dir, game_dir=game_dir, extra_secrets=session.collect_secret_values())
         logger.info(f"launcher.startup platform=linux version={manifest.product_version} demo={is_demo}")
         _prev_excepthook = sys.excepthook
         _prev_threading_excepthook = threading.excepthook
@@ -249,12 +249,14 @@ def main(argv: list[str] | None = None) -> int:
         def _log_excepthook(exc_type, exc_value, exc_tb):
             if exc_value is not None:
                 import traceback
+                logger.set_context(session.game_dir, extra_secrets=session.collect_secret_values())
                 logger.log_crash("sys.excepthook", "".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
             _prev_excepthook(exc_type, exc_value, exc_tb)
 
         def _log_threading_excepthook(args_obj):
             if getattr(args_obj, "exc_value", None) is not None:
                 import traceback
+                logger.set_context(session.game_dir, extra_secrets=session.collect_secret_values())
                 logger.log_crash(
                     "threading.excepthook",
                     "".join(traceback.format_exception(args_obj.exc_type, args_obj.exc_value, args_obj.exc_traceback)),

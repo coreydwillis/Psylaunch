@@ -1871,13 +1871,14 @@ final class GoldenContractTests: XCTestCase {
             let preData = td.appendingPathComponent("pre_data")
             let preSession = try RuntimeSession(manifest: preManifest, dataDir: preData, gameDir: td.appendingPathComponent("pre_game"))
             XCTAssertEqual(preSession.launcherState.updateChannel, "prerelease")
-            try preSession.setValue("update_channel", "stable")
+            try preSession.setValue("update_channel", value: "stable")
             let reloaded = try RuntimeSession(manifest: preManifest, dataDir: preData, gameDir: td.appendingPathComponent("pre_game"))
             XCTAssertEqual(reloaded.launcherState.updateChannel, "stable")
             try reloaded.restoreTabDefaults("launcher")
             XCTAssertEqual(reloaded.launcherState.updateChannel, "prerelease")
 
             XCTAssertTrue(SelfUpdater.isGitHubAPIURL("https://api.github.com/repos/a/b/releases"))
+            XCTAssertFalse(SelfUpdater.isGitHubAPIURL("https://api.github.com:8443/repos/a/b/releases"))
             XCTAssertFalse(SelfUpdater.isGitHubAPIURL("https://objects.githubusercontent.com/file"))
             XCTAssertEqual(
                 SelfUpdater.resolveGitHubToken(env: ["PSYLAUNCH_GITHUB_TOKEN": "tok_psy", "GH_TOKEN": "tok_gh"], ghTokenRunner: { "tok_cli" }),

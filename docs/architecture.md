@@ -130,7 +130,7 @@ Controls connect to game behavior in two ways (and any control may specify `bind
 - **`launcher_json`:** Schema-versioned JSON user store with declarative migrations between versions.
 - **`ini`:** Comment-preserving INI reader/writer supporting sectionless flat files (`section: ""`), `base: "game_dir"` or `"data_dir"`, boolean formats (`0`/`1`, `true`/`false`), `invert: true`, scaled numbers (`scaled_int`, `scaled_float`) and automatic mtime reload when in-game menus edit the same file.
 - **`launch_plan`:** Maps settings directly to CLI arguments or environment variables passed when launching the game.
-- **Built-in actions:** `action_row` supports `open_link` (with `linkKey` referencing an `https://` entry in `product.links`) alongside `open_game_folder`, `open_saves_folder`, `generate_problem_report` and `check_for_updates`.
+- **Built-in actions:** `action_row` supports `open_link` (with `linkKey` referencing an `https://` entry in `product.links`) alongside `open_game_folder`, `open_saves_folder`, `open_logs_folder`, `open_data_folder`, `generate_problem_report` and `check_for_updates`.
 
 ### JSON-over-stdio Game Adapter (approx. 15% custom game logic)
 

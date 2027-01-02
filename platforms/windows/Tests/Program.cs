@@ -2385,6 +2385,7 @@ namespace PsylaunchTests
                 Assert(reloaded.State.UpdateChannel == "prerelease", "RestoreTabDefaults resets prerelease channel");
 
                 Assert(SelfUpdater.IsGitHubApiUrl("https://api.github.com/repos/a/b/releases"), "api.github.com accepted");
+                Assert(!SelfUpdater.IsGitHubApiUrl("https://api.github.com:8443/repos/a/b/releases"), "non-443 port rejected");
                 Assert(!SelfUpdater.IsGitHubApiUrl("https://objects.githubusercontent.com/file"), "objects host rejected for API auth");
                 Assert(SelfUpdater.ResolveGitHubToken(new Dictionary<string, string> { { "PSYLAUNCH_GITHUB_TOKEN", "tok_psy" }, { "GH_TOKEN", "tok_gh" } }, () => "tok_cli") == "tok_psy", "PSYLAUNCH_GITHUB_TOKEN precedence");
                 Assert(SelfUpdater.ResolveGitHubToken(new Dictionary<string, string> { { "GITHUB_TOKEN", "tok_ghb" } }, () => "tok_cli") == "tok_ghb", "GITHUB_TOKEN precedence");

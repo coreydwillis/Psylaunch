@@ -3,6 +3,7 @@ import Foundation
 import PsylaunchCore
 
 private var activeLauncherLogger: LauncherLogger? = nil
+private var activeLauncherSession: RuntimeSession? = nil
 
 struct CliOptions {
     var manifestPath: String?
@@ -280,10 +281,15 @@ func runCLI() -> Int32 {
 
         let effectiveTheme = opts.theme ?? LauncherState(dataDir: dataDir).appearance
         let session = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir, adapterRunner: runner)
-        let logger = LauncherLogger(dataDir: dataDir, extraSecrets: session.collectSecretValues())
+        let logger = LauncherLogger(dataDir: dataDir, gameDir: gameDir, extraSecrets: session.collectSecretValues())
         activeLauncherLogger = logger
+        activeLauncherSession = session
         logger.info("launcher.startup platform=macos version=\(manifest.productVersion) demo=\(opts.isDemo)")
         NSSetUncaughtExceptionHandler { exception in
+            activeLauncherLogger?.setContext(
+                gameDir: activeLauncherSession?.gameDir,
+                extraSecrets: activeLauncherSession?.collectSecretValues() ?? []
+            )
             let msg = "\(exception.name.rawValue): \(exception.reason ?? "")\n\(exception.callStackSymbols.joined(separator: "\n"))"
             activeLauncherLogger?.logCrash(context: "NSException", detail: msg)
         }

@@ -256,6 +256,8 @@ namespace Psylaunch
                 return false;
             if (!string.IsNullOrEmpty(uri.UserInfo))
                 return false;
+            if (!uri.IsDefaultPort && uri.Port != 443)
+                return false;
             return string.Equals(uri.Host, "api.github.com", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -296,18 +298,23 @@ namespace Psylaunch
                     RedirectStandardError = true,
                     CreateNoWindow = true,
                 };
-                using (var proc = System.Diagnostics.Process.Start(psi))
+                using (var proc = new System.Diagnostics.Process { StartInfo = psi })
                 {
-                    if (proc == null) return null;
-                    string output = proc.StandardOutput.ReadToEnd();
+                    var output = new StringBuilder();
+                    proc.OutputDataReceived += (s, ev) => { if (ev.Data != null) output.AppendLine(ev.Data); };
+                    proc.ErrorDataReceived += (s, ev) => { };
+                    if (!proc.Start()) return null;
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
                     if (!proc.WaitForExit(2000))
                     {
                         try { proc.Kill(); } catch { }
                         return null;
                     }
+                    proc.WaitForExit();
                     if (proc.ExitCode == 0)
                     {
-                        var tok = (output ?? "").Trim();
+                        var tok = output.ToString().Trim();
                         if (!string.IsNullOrEmpty(tok) && tok.IndexOf('\n') < 0 && tok.IndexOf('\r') < 0)
                             return tok;
                     }

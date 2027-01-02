@@ -288,6 +288,9 @@ public enum SelfUpdater {
               let host = url.host?.lowercased() else {
             return false
         }
+        if let port = url.port, port != 443 {
+            return false
+        }
         return host == "api.github.com"
     }
 

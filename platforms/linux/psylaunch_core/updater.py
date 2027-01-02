@@ -53,6 +53,12 @@ def is_github_api_url(url: str) -> bool:
         return False
     if parsed.username or parsed.password:
         return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port not in (None, 443):
+        return False
     return (parsed.hostname or "").lower() == "api.github.com"
 
 

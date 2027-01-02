@@ -133,7 +133,7 @@ def _parse_snapshot_doc(doc: dict[str, Any]) -> SnapshotInfo | None:
 def list_snapshots(data_dir: Path) -> list[SnapshotInfo]:
     """List saved snapshots under <data_dir>/snapshots sorted newest-first."""
     root = snapshots_root(data_dir)
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return []
     found: list[SnapshotInfo] = []
     try:
@@ -184,6 +184,8 @@ def create_snapshot(
     include_settings = cap_dict.get("includeLauncherSettings", True) is not False
 
     root = snapshots_root(data_dir)
+    if root.is_symlink():
+        raise ManifestError("Refusing to write to symlinked snapshots directory")
     root.mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc)
@@ -392,6 +394,8 @@ def delete_snapshot(data_dir: Path, snapshot_id: str) -> bool:
     """Delete a validated snapshot directory inside <data_dir>/snapshots."""
     sid = _validate_snapshot_id(snapshot_id)
     root = snapshots_root(data_dir)
+    if root.is_symlink():
+        raise ManifestError("Refusing to delete from symlinked snapshots directory")
     target = root / sid
     if not target.is_dir() or target.is_symlink():
         return False

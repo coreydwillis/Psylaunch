@@ -2419,6 +2419,11 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             sym_data = base / "sym_data"
             sym_data.mkdir()
             (sym_data / "snapshots").symlink_to(data_dir / "snapshots")
+            self.assertEqual(list_snapshots(sym_data), [])
+            with self.assertRaises(ManifestError):
+                create_snapshot(m2, sym_data, session.resolve_base_dir)
+            with self.assertRaises(ManifestError):
+                delete_snapshot(sym_data, snap2.id)
             with self.assertRaises(ManifestError):
                 restore_snapshot(sym_data, snap2.id, session.resolve_base_dir)
 

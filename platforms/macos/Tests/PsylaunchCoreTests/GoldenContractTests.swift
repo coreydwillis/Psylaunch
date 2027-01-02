@@ -2830,6 +2830,9 @@ final class GoldenContractTests: XCTestCase {
         let symData = tmp.appendingPathComponent("sym_data", isDirectory: true)
         try fm.createDirectory(at: symData, withIntermediateDirectories: true)
         try fm.createSymbolicLink(at: symData.appendingPathComponent("snapshots"), withDestinationURL: dataDir.appendingPathComponent("snapshots"))
+        XCTAssertTrue(SnapshotManager.listSnapshots(dataDir: symData).isEmpty)
+        XCTAssertThrowsError(try SnapshotManager.createSnapshot(manifest: m2, dataDir: symData, resolveBase: session.resolveBaseDir))
+        XCTAssertThrowsError(try SnapshotManager.deleteSnapshot(dataDir: symData, snapshotId: s2.id))
         XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: symData, snapshotId: s2.id, resolveBase: session.resolveBaseDir))
     }
 }

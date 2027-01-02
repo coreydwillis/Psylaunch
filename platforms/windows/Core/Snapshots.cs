@@ -105,6 +105,18 @@ namespace Psylaunch
             return Path.Combine(Path.GetFullPath(dataDir), "snapshots");
         }
 
+        static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
+        }
+
         static SnapshotInfo ParseDoc(IDictionary<string, object> doc)
         {
             object idObj;
@@ -144,7 +156,7 @@ namespace Psylaunch
         {
             var found = new List<SnapshotInfo>();
             string root = SnapshotsRoot(dataDir);
-            if (!Directory.Exists(root)) return found;
+            if (IsReparsePoint(root) || !Directory.Exists(root)) return found;
             string[] dirs;
             try { dirs = Directory.GetDirectories(root); }
             catch { return found; }
@@ -154,9 +166,9 @@ namespace Psylaunch
                 if (name.StartsWith(".", StringComparison.Ordinal)) continue;
                 try
                 {
-                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                    if (IsReparsePoint(child)) continue;
                     string meta = Path.Combine(child, "snapshot.json");
-                    if (!File.Exists(meta) || (File.GetAttributes(meta) & FileAttributes.ReparsePoint) != 0) continue;
+                    if (!File.Exists(meta) || IsReparsePoint(meta)) continue;
                     var doc = MiniJson.Parse(File.ReadAllText(meta, Encoding.UTF8)) as IDictionary<string, object>;
                     var info = ParseDoc(doc);
                     if (info != null && string.Equals(info.Id, name, StringComparison.Ordinal))
@@ -189,6 +201,8 @@ namespace Psylaunch
             bool includeSettings = !(cap.TryGetValue("includeLauncherSettings", out incObj) && incObj is bool && !(bool)incObj);
 
             string root = SnapshotsRoot(dataDir);
+            if (IsReparsePoint(root))
+                throw new ManifestException("Refusing to write to reparse snapshots directory");
             Directory.CreateDirectory(root);
             DateTime now = DateTime.UtcNow;
             string snapId = now.ToString("yyyyMMdd'T'HHmmssfff'Z'", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
@@ -347,7 +361,7 @@ namespace Psylaunch
         {
             string sid = ValidateSnapshotId(snapshotId);
             string root = SnapshotsRoot(dataDir);
-            if ((Directory.Exists(root) || File.Exists(root)) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            if (IsReparsePoint(root))
                 throw new ManifestException("Refusing to restore from reparse snapshots directory");
             string snapDir = Path.Combine(root, sid);
             if (!Directory.Exists(snapDir) || (File.GetAttributes(snapDir) & FileAttributes.ReparsePoint) != 0)
@@ -462,8 +476,11 @@ namespace Psylaunch
         public static bool DeleteSnapshot(string dataDir, string snapshotId)
         {
             string sid = ValidateSnapshotId(snapshotId);
-            string target = Path.Combine(SnapshotsRoot(dataDir), sid);
-            if (!Directory.Exists(target) || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+            string root = SnapshotsRoot(dataDir);
+            if (IsReparsePoint(root))
+                throw new ManifestException("Refusing to delete from reparse snapshots directory");
+            string target = Path.Combine(root, sid);
+            if (!Directory.Exists(target) || IsReparsePoint(target))
                 return false;
             Directory.Delete(target, true);
             return true;

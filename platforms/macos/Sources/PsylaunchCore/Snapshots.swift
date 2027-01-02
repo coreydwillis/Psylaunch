@@ -125,6 +125,7 @@ public enum SnapshotManager {
     public static func listSnapshots(dataDir: URL) -> [SnapshotInfo] {
         let fm = FileManager.default
         let root = snapshotsRoot(dataDir: dataDir)
+        if isSymlink(root) { return [] }
         guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
             return []
         }
@@ -132,9 +133,9 @@ public enum SnapshotManager {
         for child in children {
             if child.lastPathComponent.hasPrefix(".") { continue }
             let vals = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            if vals?.isDirectory != true || vals?.isSymbolicLink == true { continue }
+            if vals?.isDirectory != true || isSymlink(child) { continue }
             let meta = child.appendingPathComponent("snapshot.json")
-            if let mvals = try? meta.resourceValues(forKeys: [.isSymbolicLinkKey]), mvals.isSymbolicLink == true { continue }
+            if isSymlink(meta) { continue }
             guard let data = try? Data(contentsOf: meta),
                   let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let info = parseDoc(doc),
@@ -159,6 +160,9 @@ public enum SnapshotManager {
         let includeSettings = JsonValues.asBool(cap["includeLauncherSettings"]) ?? true
 
         let root = snapshotsRoot(dataDir: dataDir)
+        if isSymlink(root) {
+            throw ManifestError("Refusing to write to symlinked snapshots directory")
+        }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
 
         let now = Date()
@@ -405,10 +409,14 @@ public enum SnapshotManager {
     public static func deleteSnapshot(dataDir: URL, snapshotId: String) throws -> Bool {
         let fm = FileManager.default
         let sid = try validateSnapshotId(snapshotId)
-        let target = snapshotsRoot(dataDir: dataDir).appendingPathComponent(sid, isDirectory: true)
+        let root = snapshotsRoot(dataDir: dataDir)
+        if isSymlink(root) {
+            throw ManifestError("Refusing to delete from symlinked snapshots directory")
+        }
+        let target = root.appendingPathComponent(sid, isDirectory: true)
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: target.path, isDirectory: &isDir), isDir.boolValue else { return false }
-        if let vals = try? target.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
+        if isSymlink(target) {
             return false
         }
         try fm.removeItem(at: target)

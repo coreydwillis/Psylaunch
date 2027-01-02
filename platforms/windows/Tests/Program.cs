@@ -3565,6 +3565,15 @@ namespace PsylaunchTests
                     string symData = Path.Combine(td, "sym_data");
                     Directory.CreateDirectory(symData);
                     Directory.CreateSymbolicLink(Path.Combine(symData, "snapshots"), Path.Combine(dataDir, "snapshots"));
+                    Assert(SnapshotManager.ListSnapshots(symData).Count == 0, "symlinked snapshots root list empty");
+                    bool symCreateThrew = false;
+                    try { SnapshotManager.CreateSnapshot(m2, symData, session.ResolveBaseDir); }
+                    catch (ManifestException) { symCreateThrew = true; }
+                    Assert(symCreateThrew, "symlinked snapshots root create rejected");
+                    bool symDeleteThrew = false;
+                    try { SnapshotManager.DeleteSnapshot(symData, s2.Id); }
+                    catch (ManifestException) { symDeleteThrew = true; }
+                    Assert(symDeleteThrew, "symlinked snapshots root delete rejected");
                     bool symRootThrew = false;
                     try { SnapshotManager.RestoreSnapshot(symData, s2.Id, session.ResolveBaseDir); }
                     catch (ManifestException) { symRootThrew = true; }

@@ -2109,6 +2109,7 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(capturedSh?.path, "/bin/sh")
         XCTAssertEqual(capturedArgs.first, "-c")
         XCTAssertTrue(capturedArgs.contains(startedURL.path))
+        XCTAssertTrue(capturedArgs.contains(tx.stateURL.path))
         XCTAssertFalse(capturedArgs[1].contains(appV1.path))
 
         // Reject path outside updates dir and confirm valid marker
@@ -2122,9 +2123,11 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: startedURL.path))
         XCTAssertEqual(tx.onStartupCheck(), "none")
 
+        try tx.recordPendingBootVerify(version: "v2.0.0", installPath: appV1, backupPath: bakApp, maxBootAttempts: 2)
         try fm.createDirectory(at: tx.failedNoteURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "v1.0.0".write(to: tx.failedNoteURL, atomically: true, encoding: .utf8)
         XCTAssertEqual(tx.takeFailedUpdateNote(), "v1.0.0")
+        XCTAssertEqual(tx.onStartupCheck(), "none")
         XCTAssertNil(tx.takeFailedUpdateNote())
     }
 }

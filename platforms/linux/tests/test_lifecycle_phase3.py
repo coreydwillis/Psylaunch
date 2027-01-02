@@ -682,11 +682,13 @@ class Phase3LifecycleTests(unittest.TestCase):
             bak_rb.mkdir()
             (inst_rb / "v.txt").write_text("bad-v2", encoding="utf-8")
             (bak_rb / "v.txt").write_text("good-v1", encoding="utf-8")
+            tx_rb.record_pending_boot_verify(version="v2.0.0", install_path=inst_rb, backup_path=bak_rb, max_boot_attempts=2)
             tx_rb.launch_watchdog_relaunch(pid=0, launch_argv=["/bin/true"], install_dir=inst_rb, backup_dir=bak_rb, old_version="v1.0.0", wait_seconds=1)
             deadline = time.time() + 4.0
             while not tx_rb.failed_note_path.is_file() and time.time() < deadline:
                 time.sleep(0.05)
             self.assertEqual((inst_rb / "v.txt").read_text(encoding="utf-8"), "good-v1")
+            self.assertEqual(tx_rb.on_startup_check(), "none")
             self.assertEqual(tx_rb.take_failed_update_note(), "v1.0.0")
             self.assertIsNone(tx_rb.take_failed_update_note())
 

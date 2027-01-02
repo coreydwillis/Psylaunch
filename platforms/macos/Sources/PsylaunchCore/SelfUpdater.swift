@@ -1397,7 +1397,7 @@ public final class UpdateTransactionManager {
     }
 
     private static let watchdogScript = """
-    pid="$1"; started="$2"; inst="$3"; bak="$4"; note="$5"; oldver="$6"; wait_tenths="$7"; app="$8"
+    pid="$1"; started="$2"; inst="$3"; bak="$4"; note="$5"; oldver="$6"; wait_tenths="$7"; app="$8"; state="$9"
     i=0
     while [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do
       i=$((i + 1)); sleep 0.1
@@ -1420,6 +1420,8 @@ public final class UpdateTransactionManager {
         rm -rf "$failed" 2>/dev/null || true
         mkdir -p "$(dirname "$note")"
         printf "%s" "$oldver" > "$note"
+        mkdir -p "$(dirname "$state")"
+        printf '{"status": "rolled_back"}\\n' > "${state}.tmp" && mv "${state}.tmp" "$state"
         /usr/bin/open "$app" >/dev/null 2>&1 || true
       elif [ -e "$failed" ] && [ ! -e "$inst" ]; then
         mv "$failed" "$inst" 2>/dev/null || true
@@ -1453,6 +1455,7 @@ public final class UpdateTransactionManager {
             oldVersion,
             String(waitTenths),
             appURL.path,
+            stateURL.path,
         ]
         if let launcher {
             try launcher(shURL, args)
@@ -1504,6 +1507,12 @@ public final class UpdateTransactionManager {
         guard fm.fileExists(atPath: failedNoteURL.path) else { return nil }
         guard let text = try? String(contentsOf: failedNoteURL, encoding: .utf8) else { return nil }
         try? fm.removeItem(at: failedNoteURL)
+        var state = load()
+        if (state["status"] as? String) == "pending_boot_verify" {
+            state["status"] = "rolled_back"
+            state.removeValue(forKey: "lastError")
+            try? save(state)
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : String(trimmed.prefix(32))
     }

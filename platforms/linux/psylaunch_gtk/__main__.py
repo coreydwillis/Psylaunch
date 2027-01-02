@@ -272,8 +272,8 @@ def main(argv: list[str] | None = None) -> int:
 
             tx_mgr = UpdateTransactionManager(data_dir)
             tx_mgr.confirm_watchdog_started()
-            tx_status = tx_mgr.on_startup_check()
             failed_note = tx_mgr.take_failed_update_note()
+            tx_status = tx_mgr.on_startup_check()
             if tx_status == "rolled_back" or failed_note is not None:
                 sys.stderr.write(ui_text(manifest.ui_strings, "ui.update.rolled_back") + "\n")
             elif tx_status == "rollback_failed":

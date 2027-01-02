@@ -963,7 +963,7 @@ class UpdateTransactionManager:
         return install_dir
 
     _WATCHDOG_SCRIPT = (
-        'pid="$1"; started="$2"; inst="$3"; bak="$4"; note="$5"; oldver="$6"; wait_tenths="$7"; shift 7\n'
+        'pid="$1"; started="$2"; inst="$3"; bak="$4"; note="$5"; oldver="$6"; wait_tenths="$7"; state="$8"; shift 8\n'
         'i=0\n'
         'while [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do\n'
         '  i=$((i + 1)); sleep 0.1\n'
@@ -988,6 +988,8 @@ class UpdateTransactionManager:
         '    rm -rf "$failed" 2>/dev/null || true\n'
         '    mkdir -p "$(dirname "$note")"\n'
         '    printf "%s" "$oldver" > "$note"\n'
+        '    mkdir -p "$(dirname "$state")"\n'
+        '    printf \'{"status": "rolled_back"}\\n\' > "${state}.tmp" && mv "${state}.tmp" "$state"\n'
         '    "$@" >/dev/null 2>&1 &\n'
         '  elif [ -e "$failed" ] && [ ! -e "$inst" ]; then\n'
         '    mv "$failed" "$inst" 2>/dev/null || true\n'
@@ -1024,6 +1026,7 @@ class UpdateTransactionManager:
             str(self.failed_note_path),
             str(old_version or ""),
             str(wait_tenths),
+            str(self.state_path),
             *launch_argv,
         ]
         launcher = popen_fn or subprocess.Popen
@@ -1067,4 +1070,9 @@ class UpdateTransactionManager:
             self.failed_note_path.unlink(missing_ok=True)
         except OSError:
             return None
+        state = self._load()
+        if state.get("status") == "pending_boot_verify":
+            state["status"] = "rolled_back"
+            state.pop("lastError", None)
+            self._save(state)
         return text[:32] if text else None

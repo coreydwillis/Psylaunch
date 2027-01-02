@@ -343,13 +343,62 @@ def _load_releases_cache(cache_path: Path | None, repository: str) -> list[dict[
     return rels if isinstance(rels, list) else None
 
 
+def _sanitize_cached_releases(releases: list[Any]) -> list[dict[str, Any]]:
+    clean: list[dict[str, Any]] = []
+    for rel in releases:
+        if not isinstance(rel, dict):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag or parse_semver(tag) == (0, 0, 0, 0, 0):
+            continue
+        html_raw = str(rel.get("html_url") or "")
+        safe_html = html_raw if is_trusted_github_url(html_raw) else ""
+        clean_assets: list[dict[str, Any]] = []
+        raw_assets = rel.get("assets")
+        if isinstance(raw_assets, list):
+            for a in raw_assets:
+                if not isinstance(a, dict):
+                    continue
+                dl_raw = str(a.get("browser_download_url") or "")
+                safe_dl = dl_raw if is_trusted_github_url(dl_raw) else ""
+                raw_size = a.get("size")
+                size_int = int(raw_size) if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0 else 0
+                raw_digest = str(a.get("digest") or "").strip()
+                safe_digest = ""
+                if raw_digest.lower().startswith("sha256:"):
+                    cand = raw_digest[7:].strip().lower()
+                    if re.fullmatch(r"[0-9a-f]{64}", cand):
+                        safe_digest = f"sha256:{cand}"
+                clean_assets.append(
+                    {
+                        "name": str(a.get("name") or ""),
+                        "browser_download_url": safe_dl,
+                        "size": size_int,
+                        "digest": safe_digest,
+                    }
+                )
+        clean.append(
+            {
+                "tag_name": tag,
+                "name": str(rel.get("name") or ""),
+                "body": str(rel.get("body") or ""),
+                "html_url": safe_html,
+                "draft": bool(rel.get("draft")),
+                "prerelease": bool(rel.get("prerelease")),
+                "assets": clean_assets,
+            }
+        )
+    return clean
+
+
 def _save_releases_cache(cache_path: Path | None, repository: str, releases: list[dict[str, Any]]) -> None:
     if cache_path is None:
         return
     try:
+        clean_releases = _sanitize_cached_releases(releases)
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache_path.with_name(cache_path.name + ".tmp")
-        tmp.write_text(json.dumps({"repository": repository, "releases": releases}, indent=2) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps({"repository": repository, "releases": clean_releases}, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, cache_path)
     except OSError:
         pass

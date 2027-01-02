@@ -604,13 +604,18 @@ class Phase3LifecycleTests(unittest.TestCase):
             self.assertEqual(r200.update.assets[0].size, 5)
 
             seen_inm: list[str | None] = []
+
+            def _fetch_304(u: str, h: dict[str, str]) -> HttpFetchResult:
+                seen_inm.append(h.get("If-None-Match"))
+                return HttpFetchResult(304, b"", u, etag='"e1"')
+
             r304 = check_for_updates_detailed(
                 "coreydwillis/Psylaunch",
                 "v0.1.0",
                 etag='"e1"',
                 cache_path=cache_path,
                 now_utc=now_fixed,
-                http_fetcher=lambda u, h: (seen_inm.append(h.get("If-None-Match")), HttpFetchResult(304, b"", u, etag='"e1"'))[1],
+                http_fetcher=_fetch_304,
             )
             self.assertEqual(seen_inm, ['"e1"'])
             self.assertEqual(r304.status, "not_modified")

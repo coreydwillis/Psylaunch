@@ -1905,7 +1905,7 @@ final class GoldenContractTests: XCTestCase {
 
             let payload = Data("hello".utf8)
             var dlHeaders: [String: String] = [:]
-            let sha = SelfUpdater.sha256Hex(payload)
+            let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
             _ = try SelfUpdater.verifyAndDownloadAsset(
                 update: ReleaseUpdate(tag: "v0.2.0", title: "0.2.0", notes: "", htmlUrl: "https://github.com/coreydwillis/Psylaunch/releases/tag/v0.2.0", prerelease: false, assets: []),
                 asset: ReleaseAsset(name: "app.bin", url: "https://objects.githubusercontent.com/a/app.bin", sha256: sha),

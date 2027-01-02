@@ -248,6 +248,46 @@ namespace Psylaunch
             return d != null && d.TryGetValue("enabled", out en) && (en is bool) && (bool)en;
         }
 
+        bool PreparationFlag(string fieldName, string actionId)
+        {
+            object instRaw = null, recompRaw = null;
+            if (Capabilities != null)
+            {
+                Capabilities.TryGetValue("installer", out instRaw);
+                Capabilities.TryGetValue("recomp", out recompRaw);
+            }
+            var inst = instRaw as IDictionary<string, object>;
+            var recomp = recompRaw as IDictionary<string, object>;
+            string aid = (actionId ?? "").Trim();
+            object val;
+            if (string.Equals(aid, "prepare_recomp", StringComparison.Ordinal))
+            {
+                if (recomp != null && recomp.TryGetValue(fieldName, out val) && val is bool) return (bool)val;
+                return true;
+            }
+            if (string.Equals(aid, "prepare_install", StringComparison.Ordinal))
+            {
+                if (inst != null && inst.TryGetValue(fieldName, out val) && val is bool) return (bool)val;
+                object instEn;
+                bool instEnabled = inst != null && inst.TryGetValue("enabled", out instEn) && (instEn is bool) && (bool)instEn;
+                if (!instEnabled && recomp != null && recomp.TryGetValue(fieldName, out val) && val is bool) return (bool)val;
+                return true;
+            }
+            if (inst != null && inst.TryGetValue(fieldName, out val) && val is bool) return (bool)val;
+            if (recomp != null && recomp.TryGetValue(fieldName, out val) && val is bool) return (bool)val;
+            return true;
+        }
+
+        public bool PreparationSupportsCancel(string actionId = null)
+        {
+            return PreparationFlag("supportsCancel", actionId);
+        }
+
+        public bool PreparationSupportsHide(string actionId = null)
+        {
+            return PreparationFlag("supportsHide", actionId);
+        }
+
         public TabSpec TabById(string tabId)
         {
             foreach (var tab in Tabs)

@@ -341,6 +341,34 @@ public struct ResolvedManifest {
         return JsonValues.asBool(entry["enabled"]) == true
     }
 
+    private func preparationFlag(_ fieldName: String, actionId: String? = nil) -> Bool {
+        let inst = capabilities["installer"] as? [String: Any]
+        let recomp = capabilities["recomp"] as? [String: Any]
+        let aid = (actionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if aid == "prepare_recomp" {
+            if let v = JsonValues.asBool(recomp?[fieldName]) { return v }
+            return true
+        }
+        if aid == "prepare_install" {
+            if let v = JsonValues.asBool(inst?[fieldName]) { return v }
+            if JsonValues.asBool(inst?["enabled"]) != true, let rv = JsonValues.asBool(recomp?[fieldName]) {
+                return rv
+            }
+            return true
+        }
+        if let v = JsonValues.asBool(inst?[fieldName]) { return v }
+        if let rv = JsonValues.asBool(recomp?[fieldName]) { return rv }
+        return true
+    }
+
+    public func preparationSupportsCancel(actionId: String? = nil) -> Bool {
+        preparationFlag("supportsCancel", actionId: actionId)
+    }
+
+    public func preparationSupportsHide(actionId: String? = nil) -> Bool {
+        preparationFlag("supportsHide", actionId: actionId)
+    }
+
     public func tab(id: String) -> TabSpec? {
         tabs.first { $0.id == id }
     }

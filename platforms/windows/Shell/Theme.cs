@@ -548,7 +548,12 @@ namespace Psylaunch.Shell
 
     class FluentButton : Control
     {
-        public bool Accent { get; set; }
+        bool _accent;
+        public bool Accent
+        {
+            get { return _accent; }
+            set { if (_accent != value) { _accent = value; Invalidate(); } }
+        }
         bool hover, down;
 
         public FluentButton()
@@ -1174,6 +1179,7 @@ namespace Psylaunch.Shell
                 Font = Theme.Body,
             };
             _inner.TextChanged += (s, e) => { if (TextChanged != null) TextChanged(this, e); };
+            _inner.KeyDown += (s, e) => OnKeyDown(e);
             _inner.GotFocus += (s, e) => Invalidate();
             _inner.LostFocus += (s, e) => Invalidate();
             _inner.HandleCreated += (s, e) => ApplyCue();

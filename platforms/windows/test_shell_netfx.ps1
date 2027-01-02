@@ -129,4 +129,22 @@ foreach ($theme in "light", "dark") {
 & $py (Join-Path $root "tools\check_snapshots.py") --manifest $mockDcote --platform windows --expected-scale 1.0 --dir $mockDcoteDir
 if ($LASTEXITCODE -ne 0) { throw "Mock DCotE snapshot validation failed" }
 
+# 9. Windows shell unit tests (PrepProgressDialog)
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -property installationPath
+$csc = Join-Path $vs "MSBuild\Current\Bin\Roslyn\csc.exe"
+if (-not (Test-Path $csc)) { throw "Roslyn csc.exe not found" }
+$fw = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319"
+$refs = @("System.dll", "System.Core.dll", "System.Drawing.dll", "System.Windows.Forms.dll") | ForEach-Object { "/reference:$fw\$_" }
+$shellTestExe = Join-Path $PSScriptRoot "out\PsylaunchShellTests.exe"
+$shellTestSources = @(
+    Get-ChildItem (Join-Path $PSScriptRoot "Core\*.cs") | ForEach-Object FullName
+    Get-ChildItem (Join-Path $PSScriptRoot "Shell\*.cs") | ForEach-Object FullName
+    (Join-Path $PSScriptRoot "Tests\ShellTests.cs")
+)
+& $csc /nologo /target:exe /optimize+ /langversion:7.3 /warnaserror+ /platform:anycpu /main:Psylaunch.ShellTests.ShellTestRunner "/out:$shellTestExe" @refs @shellTestSources
+if ($LASTEXITCODE -ne 0) { throw "PsylaunchShellTests.exe compile failed (exit $LASTEXITCODE)" }
+& $shellTestExe
+if ($LASTEXITCODE -ne 0) { throw "PsylaunchShellTests.exe failed (exit $LASTEXITCODE)" }
+
 Write-Host "ALL WINDOWS SHELL CHECKS PASSED"

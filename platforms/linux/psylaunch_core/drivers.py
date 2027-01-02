@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -435,7 +436,7 @@ class LauncherState:
 
     def set_language(self, language: str, *, save: bool = True) -> None:
         cleaned = (language or "").strip()
-        self.language = cleaned if cleaned else "auto"
+        self.language = cleaned if re.fullmatch(r"[A-Za-z0-9_-]{1,16}", cleaned) else "auto"
         if save:
             self.save()
 
@@ -1039,6 +1040,9 @@ class RuntimeSession:
             raise KeyError(f"Unknown control id: {control_id}")
         bind = ctrl.bind
         if bind is None:
+            if ctrl.type == "secret":
+                self._memory[control_id] = copy.deepcopy(value)
+                return
             if control_id == "appearance":
                 self.launcher_state.set_appearance(str(value or "system"), save=save)
                 return
@@ -1168,6 +1172,27 @@ class RuntimeSession:
             return False
         hidden = self._simple_mode_cap().get("hiddenControls") or []
         return control_id in hidden
+
+    def get_psynet_server_override(self) -> str:
+        val = self.json_store.get("psynet.listingServer", "")
+        return val.strip() if isinstance(val, str) else ""
+
+    def set_psynet_server_override(self, raw: str | None, *, save: bool = True) -> bool:
+        from .psynet_client import format_host_port, parse_host_port
+
+        text = (raw or "").strip()
+        if not text:
+            self.json_store.set("psynet.listingServer", "")
+            if save:
+                self.json_store.save()
+            return True
+        parsed = parse_host_port(text)
+        if parsed is None:
+            return False
+        self.json_store.set("psynet.listingServer", format_host_port(parsed[0], parsed[1]))
+        if save:
+            self.json_store.save()
+        return True
 
     @staticmethod
     def effective_hosting_rule_default(rule: Any, mode_id: str) -> Any:
@@ -1486,7 +1511,11 @@ class RuntimeSession:
             if endpoint is None:
                 from .psynet_client import PSYNET_DEFAULT_PORT, discover_psynet_server
 
-                endpoint = discover_psynet_server(self.manifest.capabilities, data_dir=self.data_dir)
+                endpoint = discover_psynet_server(
+                    self.manifest.capabilities,
+                    data_dir=self.data_dir,
+                    server_override=self.get_psynet_server_override(),
+                )
                 default_port = PSYNET_DEFAULT_PORT
             else:
                 default_port = 27779

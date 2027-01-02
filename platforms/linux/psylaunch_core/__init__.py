@@ -71,7 +71,13 @@ from .controller_nav import (
     ControllerState,
     is_steam_gamepad_ui,
 )
-from .preparation import PreparationCoordinator, PreparationResult, cleanup_partial_outputs
+from .preparation import (
+    PreparationCompletion,
+    PreparationCoordinator,
+    PreparationResult,
+    cleanup_partial_outputs,
+    resolve_preparation_completion,
+)
 from .problem_report import generate_problem_report, redact_report_text, write_problem_report
 from .search import SearchHit, search_settings, words
 from .ui_tree import build_ui_tree, detect_game_edition_status, format_control_value, synthesize_hosting_sections
@@ -139,6 +145,7 @@ from .hosting_io import (
     compute_players_online,
     export_hosting_setup,
     export_hosting_setup_bytes,
+    filter_browser_lobbies,
     format_players_online,
     import_hosting_setup,
     merge_lobbies,
@@ -168,6 +175,7 @@ __all__ = [
     "JsonStoreDriver",
     "LaunchPlan",
     "ManifestError",
+    "PreparationCompletion",
     "PreparationCoordinator",
     "PreparationResult",
     "PsyNetFiles",
@@ -193,6 +201,7 @@ __all__ = [
     "evaluate_predicate",
     "extract_gog_installer",
     "fetch_trusted_bytes",
+    "filter_browser_lobbies",
     "format_control_value",
     "format_psynet_status",
     "generate_problem_report",
@@ -210,6 +219,7 @@ __all__ = [
     "redact_text",
     "resolve_chosen_game_dir",
     "resolve_launch_executable",
+    "resolve_preparation_completion",
     "resolve_safe_path",
     "safe_extract_tar_archive",
     "search_settings",

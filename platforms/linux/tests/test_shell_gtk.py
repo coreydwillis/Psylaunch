@@ -380,6 +380,222 @@ class LinuxShellTests(unittest.TestCase):
             app.run([])
             self.assertEqual(ran, [True])
 
+    def test_room_browser_filters_and_server_override(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.window import PsylaunchWindow
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            mock_dcote = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "mock-dcote"
+            manifest = load_manifest(mock_dcote, platform="linux", environment="native")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="io.psylaunch.test.browser")
+            ran: list[bool] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark", is_demo=True, enable_pad_poll=False)
+                try:
+                    win.show_page("multiplayer_join")
+                    self.assertEqual(len(win._browser_lobbies), 2)
+                    win._browser_filter_btns["online"].set_active(True)
+                    self.assertEqual(len(win._browser_lobbies), 1)
+                    self.assertFalse(win._browser_lobbies[0].is_lan)
+                    win._browser_filter_btns["local"].set_active(True)
+                    self.assertEqual(len(win._browser_lobbies), 1)
+                    self.assertTrue(win._browser_lobbies[0].is_lan)
+                    win._render_browser_lobbies([], status_text="")
+                    self.assertTrue(win._browser_status_lbl.get_visible())
+                    self.assertEqual(win._browser_status_lbl.get_label(), manifest.ui_strings["ui.browser.empty_local"])
+
+                    win._browser_server_entry.set_text("bad server")
+                    win._apply_browser_server_override()
+                    self.assertEqual(win._browser_status_lbl.get_label(), manifest.ui_strings["ui.browser.server_invalid"])
+                    win._browser_server_entry.set_text("198.51.100.7:27780")
+                    win._apply_browser_server_override()
+                    self.assertEqual(session.get_psynet_server_override(), "198.51.100.7:27780")
+                    win._reset_browser_server_override()
+                    self.assertEqual(session.get_psynet_server_override(), "")
+                    self.assertEqual(win._browser_server_entry.get_text(), "")
+                    ran.append(True)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(ran, [True])
+
+    def test_preparation_dialog_completion_and_nocancel(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, GLib, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.window import PsylaunchWindow
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+        import shutil
+        import sys
+        import time
+        from psylaunch_core import GameAdapterRunner
+
+        def _find_buttons_and_labels(root_widget: Gtk.Widget) -> tuple[list[Gtk.Button], list[Gtk.Label]]:
+            buttons: list[Gtk.Button] = []
+            labels: list[Gtk.Label] = []
+            stack = [root_widget]
+            while stack:
+                w = stack.pop()
+                if isinstance(w, Gtk.Button):
+                    buttons.append(w)
+                elif isinstance(w, Gtk.Label):
+                    labels.append(w)
+                child = w.get_first_child()
+                while child is not None:
+                    stack.append(child)
+                    child = child.get_next_sibling()
+            return buttons, labels
+
+        def _pump_until(cond, timeout_s: float = 5.0) -> bool:
+            ctx = GLib.MainContext.default()
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                while ctx.pending():
+                    ctx.iteration(False)
+                if cond():
+                    return True
+                time.sleep(0.015)
+            return cond()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_dir = root / "manifest"
+            shutil.copytree(DEMO_DIR, manifest_dir)
+            m_doc = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            inst_cfg = m_doc.setdefault("capabilities", {}).setdefault("installer", {})
+            inst_cfg["enabled"] = True
+            inst_cfg["supportsCancel"] = False
+            inst_cfg["supportsHide"] = False
+            (manifest_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            manifest = load_manifest(manifest_dir, platform="linux", environment="native")
+
+            data_dir = root / "data"
+            init_game = root / "init_game"
+            valid_game = root / "valid_game"
+            invalid_game = root / "invalid_game"
+            for d in (data_dir, init_game, valid_game, invalid_game):
+                d.mkdir()
+            (valid_game / "skyline_data.pak").write_bytes(b"ok")
+
+            gate1 = root / "gate1"
+            stub = root / "stub_adapter.py"
+            stub.write_text(
+                "import json, os, sys, time\n"
+                "mode, extra, gate = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+                "sys.stdin.read()\n"
+                "print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.25, 'message': '', 'step': 'Working'}), flush=True)\n"
+                "deadline = time.monotonic() + 5.0\n"
+                "while not os.path.exists(gate) and time.monotonic() < deadline:\n"
+                "    time.sleep(0.015)\n"
+                "if mode == 'valid':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'gameDir': extra, 'message': 'Install finished cleanly.', 'refreshSettings': True}}), flush=True)\n"
+                "elif mode == 'invalid':\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'gameDir': extra, 'message': 'Done'}}), flush=True)\n"
+                "else:\n"
+                "    print('stderr leak ' + extra, file=sys.stderr, flush=True)\n"
+                "    print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': False, 'error': {'code': 'install_failed', 'message': 'Disk error with ' + extra}}), flush=True)\n",
+                encoding="utf-8",
+            )
+
+            app = Adw.Application(application_id="io.psylaunch.test.prep")
+            ran: list[bool] = []
+
+            def _on_activate(_app) -> None:
+                session = RuntimeSession(manifest, data_dir, init_game)
+                win = PsylaunchWindow(app, session, GameAdapterRunner([sys.executable, str(stub), "valid", str(valid_game), str(gate1)], root), "dark", enable_pad_poll=False)
+                try:
+                    # Case 1: supportsCancel=False, supportsHide=False, valid gameDir + completion message
+                    dlg = win.start_preparation(action_id="prepare_install")
+                    self.assertIsNotNone(dlg)
+                    self.assertTrue(_pump_until(lambda: any(l.get_label() == "Working" for l in _find_buttons_and_labels(dlg)[1])))
+                    btns, lbls = _find_buttons_and_labels(dlg)
+                    cancel_btn = next(b for b in btns if b.get_label() == manifest.ui_strings["ui.prep.cancel"])
+                    hide_btn = next(b for b in btns if b.get_label() == manifest.ui_strings["ui.prep.hide"])
+                    self.assertFalse(cancel_btn.get_sensitive())
+                    self.assertFalse(hide_btn.get_visible())
+                    self.assertTrue(any(l.get_label() == manifest.ui_strings["ui.prep.cannot_cancel"] for l in lbls))
+                    self.assertTrue(dlg.emit("close-request"))
+                    self.assertIsNotNone(win._active_prep)
+
+                    gate1.write_text("go", encoding="utf-8")
+                    self.assertTrue(_pump_until(lambda: win._active_prep is None))
+                    self.assertEqual(session.game_dir.resolve(), valid_game.resolve())
+                    btns, lbls = _find_buttons_and_labels(dlg)
+                    self.assertTrue(any(l.get_label() == manifest.ui_strings["ui.prep.complete"] for l in lbls))
+                    self.assertTrue(any(l.get_label() == "Install finished cleanly." for l in lbls))
+                    close_btn = next(b for b in btns if b.get_label() == manifest.ui_strings["ui.prep.close"])
+                    self.assertTrue(close_btn.get_sensitive())
+                    close_btn.emit("clicked")
+                    self.assertTrue(_pump_until(lambda: win._prep_dialog is None))
+
+                    # Case 2: invalid gameDir leaves session.game_dir unchanged
+                    gate2 = root / "gate2"
+                    gate2.write_text("go", encoding="utf-8")
+                    win.runner = GameAdapterRunner([sys.executable, str(stub), "invalid", str(invalid_game), str(gate2)], root)
+                    dlg2 = win.start_preparation(action_id="prepare_install")
+                    self.assertTrue(_pump_until(lambda: win._active_prep is None))
+                    self.assertEqual(session.game_dir.resolve(), valid_game.resolve())
+                    btns2, lbls2 = _find_buttons_and_labels(dlg2)
+                    self.assertTrue(any(l.get_label() == manifest.ui_strings["ui.prep.invalid_game_dir"] for l in lbls2))
+                    close_btn2 = next(b for b in btns2 if b.get_label() == manifest.ui_strings["ui.prep.close"])
+                    close_btn2.emit("clicked")
+                    self.assertTrue(_pump_until(lambda: win._prep_dialog is None))
+
+                    # Case 3: failure with secret shows Export Failure Log and redacts secret
+                    redaction_marker = "TEST_PREP_REDACTION_MARKER_99"
+                    session.set_value("access_token", redaction_marker)
+                    gate3 = root / "gate3"
+                    gate3.write_text("go", encoding="utf-8")
+                    win.runner = GameAdapterRunner([sys.executable, str(stub), "fail", redaction_marker, str(gate3)], root)
+                    dlg3 = win.start_preparation(action_id="prepare_install")
+                    self.assertTrue(_pump_until(lambda: win._active_prep is None))
+                    btns3, lbls3 = _find_buttons_and_labels(dlg3)
+                    self.assertTrue(any(l.get_label() == manifest.ui_strings["ui.prep.failed"] for l in lbls3))
+                    export_btn = next(b for b in btns3 if b.get_label() == manifest.ui_strings["ui.prep.export_log"])
+                    self.assertTrue(export_btn.get_visible())
+                    export_btn.emit("clicked")
+                    log_path = data_dir / "prepare-failure.log"
+                    self.assertTrue(log_path.is_file())
+                    self.assertNotIn(redaction_marker, log_path.read_text(encoding="utf-8"))
+                    close_btn3 = next(b for b in btns3 if b.get_label() == manifest.ui_strings["ui.prep.close"])
+                    self.assertTrue(close_btn3.get_sensitive())
+                    close_btn3.emit("clicked")
+                    self.assertTrue(_pump_until(lambda: win._prep_dialog is None))
+                    ran.append(True)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(ran, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

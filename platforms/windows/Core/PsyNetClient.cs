@@ -394,7 +394,8 @@ namespace Psylaunch
             IDictionary<string, object> capabilities,
             string dataDir = null,
             IDictionary<string, string> env = null,
-            Func<string, string> fetchUrl = null)
+            Func<string, string> fetchUrl = null,
+            string serverOverride = null)
         {
             if (capabilities == null)
             {
@@ -439,6 +440,18 @@ namespace Psylaunch
                         bool isCustom = !hasDefault || !string.Equals(eHost, defHost, StringComparison.Ordinal) || ePort != defPort;
                         return new PsyNetEndpoint { Host = eHost, Port = ePort, Source = "env", IsCustom = isCustom };
                     }
+                }
+            }
+
+            string overrideRaw = (serverOverride ?? "").Trim();
+            if (!string.IsNullOrEmpty(overrideRaw))
+            {
+                string oHost;
+                int oPort;
+                if (TryParseHostPort(overrideRaw, out oHost, out oPort))
+                {
+                    bool isCustom = !hasDefault || !string.Equals(oHost, defHost, StringComparison.Ordinal) || oPort != defPort;
+                    return new PsyNetEndpoint { Host = oHost, Port = oPort, Source = "override", IsCustom = isCustom };
                 }
             }
 

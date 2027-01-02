@@ -328,6 +328,15 @@ def merge_lobbies(relay_lobbies: Sequence[PsyNetLobby], local_lobbies: Sequence[
     return merged
 
 
+def filter_browser_lobbies(lobbies: Sequence[PsyNetLobby], mode: str = "all") -> list[PsyNetLobby]:
+    norm = (mode or "all").strip().lower()
+    if norm == "online":
+        return [l for l in lobbies if not l.is_lan]
+    if norm == "local":
+        return [l for l in lobbies if l.is_lan]
+    return list(lobbies)
+
+
 def sample_browser_lobbies(protocol_version: int = 1) -> list[PsyNetLobby]:
     return [
         PsyNetLobby(
@@ -344,6 +353,7 @@ def sample_browser_lobbies(protocol_version: int = 1) -> list[PsyNetLobby]:
             version=protocol_version,
             ping_ms=28,
             is_compatible=True,
+            is_lan=False,
         ),
         PsyNetLobby(
             code="DEMO2",
@@ -355,10 +365,11 @@ def sample_browser_lobbies(protocol_version: int = 1) -> list[PsyNetLobby]:
             level="citadel",
             host_name="Locked Room",
             has_password=True,
-            server_name="Demo Relay",
+            server_name="LAN",
             version=protocol_version,
-            ping_ms=42,
+            ping_ms=2,
             is_compatible=True,
+            is_lan=True,
         ),
     ]
 

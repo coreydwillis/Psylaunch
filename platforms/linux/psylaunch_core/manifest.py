@@ -262,6 +262,38 @@ class ResolvedManifest:
         entry = self.capabilities.get(name)
         return isinstance(entry, dict) and bool(entry.get("enabled"))
 
+    def _preparation_flag(self, field_name: str, action_id: str | None = None) -> bool:
+        inst = self.capabilities.get("installer")
+        recomp = self.capabilities.get("recomp")
+        inst_d = inst if isinstance(inst, dict) else {}
+        recomp_d = recomp if isinstance(recomp, dict) else {}
+        aid = (action_id or "").strip()
+        if aid == "prepare_recomp":
+            val = recomp_d.get(field_name)
+            return val if isinstance(val, bool) else True
+        if aid == "prepare_install":
+            val = inst_d.get(field_name)
+            if isinstance(val, bool):
+                return val
+            if inst_d.get("enabled") is not True:
+                rval = recomp_d.get(field_name)
+                if isinstance(rval, bool):
+                    return rval
+            return True
+        val = inst_d.get(field_name)
+        if isinstance(val, bool):
+            return val
+        rval = recomp_d.get(field_name)
+        if isinstance(rval, bool):
+            return rval
+        return True
+
+    def preparation_supports_cancel(self, action_id: str | None = None) -> bool:
+        return self._preparation_flag("supportsCancel", action_id)
+
+    def preparation_supports_hide(self, action_id: str | None = None) -> bool:
+        return self._preparation_flag("supportsHide", action_id)
+
     def tab_by_id(self, tab_id: str) -> TabSpec | None:
         for tab in self.tabs:
             if tab.id == tab_id:

@@ -45,7 +45,7 @@ struct MainLauncherView: View {
         .sheet(isPresented: $vm.showingWhatsNew) {
             whatsNewSheet
         }
-        .sheet(isPresented: $vm.showingPrep) {
+        .sheet(isPresented: $vm.showingPrep, onDismiss: { vm.onPrepSheetDismissed() }) {
             prepSheet
         }
     }
@@ -106,18 +106,22 @@ struct MainLauncherView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                Button(vm.ui("ui.prep.hide")) {
-                    vm.showingPrep = false
+                if vm.prepAllowHide && !vm.prepFinished {
+                    Button(vm.ui("ui.prep.hide")) {
+                        vm.showingPrep = false
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
                 Button(vm.prepFinished ? vm.ui("ui.prep.close") : vm.ui("ui.prep.cancel")) {
                     vm.cancelOrClosePrep()
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(!vm.prepFinished && !vm.prepAllowCancel)
             }
         }
         .padding(20)
         .frame(width: 440)
+        .interactiveDismissDisabled(!vm.prepFinished && !vm.prepAllowCancel)
     }
 
     private func snapshotRebindDescriptor() -> GenericControlDescriptor {
@@ -757,6 +761,41 @@ struct MainLauncherView: View {
                 .buttonStyle(.bordered)
                 .disabled(vm.directJoinText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.editionStatus.ready || vm.launchState != .idle)
             }
+            HStack(spacing: 12) {
+                Picker("", selection: Binding(
+                    get: { vm.browserFilterMode },
+                    set: { vm.setBrowserFilter($0) }
+                )) {
+                    Text(vm.ui("ui.browser.filter_all")).tag("all")
+                    Text(vm.ui("ui.browser.filter_online")).tag("online")
+                    Text(vm.ui("ui.browser.filter_local")).tag("local")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 320)
+                Spacer()
+            }
+            DisclosureGroup(vm.ui("ui.browser.advanced"), isExpanded: $vm.browserAdvancedExpanded) {
+                HStack(spacing: 8) {
+                    Text(vm.ui("ui.browser.server_label"))
+                        .font(.subheadline.weight(.medium))
+                    TextField(vm.ui("ui.browser.server_placeholder"), text: $vm.browserServerText)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel(vm.ui("ui.browser.server_label"))
+                        .onSubmit {
+                            vm.applyBrowserServerOverride()
+                        }
+                    Button(vm.ui("ui.browser.server_apply")) {
+                        vm.applyBrowserServerOverride()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button(vm.ui("ui.browser.server_reset")) {
+                        vm.resetBrowserServerOverride()
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.top, 6)
+            }
             if !vm.browserStatus.isEmpty {
                 Text(vm.browserStatus)
                     .font(.caption)
@@ -765,8 +804,18 @@ struct MainLauncherView: View {
             List(vm.browserLobbies, id: \.selfKey, selection: $vm.selectedLobbyKey) { lobby in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(lobby.hostName.isEmpty ? (lobby.serverName.isEmpty ? lobby.code : lobby.serverName) : lobby.hostName)
-                            .font(.headline)
+                        HStack(spacing: 6) {
+                            Text(lobby.hostName.isEmpty ? (lobby.serverName.isEmpty ? lobby.code : lobby.serverName) : lobby.hostName)
+                                .font(.headline)
+                            let badgeText = lobby.isLan ? vm.ui("ui.browser.badge_local") : vm.ui("ui.browser.badge_online")
+                            let badgeColor: Color = lobby.isLan ? .green : .accentColor
+                            Text(badgeText)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(badgeColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(badgeColor)
+                        }
                         let parts: [String] = [
                             lobby.mode,
                             lobby.level,

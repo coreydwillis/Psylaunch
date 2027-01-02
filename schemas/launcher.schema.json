@@ -505,6 +505,12 @@
             "enabled": {
               "type": "boolean"
             },
+            "supportsCancel": {
+              "type": "boolean"
+            },
+            "supportsHide": {
+              "type": "boolean"
+            },
             "gogInstallerPrefix": {
               "type": "string",
               "minLength": 1

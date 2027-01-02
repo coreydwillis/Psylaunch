@@ -356,7 +356,24 @@
               "const": true
             },
             "result": {
-              "type": "object"
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "gameDir": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "installedGameDir": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "message": {
+                  "type": "string"
+                },
+                "refreshSettings": {
+                  "type": "boolean"
+                }
+              }
             }
           }
         },

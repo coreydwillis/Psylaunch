@@ -5,7 +5,7 @@ import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from .adapter import AdapterError, GameAdapterRunner
 from .problem_report import _collect_env_secrets, redact_report_text
@@ -35,19 +35,77 @@ class PreparationResult:
     log_text: str = ""
 
 
+@dataclass
+class PreparationCompletion:
+    message: str = ""
+    validated_game_dir: str = ""
+    invalid_game_dir: bool = False
+    refresh_settings: bool = False
+
+
+def resolve_preparation_completion(res: PreparationResult | Mapping[str, Any], manifest: Any) -> PreparationCompletion:
+    from .installer import resolve_chosen_game_dir
+
+    if isinstance(res, Mapping):
+        payload: Mapping[str, Any] = res
+    else:
+        payload = res.result if isinstance(res.result, dict) else {}
+    raw_msg = payload.get("message")
+    message = raw_msg.strip() if isinstance(raw_msg, str) else ""
+    refresh_settings = bool(payload.get("refreshSettings")) if isinstance(payload.get("refreshSettings"), bool) else False
+    raw_dir = payload.get("gameDir")
+    if not isinstance(raw_dir, str) or raw_dir == "":
+        raw_dir = payload.get("installedGameDir")
+    validated = ""
+    invalid = False
+    if isinstance(raw_dir, str) and raw_dir != "":
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_dir):
+            invalid = True
+        else:
+            cand = raw_dir.strip()
+            if not cand:
+                invalid = True
+            else:
+                cand_path = Path(cand)
+                if not cand_path.is_dir():
+                    invalid = True
+                else:
+                    resolved = resolve_chosen_game_dir(cand_path, manifest)
+                    if resolved is not None:
+                        validated = str(resolved)
+                    else:
+                        invalid = True
+    return PreparationCompletion(
+        message=message,
+        validated_game_dir=validated,
+        invalid_game_dir=invalid,
+        refresh_settings=refresh_settings,
+    )
+
+
 class PreparationCoordinator:
     """Runs streaming prepare_install with Hide/Cancel support and redacted failure logs."""
 
-    def __init__(self, data_dir: Path, game_dir: Path | None, home_dir: Path | None = None, custom_patterns: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        game_dir: Path | None,
+        home_dir: Path | None = None,
+        custom_patterns: list[str] | None = None,
+        allow_cancel: bool = True,
+    ) -> None:
         self.data_dir = data_dir
         self.game_dir = game_dir
         self.home_dir = home_dir or Path.home()
         self.custom_patterns = list(custom_patterns or [])
+        self.allow_cancel = bool(allow_cancel)
         self._cancel_event = threading.Event()
         self._log_lines: list[str] = []
         self._lock = threading.Lock()
 
     def cancel(self) -> None:
+        if not self.allow_cancel:
+            return
         self._cancel_event.set()
 
     def _append_log(self, line: str) -> None:
@@ -132,5 +190,5 @@ class PreparationCoordinator:
             ok=True,
             canceled=False,
             result=dict(res.result or {}),
-            log_text=self.current_log(extra_secrets=secrets),
+            log_text="",
         )

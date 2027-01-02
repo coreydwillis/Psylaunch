@@ -275,6 +275,51 @@ class JsonSchemaTests(unittest.TestCase):
                         ctrl["extraHints"] = [{"layouts": ["playstation"]}]
         self.assertFalse(launcher_validator.is_valid(bad_hint))
 
+    def test_installer_flags_and_prep_completion_result_schema(self) -> None:
+        try:
+            from jsonschema import Draft202012Validator  # type: ignore[import-not-found]
+        except ImportError:
+            self.skipTest("jsonschema package not installed in this environment")
+
+        launcher_schema = json.loads((SCHEMAS_DIR / "launcher.schema.json").read_text(encoding="utf-8"))
+        launcher_validator = Draft202012Validator(launcher_schema)
+        base = json.loads((DEMO_DIR / "launcher.json").read_text(encoding="utf-8"))
+        base.setdefault("capabilities", {}).setdefault("installer", {})
+        base["capabilities"]["installer"]["supportsCancel"] = False
+        base["capabilities"]["installer"]["supportsHide"] = False
+        launcher_validator.validate(base)
+
+        bad_cancel = json.loads(json.dumps(base))
+        bad_cancel["capabilities"]["installer"]["supportsCancel"] = "no"
+        self.assertFalse(launcher_validator.is_valid(bad_cancel))
+
+        adapter_schema = json.loads((SCHEMAS_DIR / "game-adapter.schema.json").read_text(encoding="utf-8"))
+        adapter_validator = Draft202012Validator(adapter_schema)
+        adapter_validator.validate(
+            {
+                "protocolVersion": 1,
+                "event": "done",
+                "ok": True,
+                "result": {
+                    "gameDir": "/tmp/game",
+                    "installedGameDir": "/tmp/game",
+                    "message": "Installed cleanly.",
+                    "refreshSettings": True,
+                    "customField": 1,
+                },
+            }
+        )
+        self.assertFalse(
+            adapter_validator.is_valid(
+                {
+                    "protocolVersion": 1,
+                    "event": "done",
+                    "ok": True,
+                    "result": {"refreshSettings": "yes"},
+                }
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

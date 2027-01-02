@@ -83,11 +83,44 @@ namespace Psylaunch.Shell
         readonly IList<string> _secrets;
         readonly Action<string> _onStatus;
         readonly Dictionary<string, string> _ui;
+        readonly ResolvedManifest _manifest;
+        readonly bool _allowCancel;
+        readonly bool _allowHide;
+        readonly Action<PreparationCompletion> _onCompleted;
         bool _finished;
+
+        internal string StepText { get { return _stepLbl.Text; } }
+        internal string MessageText { get { return _msgLbl.Text; } }
+        internal bool CancelButtonEnabled { get { return _btnCancel.Enabled; } }
+        internal string CancelButtonText { get { return _btnCancel.Text; } }
+        internal bool ExportButtonVisible { get { return _btnExport.Visible; } }
+        internal bool HideButtonVisible { get { return _btnHide.Visible; } }
+        internal bool IsFinished { get { return _finished; } }
+        internal PreparationResult LastResult { get; private set; }
+        internal PreparationCompletion LastCompletion { get; private set; }
 
         string Ui(string key)
         {
             return ManifestLoader.UiText(_ui, key);
+        }
+
+        internal void TriggerCancelOrClose()
+        {
+            if (_finished) Close();
+            else if (_allowCancel) _coord.Cancel();
+        }
+
+        internal void TriggerExportFailureLog()
+        {
+            string outPath = Path.Combine(_dataDir, "prepare-failure.log");
+            _coord.ExportFailureLog(outPath, _secrets);
+            if (_onStatus != null) _onStatus(Ui("ui.prep.export_log") + ": prepare-failure.log");
+        }
+
+        void UpdateExportBounds(int pad, int by)
+        {
+            int rightEdge = _btnHide.Visible ? _btnHide.Left : _btnCancel.Left;
+            _btnExport.SetBounds(pad, by, Math.Min(_btnExport.Width, Math.Max(Theme.S(80), rightEdge - pad - Theme.S(8))), Theme.S(32));
         }
 
         public PrepProgressDialog(
@@ -97,13 +130,21 @@ namespace Psylaunch.Shell
             IDictionary<string, object> settings,
             IList<string> secrets,
             Dictionary<string, string> ui,
-            Action<string> onStatus)
+            Action<string> onStatus,
+            ResolvedManifest manifest = null,
+            bool allowCancel = true,
+            bool allowHide = true,
+            Action<PreparationCompletion> onCompleted = null)
         {
             _coord = coord;
             _dataDir = dataDir;
             _secrets = secrets;
             _ui = ui;
             _onStatus = onStatus;
+            _manifest = manifest;
+            _allowCancel = allowCancel;
+            _allowHide = allowHide;
+            _onCompleted = onCompleted;
 
             Text = Ui("ui.prep.title");
             BackColor = Theme.Window;
@@ -113,10 +154,21 @@ namespace Psylaunch.Shell
             MaximizeBox = false;
             MinimizeBox = false;
             Load += (s, e) => Theme.StyleFrame(this);
-            FormClosing += (s, e) => { if (!_finished) _coord.Cancel(); };
+            FormClosing += (s, e) =>
+            {
+                if (!_finished)
+                {
+                    if (!_allowCancel && e.CloseReason == CloseReason.UserClosing)
+                    {
+                        e.Cancel = true;
+                        return;
+                    }
+                    if (_allowCancel) _coord.Cancel();
+                }
+            };
 
             int maxW = Math.Max(340, Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea.Width - 80 : 460);
-            ClientSize = new Size(Math.Min(Theme.S(460), maxW), Theme.S(196));
+            ClientSize = new Size(Math.Min(Theme.S(460), maxW), Theme.S(208));
 
             int pad = Theme.S(16);
             int w = ClientSize.Width - pad * 2;
@@ -137,34 +189,29 @@ namespace Psylaunch.Shell
             };
             _msgLbl = new InkLabel
             {
-                Text = "",
+                Text = _allowCancel ? "" : Ui("ui.prep.cannot_cancel"),
                 Font = Theme.Caption,
                 Ink = Ink.Secondary,
                 AutoSize = false,
-                Bounds = new Rectangle(pad, _bar.Bottom + Theme.S(10), w, Theme.S(40)),
+                Bounds = new Rectangle(pad, _bar.Bottom + Theme.S(10), w, Theme.S(50)),
             };
 
-            _btnCancel = new FluentButton { Text = Ui("ui.prep.cancel"), Accent = true };
+            _btnCancel = new FluentButton { Text = Ui("ui.prep.cancel"), Accent = true, Enabled = _allowCancel };
             _btnCancel.Width = _btnCancel.IdealWidth(84);
-            _btnCancel.Click += (s, e) => { if (_finished) Close(); else _coord.Cancel(); };
+            _btnCancel.Click += (s, e) => TriggerCancelOrClose();
 
-            _btnHide = new FluentButton { Text = Ui("ui.prep.hide") };
+            _btnHide = new FluentButton { Text = Ui("ui.prep.hide"), Visible = _allowHide };
             _btnHide.Width = _btnHide.IdealWidth(76);
             _btnHide.Click += (s, e) => Hide();
 
             _btnExport = new FluentButton { Text = Ui("ui.prep.export_log"), Visible = false };
             _btnExport.Width = _btnExport.IdealWidth(136);
-            _btnExport.Click += (s, e) =>
-            {
-                string outPath = Path.Combine(_dataDir, "prepare-failure.log");
-                _coord.ExportFailureLog(outPath, _secrets);
-                if (_onStatus != null) _onStatus(Ui("ui.prep.export_log") + ": prepare-failure.log");
-            };
+            _btnExport.Click += (s, e) => TriggerExportFailureLog();
 
             int by = ClientSize.Height - pad - Theme.S(32);
             _btnCancel.SetBounds(ClientSize.Width - pad - _btnCancel.Width, by, _btnCancel.Width, Theme.S(32));
             _btnHide.SetBounds(_btnCancel.Left - Theme.S(8) - _btnHide.Width, by, _btnHide.Width, Theme.S(32));
-            _btnExport.SetBounds(pad, by, Math.Min(_btnExport.Width, Math.Max(Theme.S(80), _btnHide.Left - pad - Theme.S(8))), Theme.S(32));
+            UpdateExportBounds(pad, by);
 
             Controls.Add(_stepLbl);
             Controls.Add(_bar);
@@ -187,7 +234,10 @@ namespace Psylaunch.Shell
                                 int pct = Math.Max(0, Math.Min(100, (int)Math.Round(frac * 100.0)));
                                 _bar.Value = pct;
                                 if (!string.IsNullOrEmpty(step)) _stepLbl.Text = step;
-                                _msgLbl.Text = msg ?? "";
+                                if (!_allowCancel && string.IsNullOrEmpty(msg))
+                                    _msgLbl.Text = Ui("ui.prep.cannot_cancel");
+                                else
+                                    _msgLbl.Text = msg ?? "";
                             }));
                         }
                         catch { }
@@ -198,11 +248,33 @@ namespace Psylaunch.Shell
                         BeginInvoke((Action)(() =>
                         {
                             _finished = true;
+                            LastResult = res;
                             if (res.Ok)
                             {
                                 _bar.Value = 100;
-                                if (_onStatus != null) _onStatus(Ui("ui.home.status.ready"));
-                                Close();
+                                var comp = _manifest != null
+                                    ? PreparationCoordinator.ResolveCompletion(res, _manifest)
+                                    : new PreparationCompletion();
+                                LastCompletion = comp;
+                                if (_onCompleted != null) _onCompleted(comp);
+                                string statusText = comp.InvalidGameDir
+                                    ? Ui("ui.prep.invalid_game_dir")
+                                    : (!string.IsNullOrEmpty(comp.Message) ? comp.Message : Ui("ui.home.status.ready"));
+                                if (!string.IsNullOrEmpty(comp.Message) || comp.InvalidGameDir)
+                                {
+                                    _stepLbl.Text = Ui("ui.prep.complete");
+                                    _msgLbl.Text = statusText;
+                                    _btnHide.Visible = false;
+                                    _btnCancel.Text = Ui("ui.prep.close");
+                                    _btnCancel.Enabled = true;
+                                    if (!Visible) Show();
+                                    if (_onStatus != null) _onStatus(statusText);
+                                }
+                                else
+                                {
+                                    if (_onStatus != null) _onStatus(statusText);
+                                    Close();
+                                }
                             }
                             else if (res.Canceled)
                             {
@@ -213,8 +285,11 @@ namespace Psylaunch.Shell
                             {
                                 _stepLbl.Text = Ui("ui.prep.failed");
                                 _msgLbl.Text = res.ErrorMessage;
+                                _btnHide.Visible = false;
+                                UpdateExportBounds(pad, by);
                                 _btnExport.Visible = true;
                                 _btnCancel.Text = Ui("ui.prep.close");
+                                _btnCancel.Enabled = true;
                                 if (!Visible) Show();
                             }
                         }));

@@ -1959,6 +1959,33 @@ namespace Psylaunch
             };
         }
 
+        public string GetPsyNetServerOverride()
+        {
+            var val = JsonStore.Get("psynet.listingServer", "") as string;
+            return val != null ? val.Trim() : "";
+        }
+
+        public bool SetPsyNetServerOverride(string raw, bool save = true)
+        {
+            string text = (raw ?? "").Trim();
+            if (string.IsNullOrEmpty(text))
+            {
+                JsonStore.Set("psynet.listingServer", "", false);
+                if (save) JsonStore.Save();
+                return true;
+            }
+            string host;
+            int port;
+            if (!PsyNetClient.TryParseHostPort(text, out host, out port))
+                return false;
+            string formatted = host.IndexOf(':') >= 0
+                ? ("[" + host + "]:" + port.ToString(CultureInfo.InvariantCulture))
+                : (host + ":" + port.ToString(CultureInfo.InvariantCulture));
+            JsonStore.Set("psynet.listingServer", formatted, false);
+            if (save) JsonStore.Save();
+            return true;
+        }
+
         public Dictionary<string, object> BuildLaunchSessionPayload(
             string launchMode = "default",
             IDictionary<string, object> invite = null,
@@ -1994,7 +2021,7 @@ namespace Psylaunch
             };
             if (role != "menu")
             {
-                var ep = endpoint ?? PsyNetClient.DiscoverServer(Manifest.Capabilities, DataDir);
+                var ep = endpoint ?? PsyNetClient.DiscoverServer(Manifest.Capabilities, DataDir, null, null, GetPsyNetServerOverride());
                 string host = "";
                 int port = 0;
                 if (role == "join" && invite != null)

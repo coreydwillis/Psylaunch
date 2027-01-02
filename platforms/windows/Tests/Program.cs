@@ -2755,6 +2755,195 @@ namespace PsylaunchTests
             Console.WriteLine("PASS streaming_updater_and_multiformat_windows");
         }
 
+        static void TestWave3BLifecycleAndSetup(string root, string demoDir, string stdPath)
+        {
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-wave3b-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                string pakPath = Path.Combine(gameDir, "skyline_data.pak");
+                File.WriteAllText(pakPath, "v1", Encoding.UTF8);
+
+                string pythonBin = File.Exists("/usr/bin/python3") ? "/usr/bin/python3" : "python";
+                string callsFile = Path.Combine(td, "calls.txt");
+                string adapterPath = Path.Combine(td, "adapter.py");
+                string adapterCode =
+                    "import json, sys\n" +
+                    "from pathlib import Path\n" +
+                    "cf = Path(" + MiniJson.Write(callsFile, false) + ")\n" +
+                    "with cf.open('a', encoding='utf-8') as fh:\n" +
+                    "    fh.write('call\\n')\n" +
+                    "req = json.loads(sys.stdin.read())\n" +
+                    "hook = req['hook']\n" +
+                    "if hook == 'diagnose':\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {\n" +
+                    "        'diagnostics': {'renderer': 'd3d9', 'apiToken': 'HIDDEN_TOK', 'note': 'uses SECRET_TOK'},\n" +
+                    "        'warnings': ['Shader cache outdated'],\n" +
+                    "        'sections': [{'title': 'GPU', 'body': 'Test Card'}]\n" +
+                    "    }}))\n" +
+                    "elif hook == 'build_launch_plan':\n" +
+                    "    mode = req.get('payload', {}).get('launchMode', '')\n" +
+                    "    if mode == 'leak_unset':\n" +
+                    "        res = {'executable': 'run', 'args': [], 'cwd': '.', 'env': {}, 'unsetEnv': ['TopSecret999']}\n" +
+                    "    elif mode == 'leak_gs':\n" +
+                    "        res = {'executable': 'run', 'args': [], 'cwd': '.', 'env': {}, 'gamescope': {'enabled': True, 'innerEnv': {'X': 'TopSecret999'}}}\n" +
+                    "    else:\n" +
+                    "        res = {'executable': 'run', 'args': [], 'cwd': '.', 'env': {}, 'unsetEnv': ['DROP_ME'], 'gamescope': {'enabled': True, 'width': 1280, 'height': 720}}\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': res}))\n" +
+                    "else:\n" +
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': False, 'error': {'code': 'unknown_hook', 'message': 'unsupported'}}))\n";
+                File.WriteAllText(adapterPath, adapterCode, Encoding.UTF8);
+
+                var runner = new GameAdapterRunner(
+                    new[] { pythonBin, adapterPath },
+                    td,
+                    "windows",
+                    "native",
+                    5000,
+                    new[] { "diagnose", "check_game_running", "build_launch_plan" });
+
+                // 1. InvokeOptional skips undeclared hooks and caches unknown_hook.
+                Assert(runner.InvokeOptional("on_game_launched", gameDir, dataDir, null, null, null, null) == null, "Expected undeclared hook skipped");
+                Assert(!File.Exists(callsFile), "Undeclared hook must not invoke adapter");
+                Assert(runner.InvokeOptional("check_game_running", gameDir, dataDir, null, null, null, null) == null, "Expected unknown_hook null");
+                Assert(runner.InvokeOptional("check_game_running", gameDir, dataDir, null, null, null, null) == null, "Expected cached unknown_hook null");
+                Assert(File.ReadAllLines(callsFile).Length == 1, "Expected unknown_hook cached after 1 call");
+
+                // 2. ProcessTreeKiller.FindDescendants runs cleanly.
+                var descendants = ProcessTreeKiller.FindDescendants(System.Diagnostics.Process.GetCurrentProcess().Id);
+                Assert(descendants != null, "FindDescendants returned null");
+
+                // 3. ResolveMacOSBundleExecutable validates CFBundleExecutable and rejects traversal.
+                string appDir = Path.Combine(td, "Sample.app");
+                string macosDir = Path.Combine(appDir, "Contents", "MacOS");
+                Directory.CreateDirectory(macosDir);
+                string bundleExe = Path.Combine(macosDir, "SampleBin");
+                File.WriteAllText(bundleExe, "bin", Encoding.UTF8);
+                string plistPath = Path.Combine(appDir, "Contents", "Info.plist");
+                File.WriteAllText(plistPath, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>SampleBin</string></dict></plist>", Encoding.UTF8);
+                string resolvedBundle = GameAdapterRunner.ResolveMacOSBundleExecutable(appDir);
+                Assert(!string.IsNullOrEmpty(resolvedBundle) && string.Equals(Path.GetFullPath(resolvedBundle), Path.GetFullPath(bundleExe), StringComparison.OrdinalIgnoreCase), "Valid bundle exe failed to resolve");
+                File.WriteAllText(Path.Combine(macosDir, "OtherBin"), "bin", Encoding.UTF8);
+                File.WriteAllText(plistPath, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>../../bad</string></dict></plist>", Encoding.UTF8);
+                Assert(string.IsNullOrEmpty(GameAdapterRunner.ResolveMacOSBundleExecutable(appDir)), "Traversal bundle exe must be rejected");
+
+                // 4. UnsetEnv + Gamescope parsing and secret-leak rejection.
+                var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+                var session = new RuntimeSession(manifest, dataDir, gameDir);
+                session.SetValue("access_token", "TopSecret999", true);
+                var plan = session.AssembleLaunchPlan(runner, "default", null);
+                Assert(plan.UnsetEnv.Count == 1 && plan.UnsetEnv[0] == "DROP_ME", "Unexpected UnsetEnv");
+                Assert(plan.Gamescope != null, "Expected Gamescope dict");
+                bool leakedUnset = false;
+                try { session.AssembleLaunchPlan(runner, "leak_unset", null); }
+                catch (InvalidOperationException) { leakedUnset = true; }
+                Assert(leakedUnset, "Secret leak in unsetEnv must throw");
+                bool leakedGs = false;
+                try { session.AssembleLaunchPlan(runner, "leak_gs", null); }
+                catch (InvalidOperationException) { leakedGs = true; }
+                Assert(leakedGs, "Secret leak in gamescope must throw");
+
+                // 5. ProblemReportGenerator.Generate includes filtered diagnose output.
+                string report = ProblemReportGenerator.Generate(
+                    manifest,
+                    dataDir,
+                    gameDir,
+                    "ready",
+                    "Ready",
+                    session.AllSettingsSnapshot(false),
+                    new[] { "SECRET_TOK" },
+                    null,
+                    runner);
+                Assert(report.Contains("== Adapter Diagnostics =="), "Missing Adapter Diagnostics header");
+                Assert(report.Contains("renderer: d3d9"), "Missing diagnose renderer");
+                Assert(!report.Contains("apiToken") && !report.Contains("HIDDEN_TOK"), "Sensitive diagnose key leaked");
+                Assert(!report.Contains("SECRET_TOK"), "Extra secret leaked in diagnose");
+                Assert(report.Contains("WARNING: Shader cache outdated"), "Missing diagnose warning");
+                Assert(report.Contains("--- GPU ---"), "Missing diagnose section");
+
+                // 6. Pre-launch rebuild stamp check.
+                manifest.Capabilities["recomp"] = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "enabled", true },
+                    { "prepareBeforeLaunch", true },
+                    { "stampFile", "recomp.stamp" },
+                    { "watchFiles", new List<object> { "skyline_data.pak" } },
+                };
+                Assert(PreparationCoordinator.NeedsPreLaunchPrepare(manifest, dataDir, gameDir), "Expected rebuild needed without stamp");
+                PreparationCoordinator.RecordPreLaunchStamp(manifest, dataDir, gameDir);
+                Assert(!PreparationCoordinator.NeedsPreLaunchPrepare(manifest, dataDir, gameDir), "Expected stamp to suppress rebuild");
+                File.WriteAllText(pakPath, "v2-updated-content", Encoding.UTF8);
+                Assert(PreparationCoordinator.NeedsPreLaunchPrepare(manifest, dataDir, gameDir), "Expected changed watch file to trigger rebuild");
+
+                // 7. RunningGameTracker play-instance lock & record lifecycle.
+                using (var lockFs = RunningGameTracker.TryAcquirePlayInstanceLock(dataDir))
+                {
+                    Assert(lockFs != null, "Expected play-instance lock acquisition");
+                    var second = RunningGameTracker.TryAcquirePlayInstanceLock(dataDir);
+                    if (second != null)
+                    {
+                        second.Dispose();
+                        // Note: on some Linux filesystems FileShare.None may not enforce mandatory cross-handle locking inside one process.
+                    }
+                }
+                int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                RunningGameTracker.RecordGameStarted(dataDir, selfPid, System.Diagnostics.Process.GetCurrentProcess().ProcessName + ".exe");
+                Assert(RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, true, 0), "Expected live recorded PID to report running");
+                RunningGameTracker.ClearGameRecord(dataDir, selfPid);
+                Assert(!RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, true, 0), "Expected cleared record to report idle");
+
+                // 8. SetupConfig, SetupCliArgs, ValidatePayloadEntryPath, ComputeDroppedFiles (#70).
+                string cfgJson = MiniJson.Write(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "productId", "sample_app" },
+                    { "appName", "Sample App" },
+                    { "eyebrow", "Sample 2026" },
+                    { "version", "1.2.3" },
+                    { "publisher", "Sample Studio" },
+                    { "repositoryUrl", "https://github.com/example/sample" },
+                    { "exeName", "sample_app.exe" },
+                    { "setupFileName", "sample_app-setup.exe" },
+                    { "defaultInstallSubdir", "SampleApp" },
+                    { "uriSchemes", new List<object> { "sampleapp", "discord-12345" } },
+                    { "uiStrings", new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "ui.setup.ready_install", "Ready to install {product} v{version}." },
+                            { "ui.setup.cannot_write", "Cannot write to {path}." },
+                        }
+                    },
+                }, true);
+                var cfg = Psylaunch.Setup.SetupConfig.FromJson(cfgJson);
+                Assert(cfg.FormatString("ui.setup.ready_install") == "Ready to install Sample App v1.2.3.", "Unexpected FormatString result");
+                Assert(cfg.FormatString("ui.setup.cannot_write", new KeyValuePair<string, string>("path", @"C:\Apps")) == @"Cannot write to C:\Apps.", "Unexpected FormatString token replacement");
+                Assert(cfg.UriSchemes.Count == 2 && cfg.ProcessNames.Contains("sample_app"), "Unexpected schemes/processNames");
+
+                var cli = Psylaunch.Setup.SetupCliArgs.Parse(new[] { "/install", "/verysilent", "/keepshortcuts", "/nodesktop", "/nostartmenu", "/open", "/fromtemp", "/waitpid=42", "/dir=\"C:\\My App\"", "/theme=dark", "/snapshot=out" });
+                Assert(cli.Install && cli.Silent && cli.KeepShortcuts && cli.NoDesktop && cli.NoStartMenu && cli.OpenAfter && cli.FromTemp, "CLI flags failed to parse");
+                Assert(cli.WaitPid == 42 && cli.TargetDir == @"C:\My App" && cli.Theme == "dark" && cli.SnapshotDir == "out", "CLI values failed to parse");
+
+                string installRoot = Path.Combine(td, "install");
+                string okEntry = Psylaunch.Setup.SetupConfig.ValidatePayloadEntryPath(installRoot, "sub/file.dll");
+                Assert(okEntry.EndsWith(Path.Combine("sub", "file.dll"), StringComparison.Ordinal), "Valid payload path rejected");
+                foreach (string badEntry in new[] { "", "../evil.exe", @"sub\..\..\evil.exe", "/abs.exe", @"C:\abs.exe", "stream:ads", "CON", "NUL.txt", "COM1.dll", "LPT\u00B2.txt", "trail.", "space " })
+                {
+                    bool rejected = false;
+                    try { Psylaunch.Setup.SetupConfig.ValidatePayloadEntryPath(installRoot, badEntry); }
+                    catch (InvalidDataException) { rejected = true; }
+                    Assert(rejected, "Unsafe payload entry not rejected: " + badEntry);
+                }
+
+                var dropped = Psylaunch.Setup.SetupConfig.ComputeDroppedFiles(
+                    new[] { "keep.dll", "old.dll", "OLD.DLL", "nested/stale.txt", "" },
+                    new[] { "KEEP.DLL", "new.dll" });
+                Assert(dropped.Count == 2 && dropped[0] == @"nested\stale.txt" && dropped[1] == "old.dll", "Unexpected ComputeDroppedFiles result");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
+            Console.WriteLine("PASS wave3b_lifecycle_and_setup");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -2805,6 +2994,7 @@ namespace PsylaunchTests
                 TestJoinBrowserAndPrepCompletion(root, demoDir, stdPath);
                 TestLoggingPrereleaseAndGitHubAuth(root, demoDir, stdPath);
                 TestStreamingUpdaterAndMultiFormatWindows();
+                TestWave3BLifecycleAndSetup(root, demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

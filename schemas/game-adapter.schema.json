@@ -25,7 +25,11 @@
         "build_launch_plan",
         "list_prompt_packs",
         "read_settings",
-        "list_local_rooms"
+        "list_local_rooms",
+        "on_game_launched",
+        "on_game_exited",
+        "check_game_running",
+        "diagnose"
       ]
     },
     "request": {
@@ -165,8 +169,127 @@
             },
             {
               "$ref": "#/$defs/listLocalRoomsResult"
+            },
+            {
+              "$ref": "#/$defs/onGameLaunchedResult"
+            },
+            {
+              "$ref": "#/$defs/onGameExitedResult"
+            },
+            {
+              "$ref": "#/$defs/checkGameRunningResult"
+            },
+            {
+              "$ref": "#/$defs/diagnoseResult"
             }
           ]
+        }
+      }
+    },
+    "onGameLaunchedResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "acknowledged"
+      ],
+      "properties": {
+        "acknowledged": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "onGameExitedResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "handled"
+      ],
+      "properties": {
+        "handled": {
+          "type": "boolean"
+        },
+        "failureMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suppressExitWarning": {
+          "type": "boolean"
+        },
+        "refreshSettings": {
+          "type": "boolean"
+        }
+      }
+    },
+    "checkGameRunningResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "running"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "summary": {
+          "type": "string"
+        }
+      }
+    },
+    "diagnoseResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "diagnostics"
+      ],
+      "properties": {
+        "diagnostics": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "body"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "body": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -477,6 +600,64 @@
             "type": "string"
           },
           "description": "Optional secret environment variables injected only into the spawned game process and never written to launch-plan dumps, logs, or problem reports."
+        },
+        "unsetEnv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "description": "Optional environment variable names removed from the inherited child process environment before applying env and secretEnv."
+        },
+        "gamescope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 320,
+              "maximum": 16384
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 240,
+              "maximum": 16384
+            },
+            "outputWidth": {
+              "type": "integer",
+              "minimum": 320,
+              "maximum": 16384
+            },
+            "outputHeight": {
+              "type": "integer",
+              "minimum": 240,
+              "maximum": 16384
+            },
+            "fullscreen": {
+              "type": "boolean"
+            },
+            "forceGrabCursor": {
+              "type": "boolean"
+            },
+            "extraArgs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "innerEnv": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
         },
         "preflightWarnings": {
           "type": "array",

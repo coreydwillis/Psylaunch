@@ -84,6 +84,19 @@ class TestPackagingTemplates(unittest.TestCase):
         self.assertIn('-R "$GITHUB_REPOSITORY"', rel_yml)
         self.assertIn("--verify-tag", rel_yml)
 
+    def test_windows_setup_template_generic(self) -> None:
+        setup_dir = ROOT / "packaging" / "windows" / "setup"
+        for name in ("SetupConfig.cs", "Installer.cs", "SetupForm.cs", "Program.cs"):
+            path = setup_dir / name
+            self.assertTrue(path.is_file(), f"Missing {path}")
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("\u2014", text, f"Em dash found in {name}")
+            for forbidden in ("Psychonauts", "Brain Tumbler", "BrainTumbler", "DCotE", "Innsmouth"):
+                self.assertNotIn(forbidden, text, f"Game-specific string {forbidden!r} in {name}")
+        win_ps1 = (ROOT / "packaging" / "windows" / "package_windows.ps1").read_text(encoding="utf-8")
+        for token in ("PSYLAUNCH_SETUP", "setup-config.json", "payload.zip", "$BuildSetup", "$SetupExeName", ".sha256"):
+            self.assertIn(token, win_ps1)
+
 
 if __name__ == "__main__":
     unittest.main()

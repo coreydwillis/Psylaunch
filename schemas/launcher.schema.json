@@ -266,6 +266,10 @@
           "type": "string",
           "minLength": 1
         },
+        "publisher": {
+          "type": "string",
+          "minLength": 1
+        },
         "icon": {
           "$ref": "#/$defs/relativePath"
         },
@@ -624,6 +628,22 @@
             },
             "supportsHide": {
               "type": "boolean"
+            },
+            "prepareBeforeLaunch": {
+              "type": "boolean"
+            },
+            "stampFile": {
+              "$ref": "#/$defs/relativePath"
+            },
+            "watchFiles": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/relativePath"
+              }
+            },
+            "bundleId": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },
@@ -853,6 +873,27 @@
           "minimum": 100,
           "maximum": 3600000,
           "default": 15000
+        },
+        "hooks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "detect_game",
+              "verify_edition",
+              "prepare_install",
+              "on_setting_changed",
+              "run_action",
+              "build_launch_plan",
+              "list_prompt_packs",
+              "read_settings",
+              "list_local_rooms",
+              "on_game_launched",
+              "on_game_exited",
+              "check_game_running",
+              "diagnose"
+            ]
+          }
         }
       }
     },

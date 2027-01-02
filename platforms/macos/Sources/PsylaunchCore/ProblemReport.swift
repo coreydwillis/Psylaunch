@@ -100,7 +100,8 @@ public enum ProblemReportGenerator {
         editionLabel: String = "",
         settings: [String: Any] = [:],
         extraSecrets: [String] = [],
-        homeDir: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDir: URL = FileManager.default.homeDirectoryForCurrentUser,
+        adapterRunner: GameAdapterRunner? = nil
     ) -> String {
         let prCap = manifest.capabilities["problemReport"] as? [String: Any]
         let customPatterns = (prCap?["redactPatterns"] as? [String]) ?? []
@@ -141,6 +142,45 @@ public enum ProblemReportGenerator {
             }
         }
         if shown == 0 { lines.append("None") }
+
+        if let adapterRunner,
+           let diagRes = adapterRunner.invokeOptional(
+               hook: "diagnose",
+               gameDir: gameDir?.path,
+               dataDir: dataDir.path,
+               settings: settings,
+               secrets: allSecrets
+           ),
+           diagRes.ok,
+           let diagBody = diagRes.result {
+            var diagLines: [String] = []
+            if let diagMap = diagBody["diagnostics"] as? [String: Any] {
+                for dk in diagMap.keys.sorted() {
+                    let lowDk = dk.lowercased()
+                    if sensitiveKeyParts.contains(where: { lowDk.contains($0) }) { continue }
+                    diagLines.append("\(dk): \(diagMap[dk] ?? "")")
+                }
+            }
+            if let diagWarnings = diagBody["warnings"] as? [Any] {
+                for w in diagWarnings {
+                    let wt = String(describing: w).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !wt.isEmpty { diagLines.append("WARNING: \(wt)") }
+                }
+            }
+            if let diagSections = diagBody["sections"] as? [[String: Any]] {
+                for sec in diagSections {
+                    if let title = sec["title"] as? String, !title.isEmpty {
+                        diagLines.append("--- \(title) ---")
+                        diagLines.append(String(describing: sec["body"] ?? ""))
+                    }
+                }
+            }
+            if !diagLines.isEmpty {
+                lines.append("")
+                lines.append("== Adapter Diagnostics ==")
+                lines.append(contentsOf: diagLines)
+            }
+        }
 
         var seenLogs = Set(logFiles.map { $0.lowercased() })
         var effectiveLogs = logFiles

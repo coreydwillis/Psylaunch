@@ -112,6 +112,10 @@ class AdapterProtocolTests(unittest.TestCase):
             ("on_setting_changed", {"payload": {"settingKey": "display.fov", "value": 95}}, "onSettingChangedResult"),
             ("run_action", {"payload": {"actionId": "verify_files"}}, "runActionResult"),
             ("build_launch_plan", {"settings": {"show_fps": True}}, "buildLaunchPlanResult"),
+            ("on_game_launched", {"payload": {"pid": 1234, "launchMode": "default"}}, "onGameLaunchedResult"),
+            ("on_game_exited", {"payload": {"pid": 1234, "exitCode": 0, "durationMs": 500}}, "onGameExitedResult"),
+            ("check_game_running", {}, "checkGameRunningResult"),
+            ("diagnose", {}, "diagnoseResult"),
         )
         for hook, extra, result_def in hooks:
             req = _base_req(hook, **extra)
@@ -212,6 +216,17 @@ class AdapterProtocolTests(unittest.TestCase):
                 out = call("build_launch_plan", dd, str(gd))
                 self.assertEqual(out[0]["result"]["executable"], expected_exe)
                 check_result("buildLaunchPlanResult", r, out[0])
+
+                for h_name, h_extra, h_def in (
+                    ("on_game_launched", {"payload": {"pid": 42, "launchMode": "default"}}, "onGameLaunchedResult"),
+                    ("on_game_exited", {"payload": {"pid": 42, "exitCode": 0, "durationMs": 250}}, "onGameExitedResult"),
+                    ("check_game_running", {}, "checkGameRunningResult"),
+                    ("diagnose", {}, "diagnoseResult"),
+                ):
+                    r = _base_req(h_name, dataDir=dd, gameDir=str(gd), **h_extra)
+                    out = call(h_name, dd, str(gd), **h_extra)
+                    self.assertTrue(out[0]["ok"])
+                    check_result(h_def, r, out[0])
 
                 events = call("prepare_install", dd, str(gd))
                 self.assertEqual(events[-1]["event"], "done")

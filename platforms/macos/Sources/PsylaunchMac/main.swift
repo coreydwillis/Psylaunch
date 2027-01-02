@@ -16,6 +16,8 @@ struct CliOptions {
     var locale: String? = nil
     var play = false
     var dryRun = false
+    var hostMode = false
+    var launchMode: String?
     var launchPlanOut: String?
     var dumpUITree: String?
     var snapshotDir: String?
@@ -46,6 +48,8 @@ func parseArgs(_ argv: [String]) -> CliOptions {
         case "--dark": opts.theme = "dark"
         case "--play": opts.play = true
         case "--dry-run": opts.dryRun = true
+        case "--host": opts.hostMode = true
+        case "--launch-mode": opts.launchMode = nextValue()
         case "--launch-plan-out": opts.launchPlanOut = nextValue()
         case "--dump-ui-tree": opts.dumpUITree = nextValue()
         case "--snapshot": opts.snapshotDir = nextValue()
@@ -88,21 +92,123 @@ func writeJSON(_ obj: [String: Any], to path: String) throws {
     try text.write(to: url, atomically: true, encoding: .utf8)
 }
 
+func inviteToPayload(_ inv: PsyNetInvite?) -> [String: Any]? {
+    guard let inv else { return nil }
+    return [
+        "scheme": inv.scheme,
+        "server": inv.server,
+        "code": inv.code,
+        "fingerprint": inv.fingerprint,
+    ]
+}
+
+func writeHeadlessSessionIfNeeded(session: RuntimeSession, launchMode: String, invite: [String: Any]?) throws -> Bool {
+    guard let mp = session.manifest.capabilities["multiplayer"] as? [String: Any],
+          JsonValues.asBool(mp["enabled"]) == true,
+          launchMode == "multiplayer_host" || launchMode == "multiplayer_join" else {
+        return false
+    }
+    var doc: [String: Any] = [
+        "gameId": (mp["psynetGameId"] as? String) ?? session.manifest.productId,
+        "protocolVersion": JsonValues.asInt(mp["protocolVersion"]) ?? 1,
+        "role": launchMode == "multiplayer_host" ? "host" : "join",
+        "createdAtUnix": Int64(Date().timeIntervalSince1970),
+    ]
+    if let invite {
+        if let sv = invite["server"] as? String, !sv.isEmpty { doc["server"] = sv }
+        if let cd = invite["code"] as? String, !cd.isEmpty { doc["roomCode"] = cd }
+        if let fp = invite["fingerprint"] as? String, !fp.isEmpty { doc["fingerprint"] = fp }
+    }
+    try PsyNetFiles.writeSession(dataDir: session.dataDir, payload: doc)
+    return true
+}
+
+func isBundleRunningMac(_ bundleId: String) -> Bool {
+    #if canImport(AppKit)
+    return NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).contains { !$0.isTerminated }
+    #else
+    return false
+    #endif
+}
+
+func activateRunningBundleMac(_ bundleId: String) {
+    #if canImport(AppKit)
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first(where: { !$0.isTerminated }) {
+        app.activate(options: [.activateIgnoringOtherApps])
+    }
+    #endif
+}
+
 func runHeadlessPlay(
     session: RuntimeSession,
     runner: GameAdapterRunner?,
     dryRun: Bool,
     planOut: String?,
-    onLaunched: (() -> Void)? = nil
+    onLaunched: (() -> Void)? = nil,
+    launchMode: String = "default",
+    invite: [String: Any]? = nil,
+    isDemo: Bool = false,
+    logger: LauncherLogger? = nil
 ) throws -> Int32 {
-    let plan = try session.assembleLaunchPlan(adapterRunner: runner)
-    let payload: [String: Any] = [
+    var playLockFd: Int32 = -1
+    var wroteSession = false
+    defer {
+        if wroteSession { _ = PsyNetFiles.deleteSession(dataDir: session.dataDir) }
+        RunningGameTracker.releasePlayInstanceLock(playLockFd)
+    }
+
+    if !dryRun {
+        playLockFd = RunningGameTracker.tryAcquirePlayInstanceLock(dataDir: session.dataDir)
+        if playLockFd < 0 || RunningGameTracker.isGameRunningExternally(
+            dataDir: session.dataDir,
+            gameDir: session.gameDir,
+            manifest: session.manifest,
+            adapterRunner: runner,
+            isDemo: isDemo,
+            bundleRunningCheck: isBundleRunningMac
+        ) {
+            let bid = (session.manifest.capabilities["recomp"] as? [String: Any])?["bundleId"] as? String
+                ?? RunningGameTracker.readRecordedBundleId(dataDir: session.dataDir)
+            if !bid.isEmpty { activateRunningBundleMac(bid) }
+            logger?.info("launcher.play.already_running")
+            FileHandle.standardError.write(Data((ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.already_running") + "\n").utf8))
+            return 0
+        }
+        if let runner, PreparationCoordinator.needsPreLaunchPrepare(manifest: session.manifest, dataDir: session.dataDir, gameDir: session.gameDir) {
+            FileHandle.standardError.write(Data((ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.rebuilding") + "\n").utf8))
+            let coord = PreparationCoordinator(dataDir: session.dataDir, gameDir: session.gameDir)
+            let prep = coord.run(
+                runner: runner,
+                settings: session.allSettingsSnapshot(includeSecrets: false),
+                payload: ["reason": "pre_launch", "launchMode": launchMode],
+                secrets: session.collectSecretValues()
+            )
+            guard prep.ok else {
+                let errMsg = prep.errorMessage.isEmpty ? ManifestLoader.uiText(session.manifest.uiStrings, "ui.prep.failed") : prep.errorMessage
+                FileHandle.standardError.write(Data((errMsg + "\n").utf8))
+                return 1
+            }
+            PreparationCoordinator.recordPreLaunchStamp(manifest: session.manifest, dataDir: session.dataDir, gameDir: session.gameDir)
+            if JsonValues.asBool(prep.result["refreshSettings"]) == true {
+                session.reloadAllStores()
+            }
+        }
+    }
+
+    let plan = try session.assembleLaunchPlan(adapterRunner: runner, launchMode: launchMode, invite: invite)
+    var payload: [String: Any] = [
         "executable": plan.executable,
         "args": plan.args,
         "cwd": plan.cwd,
         "env": plan.env,
         "preflightWarnings": plan.preflightWarnings,
     ]
+    if !plan.unsetEnv.isEmpty {
+        payload["unsetEnv"] = plan.unsetEnv
+    }
+    if let gs = plan.gamescope {
+        payload["gamescope"] = gs
+    }
     if let planOut {
         try writeJSON(payload, to: planOut)
     }
@@ -117,7 +223,10 @@ func runHeadlessPlay(
         FileHandle.standardError.write(Data("Warning: \(warning)\n".utf8))
     }
     let exeURL = RuntimeSession.resolveLaunchExecutable(plan.executable, cwd: plan.cwd)
-    guard FileManager.default.isExecutableFile(atPath: exeURL.path) else {
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: exeURL.path, isDirectory: &isDir),
+          !isDir.boolValue,
+          FileManager.default.isExecutableFile(atPath: exeURL.path) else {
         let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.exe_not_found", ["executable": plan.executable])
         FileHandle.standardError.write(Data((msg + "\n").utf8))
         return 1
@@ -127,6 +236,7 @@ func runHeadlessPlay(
     proc.arguments = plan.args
     proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
     var env = ProcessInfo.processInfo.environment
+    for key in plan.unsetEnv { env.removeValue(forKey: key) }
     for (k, v) in plan.env { env[k] = v }
     if plan.env["PSYLAUNCH_DATA_DIR"] == nil {
         env["PSYLAUNCH_DATA_DIR"] = session.dataDir.path
@@ -139,10 +249,54 @@ func runHeadlessPlay(
     }
     for (k, v) in plan.secretEnv { env[k] = v }
     proc.environment = env
+    wroteSession = try writeHeadlessSessionIfNeeded(session: session, launchMode: launchMode, invite: invite)
+    let startedAt = Date()
     try proc.run()
+    let bundleId = ((session.manifest.capabilities["recomp"] as? [String: Any])?["bundleId"] as? String) ?? ""
+    RunningGameTracker.recordGameStarted(dataDir: session.dataDir, pid: proc.processIdentifier, exePath: exeURL.path, bundleId: bundleId)
     onLaunched?()
+    if let runner {
+        _ = runner.invokeOptional(
+            hook: "on_game_launched",
+            gameDir: session.gameDir.path,
+            dataDir: session.dataDir.path,
+            settings: session.allSettingsSnapshot(includeSecrets: false),
+            payload: ["pid": Int(proc.processIdentifier), "launchMode": launchMode, "executable": exeURL.path],
+            secrets: session.collectSecretValues()
+        )
+    }
     proc.waitUntilExit()
-    return proc.terminationStatus
+    RunningGameTracker.clearGameRecord(dataDir: session.dataDir, pid: proc.processIdentifier)
+    let exitCode = proc.terminationStatus
+    let durationMs = max(0, Int64(Date().timeIntervalSince(startedAt) * 1000))
+    var suppressWarning = false
+    var failureMsg = ""
+    if let runner,
+       let exitRes = runner.invokeOptional(
+           hook: "on_game_exited",
+           gameDir: session.gameDir.path,
+           dataDir: session.dataDir.path,
+           settings: session.allSettingsSnapshot(includeSecrets: false),
+           payload: ["pid": Int(proc.processIdentifier), "exitCode": Int(exitCode), "launchMode": launchMode, "durationMs": durationMs],
+           secrets: session.collectSecretValues()
+       ),
+       exitRes.ok,
+       let body = exitRes.result {
+        suppressWarning = JsonValues.asBool(body["suppressExitWarning"]) == true
+        if let fm = body["failureMessage"] as? String {
+            failureMsg = fm.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    if !suppressWarning {
+        if !failureMsg.isEmpty {
+            let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.exited_failed", ["reason": failureMsg])
+            FileHandle.standardError.write(Data((msg + "\n").utf8))
+        } else if exitCode != 0 {
+            let msg = ManifestLoader.uiText(session.manifest.uiStrings, "ui.launch.exited_nonzero", ["code": String(exitCode)])
+            FileHandle.standardError.write(Data((msg + "\n").utf8))
+        }
+    }
+    return exitCode
 }
 
 var opts = parseArgs(CommandLine.arguments)
@@ -217,13 +371,30 @@ func runCLI() -> Int32 {
            let cmd = adapter["command"] as? [String],
            !cmd.isEmpty {
             let timeoutMs = JsonValues.asInt(adapter["timeoutMs"]) ?? 15000
+            let supportedHooks = adapter["hooks"] as? [String]
             runner = try GameAdapterRunner(
                 command: cmd,
                 manifestDir: manifest.manifestDir,
                 platform: manifest.platform,
                 environment: manifest.environment,
-                timeoutMs: timeoutMs
+                timeoutMs: timeoutMs,
+                supportedHooks: supportedHooks
             )
+        }
+
+        let scheme = (manifest.product["uriScheme"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowedSchemes = scheme.isEmpty ? nil : [scheme]
+        let cliInvite = JoinIpc.extractInviteArg(Array(CommandLine.arguments.dropFirst()), allowedSchemes: allowedSchemes)
+        let invitePayload = inviteToPayload(cliInvite)
+        let effectiveLaunchMode: String
+        if let explicitMode = opts.launchMode, !explicitMode.isEmpty {
+            effectiveLaunchMode = explicitMode
+        } else if opts.hostMode {
+            effectiveLaunchMode = "multiplayer_host"
+        } else if invitePayload != nil {
+            effectiveLaunchMode = "multiplayer_join"
+        } else {
+            effectiveLaunchMode = "default"
         }
 
         var tempToRemove: URL? = nil
@@ -323,7 +494,11 @@ func runCLI() -> Int32 {
                 runner: runner,
                 dryRun: opts.dryRun,
                 planOut: opts.launchPlanOut,
-                onLaunched: opts.isDemo ? nil : { txManager.markStartupHealthy() }
+                onLaunched: opts.isDemo ? nil : { txManager.markStartupHealthy() },
+                launchMode: effectiveLaunchMode,
+                invite: invitePayload,
+                isDemo: opts.isDemo,
+                logger: logger
             )
         }
 
@@ -333,7 +508,7 @@ func runCLI() -> Int32 {
             app.setActivationPolicy(headless ? .accessory : .regular)
             SnapshotRenderer.applyAppearance(theme: effectiveTheme)
 
-            let vm = LauncherViewModel(manifest: manifest, session: session, adapterRunner: runner, theme: effectiveTheme)
+            let vm = LauncherViewModel(manifest: manifest, session: session, adapterRunner: runner, theme: effectiveTheme, isDemo: opts.isDemo)
 
             if let dumpPath = opts.dumpUITree {
                 let window = SnapshotRenderer.makeWindow(vm: vm)
@@ -369,13 +544,16 @@ func runCLI() -> Int32 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
                     txManager.markStartupHealthy()
                 }
+                vm.checkExternalGameOnStartup()
                 vm.startBackgroundDiscoveryIfNeeded()
                 vm.checkUpdatesOnStartupIfNeeded()
                 vm.startDiscordListenerIfNeeded()
                 vm.startPsyNetPollingIfNeeded()
-                let scheme = (manifest.product["uriScheme"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let allowed = scheme.isEmpty ? nil : [scheme]
-                if let inv = JoinIpc.extractInviteArg(Array(CommandLine.arguments.dropFirst()), allowedSchemes: allowed) {
+                if opts.hostMode || effectiveLaunchMode == "multiplayer_host" {
+                    DispatchQueue.main.async {
+                        vm.showPage("hosting")
+                    }
+                } else if let inv = cliInvite {
                     DispatchQueue.main.async {
                         vm.handleIncomingInvite(inv)
                     }

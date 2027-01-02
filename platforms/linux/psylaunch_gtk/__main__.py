@@ -39,12 +39,15 @@ def build_adapter_runner(manifest) -> GameAdapterRunner | None:
         return None
     cmd = [str(c) for c in manifest.adapter["command"]]
     timeout_ms = int(manifest.adapter.get("timeoutMs") or 15000)
+    raw_hooks = manifest.adapter.get("hooks")
+    supported_hooks = [str(h) for h in raw_hooks] if isinstance(raw_hooks, list) else None
     return GameAdapterRunner(
         command=cmd,
         platform=manifest.platform,
         environment=manifest.environment,
         timeout_ms=timeout_ms,
         manifest_dir=manifest.manifest_dir,
+        supported_hooks=supported_hooks,
     )
 
 
@@ -114,6 +117,41 @@ def resolve_theme(args: argparse.Namespace, data_dir: Path | None = None) -> str
     return "system"
 
 
+def _invite_to_payload(invite: Any) -> dict[str, Any] | None:
+    if invite is None:
+        return None
+    return {
+        "scheme": getattr(invite, "scheme", ""),
+        "server": getattr(invite, "server", ""),
+        "code": getattr(invite, "code", ""),
+        "fingerprint": getattr(invite, "fingerprint", ""),
+    }
+
+
+def _write_headless_session_if_needed(session: RuntimeSession, launch_mode: str, invite: dict[str, Any] | None) -> bool:
+    import time
+    from psylaunch_core import PsyNetFiles
+
+    mp = session.manifest.capabilities.get("multiplayer") or {}
+    if mp.get("enabled") is not True or launch_mode not in ("multiplayer_host", "multiplayer_join"):
+        return False
+    payload: dict[str, Any] = {
+        "gameId": str(mp.get("psynetGameId") or session.manifest.product_id),
+        "protocolVersion": int(mp.get("protocolVersion") or 1),
+        "role": "host" if launch_mode == "multiplayer_host" else "join",
+        "createdAtUnix": int(time.time()),
+    }
+    if invite is not None:
+        if invite.get("server"):
+            payload["server"] = str(invite["server"])
+        if invite.get("code"):
+            payload["roomCode"] = str(invite["code"])
+        if invite.get("fingerprint"):
+            payload["fingerprint"] = str(invite["fingerprint"])
+    PsyNetFiles.write_session(session.data_dir, payload)
+    return True
+
+
 def run_headless_play(
     session: RuntimeSession,
     runner: GameAdapterRunner | None,
@@ -121,46 +159,164 @@ def run_headless_play(
     dry_run: bool,
     launch_plan_out: str | None,
     on_launched: Any = None,
+    launch_mode: str = "default",
+    invite: dict[str, Any] | None = None,
+    is_demo: bool = False,
+    logger: LauncherLogger | None = None,
 ) -> int:
-    plan = session.assemble_launch_plan(runner)
-    payload: dict[str, Any] = {
-        "executable": plan.executable,
-        "args": plan.args,
-        "cwd": plan.cwd,
-        "env": plan.env,
-        "preflightWarnings": plan.preflight_warnings,
-    }
-    if launch_plan_out:
-        out_path = Path(launch_plan_out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    if dry_run:
-        if not launch_plan_out:
-            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
-        return 0
+    import time
+    from psylaunch_core import (
+        PreparationCoordinator,
+        PsyNetFiles,
+        acquire_play_instance_lock,
+        acquire_running_game_lock,
+        is_game_running_externally,
+        needs_pre_launch_prepare,
+        record_pre_launch_stamp,
+        wrap_gamescope_command,
+    )
+    from psylaunch_core.manifest import ui_text
 
-    for warning in plan.preflight_warnings:
-        sys.stderr.write(f"Warning: {warning}\n")
+    play_lock = None
+    wrote_session = False
+    try:
+        if not dry_run:
+            play_lock = acquire_play_instance_lock(session.data_dir)
+            if play_lock is None or is_game_running_externally(
+                session.data_dir, session.game_dir, session.manifest, runner, is_demo=is_demo
+            ):
+                if logger is not None:
+                    logger.info("launcher.play.already_running")
+                sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.already_running") + "\n")
+                return 0
+            if runner is not None and needs_pre_launch_prepare(session.manifest, session.data_dir, session.game_dir):
+                sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.rebuilding") + "\n")
+                coord = PreparationCoordinator(session.data_dir, session.game_dir)
+                prep = coord.run(
+                    runner,
+                    settings=session.all_settings_snapshot(include_secrets=False),
+                    payload={"reason": "pre_launch", "launchMode": launch_mode},
+                    secrets=session.collect_secret_values(),
+                )
+                if not prep.ok:
+                    sys.stderr.write((prep.error_message or ui_text(session.manifest.ui_strings, "ui.prep.failed")) + "\n")
+                    return 1
+                record_pre_launch_stamp(session.manifest, session.data_dir, session.game_dir)
+                if prep.result.get("refreshSettings") is True:
+                    session.reload_all_stores()
 
-    exe = resolve_launch_executable(plan.executable, plan.cwd)
-    if not exe or not (Path(exe).is_file() and os.access(exe, os.X_OK)):
-        from psylaunch_core.manifest import ui_text
+        plan = session.assemble_launch_plan(runner, launch_mode=launch_mode, invite=invite)
+        payload: dict[str, Any] = {
+            "executable": plan.executable,
+            "args": plan.args,
+            "cwd": plan.cwd,
+            "env": plan.env,
+            "preflightWarnings": plan.preflight_warnings,
+        }
+        if plan.unset_env:
+            payload["unsetEnv"] = plan.unset_env
+        if plan.gamescope is not None:
+            payload["gamescope"] = plan.gamescope
+        if launch_plan_out:
+            out_path = Path(launch_plan_out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        if dry_run:
+            if not launch_plan_out:
+                sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+            return 0
 
-        sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.exe_not_found", executable=plan.executable) + "\n")
-        return 1
-    env = os.environ.copy()
-    env.update(plan.env)
-    if "PSYLAUNCH_DATA_DIR" not in plan.env:
-        env["PSYLAUNCH_DATA_DIR"] = str(session.data_dir)
-    if "PSYNET_SESSION_PATH" not in plan.env:
-        env["PSYNET_SESSION_PATH"] = str(session.data_dir / "psynet-session.json")
-    if "PSYNET_STATUS_PATH" not in plan.env:
-        env["PSYNET_STATUS_PATH"] = str(session.data_dir / "psynet-status.json")
-    env.update(plan.secret_env)
-    proc = subprocess.Popen([exe, *plan.args], cwd=plan.cwd, env=env)
-    if on_launched is not None:
-        on_launched()
-    return int(proc.wait())
+        for warning in plan.preflight_warnings:
+            sys.stderr.write(f"Warning: {warning}\n")
+
+        exe = resolve_launch_executable(plan.executable, plan.cwd)
+        if not exe or not (Path(exe).is_file() and os.access(exe, os.X_OK)):
+            sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.exe_not_found", executable=plan.executable) + "\n")
+            return 1
+
+        env = os.environ.copy()
+        for key in plan.unset_env:
+            env.pop(key, None)
+        env.update(plan.env)
+        if "PSYLAUNCH_DATA_DIR" not in plan.env:
+            env["PSYLAUNCH_DATA_DIR"] = str(session.data_dir)
+        if "PSYNET_SESSION_PATH" not in plan.env:
+            env["PSYNET_SESSION_PATH"] = str(session.data_dir / "psynet-session.json")
+        if "PSYNET_STATUS_PATH" not in plan.env:
+            env["PSYNET_STATUS_PATH"] = str(session.data_dir / "psynet-status.json")
+        env.update(plan.secret_env)
+
+        launch_exe, launch_args, env = wrap_gamescope_command(
+            exe, plan.args, env, plan.gamescope, platform_name=session.manifest.platform
+        )
+        wrote_session = _write_headless_session_if_needed(session, launch_mode, invite)
+
+        run_lock = acquire_running_game_lock(session.data_dir)
+        pass_fds = (run_lock.fileno(),) if run_lock is not None else ()
+        started_at = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                [launch_exe, *launch_args],
+                cwd=plan.cwd,
+                env=env,
+                start_new_session=(os.name == "posix"),
+                pass_fds=pass_fds,
+            )
+        finally:
+            if run_lock is not None:
+                run_lock.close()
+
+        if on_launched is not None:
+            on_launched()
+        if runner is not None:
+            runner.invoke_optional(
+                "on_game_launched",
+                game_dir=str(session.game_dir),
+                data_dir=str(session.data_dir),
+                settings=session.all_settings_snapshot(include_secrets=False),
+                payload={"pid": int(proc.pid), "launchMode": launch_mode, "executable": exe},
+                secrets=session.collect_secret_values(),
+            )
+        exit_code = int(proc.wait())
+        duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
+        suppress_warning = False
+        failure_msg = ""
+        if runner is not None:
+            exit_res = runner.invoke_optional(
+                "on_game_exited",
+                game_dir=str(session.game_dir),
+                data_dir=str(session.data_dir),
+                settings=session.all_settings_snapshot(include_secrets=False),
+                payload={
+                    "pid": int(proc.pid),
+                    "exitCode": exit_code,
+                    "launchMode": launch_mode,
+                    "durationMs": duration_ms,
+                },
+                secrets=session.collect_secret_values(),
+            )
+            if exit_res is not None and exit_res.ok and isinstance(exit_res.result, dict):
+                suppress_warning = exit_res.result.get("suppressExitWarning") is True
+                raw_fail = exit_res.result.get("failureMessage")
+                if isinstance(raw_fail, str) and raw_fail.strip():
+                    failure_msg = raw_fail.strip()
+        if not suppress_warning:
+            if failure_msg:
+                sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.exited_failed", reason=failure_msg) + "\n")
+            elif exit_code != 0:
+                sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.exited_nonzero", code=str(exit_code)) + "\n")
+        return exit_code
+    finally:
+        if wrote_session:
+            try:
+                PsyNetFiles.delete_session(session.data_dir)
+            except Exception:
+                pass
+        if play_lock is not None:
+            try:
+                play_lock.close()
+            except Exception:
+                pass
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -178,6 +334,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--play", action="store_true", help="Launch headlessly without opening the window")
     parser.add_argument("--dry-run", action="store_true", help="With --play, emit launch plan JSON without executing")
     parser.add_argument("--launch-plan-out", help="Write assembled launch plan JSON to this path")
+    parser.add_argument("--launch-mode", default=None, help="Override launch mode passed to build_launch_plan")
+    parser.add_argument("--host", action="store_true", help="Start in hosting mode (multiplayer_host)")
     parser.add_argument("--dump-ui-tree", metavar="PATH", help="Build UI, dump canonical UI-tree JSON, and exit")
     parser.add_argument("--snapshot", metavar="DIR", help="Render PNG snapshots and layout report JSON, then exit")
     parser.add_argument("--join", help="Join invite code or custom URI")
@@ -186,7 +344,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    raw_argv = argv if argv is not None else sys.argv[1:]
+    args = parse_args(raw_argv)
     is_demo = bool(args.demo)
     manifest_arg = args.demo or args.manifest
     if manifest_arg:
@@ -226,6 +385,21 @@ def main(argv: list[str] | None = None) -> int:
                 pass
     manifest = load_manifest(manifest_dir, platform="linux", environment=env_name, std_catalog_path=std_path, locale=req_locale)
     runner = build_adapter_runner(manifest)
+
+    from psylaunch_core.join_ipc import extract_invite_arg
+
+    scheme = str(manifest.product.get("uriScheme") or "").strip()
+    allowed_schemes = [scheme] if scheme else None
+    cli_invite = extract_invite_arg(raw_argv, allowed_schemes=allowed_schemes)
+    invite_payload = _invite_to_payload(cli_invite)
+    if args.launch_mode:
+        launch_mode = str(args.launch_mode)
+    elif args.host:
+        launch_mode = "multiplayer_host"
+    elif invite_payload is not None:
+        launch_mode = "multiplayer_join"
+    else:
+        launch_mode = "default"
 
     temp_holder: list[tempfile.TemporaryDirectory[str]] = []
     try:
@@ -288,6 +462,10 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=bool(args.dry_run),
                 launch_plan_out=args.launch_plan_out,
                 on_launched=(tx_mgr.mark_startup_healthy if not is_demo else None),
+                launch_mode=launch_mode,
+                invite=invite_payload,
+                is_demo=is_demo,
+                logger=logger,
             )
 
         # Defer GTK import so headless --play works without X11/Wayland or PyGObject
@@ -309,7 +487,9 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_dir=args.snapshot,
             is_demo=is_demo,
             install_path=install_path,
-            raw_argv=(argv if argv is not None else sys.argv[1:]),
+            raw_argv=raw_argv,
+            cli_invite=cli_invite,
+            open_hosting=bool(args.host or launch_mode == "multiplayer_host"),
         )
     finally:
         for td in temp_holder:

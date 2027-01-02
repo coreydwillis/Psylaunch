@@ -80,7 +80,17 @@ def scan_platforms(std_path: pathlib.Path = STD_PATH, platforms_dir: pathlib.Pat
     std_doc = json.loads(std_path.read_text(encoding="utf-8"))
     ui_strings = set((std_doc.get("uiStrings") or {}).keys())
 
-    for path in sorted(platforms_dir.rglob("*")):
+    scan_roots = [platforms_dir]
+    if platforms_dir == PLATFORMS_DIR:
+        setup_dir = REPO_ROOT / "packaging" / "windows" / "setup"
+        if setup_dir.is_dir():
+            scan_roots.append(setup_dir)
+
+    paths: list[pathlib.Path] = []
+    for root in scan_roots:
+        paths.extend(sorted(root.rglob("*")))
+
+    for path in paths:
         if not path.is_file() or path.suffix not in (".py", ".swift", ".cs"):
             continue
         if _is_test_or_core_non_ui(path):

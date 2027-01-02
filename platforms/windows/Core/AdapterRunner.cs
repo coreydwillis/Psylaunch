@@ -31,6 +31,8 @@ namespace Psylaunch
         public string Cwd { get; set; }
         public Dictionary<string, string> Env { get; set; }
         public Dictionary<string, string> SecretEnv { get; set; }
+        public List<string> UnsetEnv { get; set; }
+        public IDictionary<string, object> Gamescope { get; set; }
         public List<string> PreflightWarnings { get; set; }
 
         public LaunchPlan()
@@ -40,20 +42,286 @@ namespace Psylaunch
             Cwd = "";
             Env = new Dictionary<string, string>(StringComparer.Ordinal);
             SecretEnv = new Dictionary<string, string>(StringComparer.Ordinal);
+            UnsetEnv = new List<string>();
             PreflightWarnings = new List<string>();
+        }
+    }
+
+    internal sealed class ProcessJobHandle : IDisposable
+    {
+        const int JobObjectExtendedLimitInformation = 9;
+        const uint JobObjectLimitKillOnJobClose = 0x2000;
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr hObject);
+
+        readonly object _lock = new object();
+        IntPtr _handle;
+        bool _disposed;
+
+        public ProcessJobHandle()
+        {
+            if (Path.DirectorySeparatorChar != '\\') return;
+            try
+            {
+                IntPtr h = CreateJobObjectW(IntPtr.Zero, null);
+                if (h == IntPtr.Zero) return;
+                var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+                uint size = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+                if (!SetInformationJobObject(h, JobObjectExtendedLimitInformation, ref info, size))
+                {
+                    CloseHandle(h);
+                    return;
+                }
+                _handle = h;
+            }
+            catch
+            {
+                _handle = IntPtr.Zero;
+            }
+        }
+
+        public bool Assign(Process proc)
+        {
+            if (proc == null || Path.DirectorySeparatorChar != '\\') return false;
+            lock (_lock)
+            {
+                if (_disposed || _handle == IntPtr.Zero) return false;
+                try { return AssignProcessToJobObject(_handle, proc.Handle); }
+                catch { return false; }
+            }
+        }
+
+        public void Terminate()
+        {
+            lock (_lock)
+            {
+                if (_disposed || _handle == IntPtr.Zero) return;
+                try { TerminateJobObject(_handle, 1); } catch { }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (_handle != IntPtr.Zero)
+                {
+                    try { CloseHandle(_handle); } catch { }
+                    _handle = IntPtr.Zero;
+                }
+            }
+        }
+    }
+
+    internal static class ProcessTreeKiller
+    {
+        const uint Th32csSnapProcess = 0x00000002;
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr hObject);
+
+        public static List<int> FindDescendants(int rootPid)
+        {
+            var result = new List<int>();
+            if (rootPid <= 0) return result;
+            var children = new Dictionary<int, List<int>>();
+            if (Path.DirectorySeparatorChar == '\\')
+            {
+                IntPtr snap = IntPtr.Zero;
+                try
+                {
+                    snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+                    if (snap != IntPtr.Zero && snap != new IntPtr(-1))
+                    {
+                        var pe = new PROCESSENTRY32W();
+                        pe.dwSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                        if (Process32FirstW(snap, ref pe))
+                        {
+                            do
+                            {
+                                int pid = unchecked((int)pe.th32ProcessID);
+                                int ppid = unchecked((int)pe.th32ParentProcessID);
+                                if (pid <= 0) continue;
+                                List<int> kids;
+                                if (!children.TryGetValue(ppid, out kids)) { kids = new List<int>(); children[ppid] = kids; }
+                                kids.Add(pid);
+                            } while (Process32NextW(snap, ref pe));
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (snap != IntPtr.Zero && snap != new IntPtr(-1))
+                    {
+                        try { CloseHandle(snap); } catch { }
+                    }
+                }
+            }
+            else if (Directory.Exists("/proc"))
+            {
+                try
+                {
+                    foreach (string dir in Directory.GetDirectories("/proc"))
+                    {
+                        string name = Path.GetFileName(dir);
+                        int pid;
+                        if (!int.TryParse(name, out pid) || pid <= 0) continue;
+                        string statPath = Path.Combine(dir, "stat");
+                        if (!File.Exists(statPath)) continue;
+                        string stat;
+                        try { stat = File.ReadAllText(statPath); } catch { continue; }
+                        int rparen = stat.LastIndexOf(')');
+                        if (rparen < 0 || rparen + 2 >= stat.Length) continue;
+                        string[] parts = stat.Substring(rparen + 2).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        int ppid;
+                        if (parts.Length < 2 || !int.TryParse(parts[1], out ppid)) continue;
+                        List<int> kids;
+                        if (!children.TryGetValue(ppid, out kids)) { kids = new List<int>(); children[ppid] = kids; }
+                        kids.Add(pid);
+                    }
+                }
+                catch { }
+            }
+            var visited = new HashSet<int> { rootPid };
+            var queue = new Queue<int>();
+            List<int> rootKids;
+            if (children.TryGetValue(rootPid, out rootKids))
+                foreach (int k in rootKids) queue.Enqueue(k);
+            while (queue.Count > 0)
+            {
+                int cur = queue.Dequeue();
+                if (!visited.Add(cur)) continue;
+                result.Add(cur);
+                List<int> nextKids;
+                if (children.TryGetValue(cur, out nextKids))
+                    foreach (int k in nextKids) queue.Enqueue(k);
+            }
+            return result;
+        }
+
+        public static void TerminateTree(Process proc, ProcessJobHandle job = null)
+        {
+            if (job != null)
+            {
+                job.Terminate();
+            }
+            if (proc == null) return;
+            int rootPid = 0;
+            try { rootPid = proc.Id; } catch { }
+            if (rootPid > 0)
+            {
+                var descendants = FindDescendants(rootPid);
+                for (int i = descendants.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        using (var child = Process.GetProcessById(descendants[i]))
+                        {
+                            if (!child.HasExited) child.Kill();
+                        }
+                    }
+                    catch { }
+                }
+            }
+            try { if (!proc.HasExited) proc.Kill(); } catch { }
         }
     }
 
     public sealed class GameAdapterRunner
     {
         public const int ProtocolVersion = 1;
+        static readonly HashSet<string> UnsupportedHookCodes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "unknown_hook", "unsupported_hook", "not_implemented"
+        };
         readonly List<string> _command;
         readonly string _manifestDir;
         readonly string _platform;
         readonly string _environment;
         readonly int _timeoutMs;
+        readonly HashSet<string> _supportedHooks;
+        readonly HashSet<string> _unsupportedHooks = new HashSet<string>(StringComparer.Ordinal);
+        readonly object _hooksLock = new object();
 
-        public GameAdapterRunner(IList<string> command, string manifestDir, string platform, string environment, int timeoutMs = 15000)
+        public GameAdapterRunner(IList<string> command, string manifestDir, string platform, string environment, int timeoutMs = 15000, IList<string> supportedHooks = null)
         {
             if (command == null || command.Count == 0)
                 throw new ArgumentException("Adapter command must be non-empty", "command");
@@ -62,6 +330,7 @@ namespace Psylaunch
             _platform = platform;
             _environment = environment;
             _timeoutMs = timeoutMs;
+            _supportedHooks = supportedHooks != null ? new HashSet<string>(supportedHooks, StringComparer.Ordinal) : null;
         }
 
         public static string RedactText(string text, IList<string> secrets)
@@ -107,10 +376,68 @@ namespace Psylaunch
             return string.Join(" ", quoted.ToArray());
         }
 
+        public static string ResolveMacOSBundleExecutable(string bundlePath)
+        {
+            if (string.IsNullOrEmpty(bundlePath)) return null;
+            if (!bundlePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (!Directory.Exists(bundlePath)) return null;
+            string macosDir = Path.Combine(bundlePath, "Contents", "MacOS");
+            if (!Directory.Exists(macosDir)) return null;
+            string plistPath = Path.Combine(bundlePath, "Contents", "Info.plist");
+            if (File.Exists(plistPath))
+            {
+                try
+                {
+                    string plistText = File.ReadAllText(plistPath, Encoding.UTF8);
+                    var m = System.Text.RegularExpressions.Regex.Match(
+                        plistText,
+                        @"<key>\s*CFBundleExecutable\s*</key>\s*<string>\s*([^<]+?)\s*</string>",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (m.Success)
+                    {
+                        string exeName = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+                        if (exeName.Length > 0)
+                        {
+                            if (!IsSafeBundleExeName(exeName)) return null;
+                            string cand = Path.Combine(macosDir, exeName);
+                            return File.Exists(cand) ? cand : null;
+                        }
+                    }
+                }
+                catch { }
+            }
+            string stem = Path.GetFileNameWithoutExtension(bundlePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (IsSafeBundleExeName(stem))
+            {
+                string stemCand = Path.Combine(macosDir, stem);
+                if (File.Exists(stemCand)) return stemCand;
+            }
+            try
+            {
+                string[] files = Directory.GetFiles(macosDir);
+                if (files.Length == 1) return files[0];
+            }
+            catch { }
+            return null;
+        }
+
+        static bool IsSafeBundleExeName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name == "." || name == "..") return false;
+            if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0 || name.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
+            foreach (char c in name) if (c < 0x20 || c == 0x7F) return false;
+            return true;
+        }
+
         public static string ResolveLaunchExecutable(string executable, string cwd)
         {
             if (string.IsNullOrEmpty(executable)) return "";
-            if (Path.IsPathRooted(executable)) return executable;
+            if (Path.IsPathRooted(executable))
+            {
+                string bundleExe = ResolveMacOSBundleExecutable(executable);
+                return bundleExe ?? executable;
+            }
             bool hasExt = Path.HasExtension(executable);
             var exts = new List<string> { "" };
             if (!hasExt)
@@ -134,6 +461,8 @@ namespace Psylaunch
                 foreach (string ext in exts)
                 {
                     string local = Path.Combine(cwd, executable + ext);
+                    string localBundle = ResolveMacOSBundleExecutable(local);
+                    if (localBundle != null) return localBundle;
                     if (File.Exists(local)) return local;
                 }
                 if (executable.IndexOf('\\') >= 0 || executable.IndexOf('/') >= 0)
@@ -301,6 +630,38 @@ namespace Psylaunch
             return psi;
         }
 
+        public AdapterResult InvokeOptional(
+            string hook,
+            string gameDir,
+            string dataDir,
+            IDictionary<string, object> settings,
+            IDictionary<string, object> payload,
+            IList<string> secrets,
+            int? timeoutMs)
+        {
+            if (_supportedHooks != null && !_supportedHooks.Contains(hook))
+                return null;
+            lock (_hooksLock)
+            {
+                if (_unsupportedHooks.Contains(hook))
+                    return null;
+            }
+            try
+            {
+                var res = Invoke(hook, gameDir, dataDir, settings, payload, secrets, timeoutMs);
+                if (!res.Ok && res.ErrorCode != null && UnsupportedHookCodes.Contains(res.ErrorCode))
+                {
+                    lock (_hooksLock) { _unsupportedHooks.Add(hook); }
+                    return null;
+                }
+                return res;
+            }
+            catch (AdapterException)
+            {
+                return null;
+            }
+        }
+
         public AdapterResult Invoke(
             string hook,
             string gameDir,
@@ -313,10 +674,12 @@ namespace Psylaunch
             int limit = timeoutMs.HasValue ? timeoutMs.Value : _timeoutMs;
             string body = BuildRequestJson(hook, gameDir, dataDir, settings, payload);
             EnsureBomFreeConsoleInputEncoding();
+            using (var job = new ProcessJobHandle())
             using (var proc = new Process { StartInfo = CreateStartInfo(hook) })
             {
                 try { proc.Start(); }
                 catch (Exception ex) { throw new AdapterException("Failed to start game adapter for '" + hook + "': " + RedactText(ex.Message, secrets)); }
+                job.Assign(proc);
 
                 string stdout = "";
                 string stderrRaw = "";
@@ -335,7 +698,7 @@ namespace Psylaunch
 
                 if (!proc.WaitForExit(limit))
                 {
-                    try { proc.Kill(); } catch { }
+                    ProcessTreeKiller.TerminateTree(proc, job);
                     proc.WaitForExit();
                     stdoutThread.Join(500);
                     stderrThread.Join(500);
@@ -380,11 +743,13 @@ namespace Psylaunch
             int limit = timeoutMs.HasValue ? timeoutMs.Value : _timeoutMs;
             string body = BuildRequestJson("prepare_install", gameDir, dataDir, settings, payload);
             EnsureBomFreeConsoleInputEncoding();
+            using (var job = new ProcessJobHandle())
             using (var proc = new Process { StartInfo = CreateStartInfo("prepare_install") })
             {
                 try { proc.Start(); }
                 catch (Exception ex) { throw new AdapterException("Failed to start game adapter for 'prepare_install': " + RedactText(ex.Message, secrets)); }
-                if (cancelHandle != null) cancelHandle.Attach(proc);
+                job.Assign(proc);
+                if (cancelHandle != null) cancelHandle.AttachInternal(proc, job);
 
                 IDictionary<string, object> doneEvent = null;
                 string stderrRaw = "";
@@ -434,11 +799,11 @@ namespace Psylaunch
 
                 if (!proc.WaitForExit(limit))
                 {
-                    try { proc.Kill(); } catch { }
+                    ProcessTreeKiller.TerminateTree(proc, job);
                     proc.WaitForExit();
                     stdoutThread.Join(500);
                     stderrThread.Join(500);
-                    if (cancelHandle != null) cancelHandle.Attach(null);
+                    if (cancelHandle != null) cancelHandle.AttachInternal(null, null);
                     if (cancelHandle != null && cancelHandle.IsCanceled)
                         return new AdapterResult { Ok = false, ErrorCode = "canceled", ErrorMessage = "Preparation canceled", Recoverable = true, Stderr = RedactText(stderrRaw, secrets) };
                     throw new AdapterException("Game adapter hook 'prepare_install' timed out after " + limit + "ms");
@@ -446,7 +811,7 @@ namespace Psylaunch
                 proc.WaitForExit();
                 stdoutThread.Join(2000);
                 stderrThread.Join(2000);
-                if (cancelHandle != null) cancelHandle.Attach(null);
+                if (cancelHandle != null) cancelHandle.AttachInternal(null, null);
                 string stderr = RedactText(stderrRaw, secrets);
                 if (cancelHandle != null && cancelHandle.IsCanceled)
                     return new AdapterResult { Ok = false, ErrorCode = "canceled", ErrorMessage = "Preparation canceled", Recoverable = true, Stderr = stderr };

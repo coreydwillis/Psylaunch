@@ -28,52 +28,205 @@ namespace Psylaunch.Shell
             return Directory.GetCurrentDirectory();
         }
 
-        static int RunHeadlessPlay(RuntimeSession session, GameAdapterRunner runner, bool dryRun, string planOut, Action onLaunched = null)
+        static Dictionary<string, object> InviteToPayload(PsyNetInvite inv)
         {
-            var plan = session.AssembleLaunchPlan(runner);
-            var argsObj = new List<object>();
-            foreach (var a in plan.Args) argsObj.Add(a);
-            var envObj = new Dictionary<string, object>(StringComparer.Ordinal);
-            foreach (var kv in plan.Env) envObj[kv.Key] = kv.Value;
-            var warnObj = new List<object>();
-            foreach (var w in plan.PreflightWarnings) warnObj.Add(w);
-            var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+            if (inv == null) return null;
+            return new Dictionary<string, object>(StringComparer.Ordinal)
             {
-                { "executable", plan.Executable },
-                { "args", argsObj },
-                { "cwd", plan.Cwd },
-                { "env", envObj },
-                { "preflightWarnings", warnObj },
+                { "scheme", inv.Scheme ?? "" },
+                { "server", inv.Server ?? "" },
+                { "code", inv.Code ?? "" },
+                { "fingerprint", inv.Fingerprint ?? "" },
             };
-            if (!string.IsNullOrEmpty(planOut))
-                AtomicFiles.WriteText(planOut, MiniJson.Write(payload, true));
-            if (dryRun) return 0;
+        }
 
-            foreach (var warning in plan.PreflightWarnings)
-                Console.Error.WriteLine("Warning: " + warning);
-
-            string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
-            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return 1;
-            var psi = new ProcessStartInfo(exe)
+        static bool WriteHeadlessSessionIfNeeded(RuntimeSession session, string launchMode, IDictionary<string, object> invite)
+        {
+            object mpObj;
+            var mp = session.Manifest.Capabilities != null && session.Manifest.Capabilities.TryGetValue("multiplayer", out mpObj)
+                ? mpObj as IDictionary<string, object> : null;
+            object enObj;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return false;
+            if (launchMode != "multiplayer_host" && launchMode != "multiplayer_join") return false;
+            object gidObj, pvObj;
+            string gameId = mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string ? (string)gidObj : session.Manifest.ProductId;
+            long proto = mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj)
+                ? Convert.ToInt64(pvObj, CultureInfo.InvariantCulture) : 1L;
+            var doc = new Dictionary<string, object>(StringComparer.Ordinal)
             {
-                WorkingDirectory = plan.Cwd,
-                UseShellExecute = false,
-                Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
+                { "gameId", gameId },
+                { "protocolVersion", proto },
+                { "role", launchMode == "multiplayer_host" ? "host" : "join" },
+                { "createdAtUnix", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds },
             };
-            foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
-            if (!plan.Env.ContainsKey("PSYLAUNCH_DATA_DIR"))
-                psi.EnvironmentVariables["PSYLAUNCH_DATA_DIR"] = session.DataDir;
-            if (!plan.Env.ContainsKey("PSYNET_SESSION_PATH"))
-                psi.EnvironmentVariables["PSYNET_SESSION_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.SessionFilename);
-            if (!plan.Env.ContainsKey("PSYNET_STATUS_PATH"))
-                psi.EnvironmentVariables["PSYNET_STATUS_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.StatusFilename);
-            foreach (var kv in plan.SecretEnv) psi.EnvironmentVariables[kv.Key] = kv.Value;
-            using (var proc = Process.Start(psi))
+            if (invite != null)
             {
-                if (proc == null) return 1;
-                if (onLaunched != null) onLaunched();
-                proc.WaitForExit();
-                return proc.ExitCode;
+                object sv, cd, fp;
+                if (invite.TryGetValue("server", out sv) && sv is string && ((string)sv).Length > 0) doc["server"] = sv;
+                if (invite.TryGetValue("code", out cd) && cd is string && ((string)cd).Length > 0) doc["roomCode"] = cd;
+                if (invite.TryGetValue("fingerprint", out fp) && fp is string && ((string)fp).Length > 0) doc["fingerprint"] = fp;
+            }
+            PsyNetFiles.WriteSession(session.DataDir, doc);
+            return true;
+        }
+
+        static int RunHeadlessPlay(
+            RuntimeSession session,
+            GameAdapterRunner runner,
+            bool dryRun,
+            string planOut,
+            Action onLaunched = null,
+            string launchMode = "default",
+            IDictionary<string, object> invite = null,
+            bool isDemo = false,
+            LauncherLogger logger = null)
+        {
+            FileStream playLock = null;
+            bool wroteSession = false;
+            try
+            {
+                if (!dryRun)
+                {
+                    playLock = RunningGameTracker.TryAcquirePlayInstanceLock(session.DataDir);
+                    if (playLock == null || RunningGameTracker.IsGameRunningExternally(session.DataDir, session.GameDir, session.Manifest, runner, isDemo))
+                    {
+                        if (logger != null) logger.Info("launcher.play.already_running");
+                        Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.already_running"));
+                        return 0;
+                    }
+                    if (runner != null && PreparationCoordinator.NeedsPreLaunchPrepare(session.Manifest, session.DataDir, session.GameDir))
+                    {
+                        Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.rebuilding"));
+                        var coord = new PreparationCoordinator(session.DataDir, session.GameDir);
+                        var prepPayload = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "reason", "pre_launch" },
+                            { "launchMode", launchMode },
+                        };
+                        var prep = coord.Run(runner, session.AllSettingsSnapshot(false), prepPayload, session.CollectSecretValues());
+                        if (!prep.Ok)
+                        {
+                            Console.Error.WriteLine(!string.IsNullOrEmpty(prep.ErrorMessage) ? prep.ErrorMessage : ManifestLoader.UiText(session.Manifest.UiStrings, "ui.prep.failed"));
+                            return 1;
+                        }
+                        PreparationCoordinator.RecordPreLaunchStamp(session.Manifest, session.DataDir, session.GameDir);
+                        object refObj;
+                        if (prep.Result != null && prep.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool && (bool)refObj)
+                            session.ReloadAllStores();
+                    }
+                }
+
+                var plan = session.AssembleLaunchPlan(runner, launchMode, invite);
+                var argsObj = new List<object>();
+                foreach (var a in plan.Args) argsObj.Add(a);
+                var envObj = new Dictionary<string, object>(StringComparer.Ordinal);
+                foreach (var kv in plan.Env) envObj[kv.Key] = kv.Value;
+                var warnObj = new List<object>();
+                foreach (var w in plan.PreflightWarnings) warnObj.Add(w);
+                var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "executable", plan.Executable },
+                    { "args", argsObj },
+                    { "cwd", plan.Cwd },
+                    { "env", envObj },
+                    { "preflightWarnings", warnObj },
+                };
+                if (plan.UnsetEnv != null && plan.UnsetEnv.Count > 0)
+                {
+                    var unsetList = new List<object>();
+                    foreach (var u in plan.UnsetEnv) unsetList.Add(u);
+                    payload["unsetEnv"] = unsetList;
+                }
+                if (plan.Gamescope != null)
+                    payload["gamescope"] = plan.Gamescope;
+                if (!string.IsNullOrEmpty(planOut))
+                    AtomicFiles.WriteText(planOut, MiniJson.Write(payload, true));
+                if (dryRun) return 0;
+
+                foreach (var warning in plan.PreflightWarnings)
+                    Console.Error.WriteLine("Warning: " + warning);
+
+                string exe = GameAdapterRunner.ResolveLaunchExecutable(plan.Executable, plan.Cwd);
+                if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+                {
+                    Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.exe_not_found", new KeyValuePair<string, string>("executable", plan.Executable)));
+                    return 1;
+                }
+                var psi = new ProcessStartInfo(exe)
+                {
+                    WorkingDirectory = plan.Cwd,
+                    UseShellExecute = false,
+                    Arguments = GameAdapterRunner.JoinQuotedArgs(plan.Args),
+                };
+                if (plan.UnsetEnv != null)
+                {
+                    foreach (var key in plan.UnsetEnv)
+                        if (psi.EnvironmentVariables.ContainsKey(key)) psi.EnvironmentVariables.Remove(key);
+                }
+                foreach (var kv in plan.Env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+                if (!plan.Env.ContainsKey("PSYLAUNCH_DATA_DIR"))
+                    psi.EnvironmentVariables["PSYLAUNCH_DATA_DIR"] = session.DataDir;
+                if (!plan.Env.ContainsKey("PSYNET_SESSION_PATH"))
+                    psi.EnvironmentVariables["PSYNET_SESSION_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.SessionFilename);
+                if (!plan.Env.ContainsKey("PSYNET_STATUS_PATH"))
+                    psi.EnvironmentVariables["PSYNET_STATUS_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.StatusFilename);
+                foreach (var kv in plan.SecretEnv) psi.EnvironmentVariables[kv.Key] = kv.Value;
+                wroteSession = WriteHeadlessSessionIfNeeded(session, launchMode, invite);
+                var sw = Stopwatch.StartNew();
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null) return 1;
+                    RunningGameTracker.RecordGameStarted(session.DataDir, proc.Id, exe);
+                    if (onLaunched != null) onLaunched();
+                    if (runner != null)
+                    {
+                        var lPayload = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "pid", (long)proc.Id },
+                            { "launchMode", launchMode },
+                            { "executable", exe },
+                        };
+                        runner.InvokeOptional("on_game_launched", session.GameDir, session.DataDir, session.AllSettingsSnapshot(false), lPayload, session.CollectSecretValues(), null);
+                    }
+                    proc.WaitForExit();
+                    RunningGameTracker.ClearGameRecord(session.DataDir, proc.Id);
+                    int exitCode = proc.ExitCode;
+                    long durationMs = sw.ElapsedMilliseconds;
+                    bool suppress = false;
+                    string failureMsg = "";
+                    if (runner != null)
+                    {
+                        var ePayload = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "pid", (long)proc.Id },
+                            { "exitCode", (long)exitCode },
+                            { "launchMode", launchMode },
+                            { "durationMs", durationMs },
+                        };
+                        var exitRes = runner.InvokeOptional("on_game_exited", session.GameDir, session.DataDir, session.AllSettingsSnapshot(false), ePayload, session.CollectSecretValues(), null);
+                        if (exitRes != null && exitRes.Ok && exitRes.Result != null)
+                        {
+                            object supObj, fmObj;
+                            if (exitRes.Result.TryGetValue("suppressExitWarning", out supObj) && supObj is bool)
+                                suppress = (bool)supObj;
+                            if (exitRes.Result.TryGetValue("failureMessage", out fmObj) && fmObj is string)
+                                failureMsg = ((string)fmObj).Trim();
+                        }
+                    }
+                    if (!suppress)
+                    {
+                        if (failureMsg.Length > 0)
+                            Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.exited_failed", new KeyValuePair<string, string>("reason", failureMsg)));
+                        else if (exitCode != 0)
+                            Console.Error.WriteLine(ManifestLoader.UiText(session.Manifest.UiStrings, "ui.launch.exited_nonzero", new KeyValuePair<string, string>("code", exitCode.ToString(CultureInfo.InvariantCulture))));
+                    }
+                    return exitCode;
+                }
+            }
+            finally
+            {
+                if (wroteSession) { try { PsyNetFiles.DeleteSession(session.DataDir); } catch { } }
+                if (playLock != null) playLock.Dispose();
             }
         }
 
@@ -104,6 +257,8 @@ namespace Psylaunch.Shell
             float? scaleOverride = null;
             bool play = false;
             bool dryRun = false;
+            bool hostMode = false;
+            string launchModeArg = null;
             string planOut = null;
             string dumpPath = null;
             string snapDir = null;
@@ -134,6 +289,8 @@ namespace Psylaunch.Shell
                 }
                 else if (a == "--play") play = true;
                 else if (a == "--dry-run") dryRun = true;
+                else if (a == "--host") hostMode = true;
+                else if (a == "--launch-mode" && i + 1 < args.Length) launchModeArg = args[++i];
                 else if (a == "--launch-plan-out" && i + 1 < args.Length) planOut = args[++i];
                 else if (a == "--dump-ui-tree" && i + 1 < args.Length) dumpPath = args[++i];
                 else if (a == "--snapshot" && i + 1 < args.Length) snapDir = args[++i];
@@ -217,13 +374,30 @@ namespace Psylaunch.Shell
                     {
                         var cmd = new List<string>();
                         foreach (var c in (IList<object>)cmdObj) cmd.Add(c.ToString());
-                        object tObj;
+                        object tObj, hooksObj;
                         int timeoutMs = manifest.Adapter.TryGetValue("timeoutMs", out tObj) && MiniJson.IsNumber(tObj)
                             ? Convert.ToInt32(tObj, CultureInfo.InvariantCulture) : 15000;
+                        List<string> supportedHooks = null;
+                        if (manifest.Adapter.TryGetValue("hooks", out hooksObj) && hooksObj is IList<object>)
+                        {
+                            supportedHooks = new List<string>();
+                            foreach (var h in (IList<object>)hooksObj)
+                                if (h is string && ((string)h).Length > 0) supportedHooks.Add((string)h);
+                        }
                         if (cmd.Count > 0)
-                            runner = new GameAdapterRunner(cmd, manifest.ManifestDir, manifest.Platform, manifest.Environment, timeoutMs);
+                            runner = new GameAdapterRunner(cmd, manifest.ManifestDir, manifest.Platform, manifest.Environment, timeoutMs, supportedHooks);
                     }
                 }
+
+                object uObj;
+                string scheme = (manifest.Product != null && manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
+                string[] allowedSchemes = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
+                PsyNetInvite cliInvite = JoinIpc.ExtractInviteArg(args, allowedSchemes);
+                string launchMode;
+                if (!string.IsNullOrEmpty(launchModeArg)) launchMode = launchModeArg;
+                else if (hostMode) launchMode = "multiplayer_host";
+                else if (cliInvite != null) launchMode = "multiplayer_join";
+                else launchMode = "default";
 
                 bool nonInteractive = play || !string.IsNullOrEmpty(dumpPath) || !string.IsNullOrEmpty(snapDir);
                 string gameDir;
@@ -319,10 +493,16 @@ namespace Psylaunch.Shell
 
                 if (play)
                 {
-                    return RunHeadlessPlay(session, runner, dryRun, planOut, () =>
-                    {
-                        if (!isDemo) txManager.MarkStartupHealthy();
-                    });
+                    return RunHeadlessPlay(
+                        session,
+                        runner,
+                        dryRun,
+                        planOut,
+                        () => { if (!isDemo) txManager.MarkStartupHealthy(); },
+                        launchMode,
+                        InviteToPayload(cliInvite),
+                        isDemo,
+                        logger);
                 }
 
                 Application.EnableVisualStyles();
@@ -337,10 +517,6 @@ namespace Psylaunch.Shell
                     ? (string)appIdObj
                     : "io.github.coreydwillis.Psylaunch";
                 string pipeName = "psylaunch-ipc-" + appId;
-                object uObj;
-                string scheme = (manifest.Product != null && manifest.Product.TryGetValue("uriScheme", out uObj)) ? (uObj as string ?? string.Empty).Trim() : string.Empty;
-                string[] allowedSchemes = string.IsNullOrEmpty(scheme) ? null : new[] { scheme };
-                PsyNetInvite cliInvite = JoinIpc.ExtractInviteArg(args, allowedSchemes);
 
                 System.Threading.Mutex instanceMutex = null;
                 bool createdNew = true;
@@ -390,7 +566,7 @@ namespace Psylaunch.Shell
 
                 try
                 {
-                    using (var form = new LauncherForm(session, runner, effectiveTheme))
+                    using (var form = new LauncherForm(session, runner, effectiveTheme, isDemo))
                     {
                         if (!string.IsNullOrEmpty(dumpPath))
                         {
@@ -453,11 +629,14 @@ namespace Psylaunch.Shell
                             form.Shown += (s, e) =>
                             {
                                 txManager.MarkStartupHealthy();
+                                form.CheckExternalGameOnStartup();
                                 form.StartBackgroundDiscoveryIfNeeded();
                                 form.CheckUpdatesOnStartupIfNeeded();
                                 form.StartDiscordListenerIfNeeded();
                                 form.StartPsyNetPollingIfNeeded();
-                                if (cliInvite != null)
+                                if (hostMode || launchMode == "multiplayer_host")
+                                    form.ShowPage("hosting");
+                                else if (cliInvite != null)
                                     form.HandleIncomingInvite(cliInvite);
                                 List<string> queued;
                                 lock (pipeLock)

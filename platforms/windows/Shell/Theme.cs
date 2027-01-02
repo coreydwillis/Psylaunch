@@ -444,12 +444,14 @@ namespace Psylaunch.Shell
         public static void RefreshControls(Control root)
         {
             if (root == null) return;
+#if !PSYLAUNCH_SETUP
             var card = root as RowCard;
             if (card != null)
             {
                 card.BackColor = Card;
                 if (card.SubPanel != null) card.SubPanel.BackColor = Card;
             }
+#endif
             var ftb = root as FluentTextBox;
             if (ftb != null)
             {
@@ -470,6 +472,7 @@ namespace Psylaunch.Shell
             {
                 root.BackColor = InfoBack;
             }
+#if !PSYLAUNCH_SETUP
             else if (root is Panel && !(root is RowCard))
             {
                 // Panels whose colors were set explicitly at creation (Window/Card/Divider)
@@ -480,6 +483,13 @@ namespace Psylaunch.Shell
                 var sp = root as ScrollableControl;
                 if (sp != null && sp.AutoScroll) StyleScrollbars(root);
             }
+#else
+            else if (root is Panel)
+            {
+                var sp = root as ScrollableControl;
+                if (sp != null && sp.AutoScroll) StyleScrollbars(root);
+            }
+#endif
             foreach (Control child in root.Controls)
                 RefreshControls(child);
         }

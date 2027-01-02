@@ -165,4 +165,62 @@ public final class PreparationCoordinator {
             return PreparationResult(ok: false, canceled: cancelHandle.isCancelled, errorMessage: error.localizedDescription, result: [:], logText: currentLog(extraSecrets: secrets))
         }
     }
+
+    private static func resolvePreLaunchState(manifest: ResolvedManifest, dataDir: URL, gameDir: URL?) -> (enabled: Bool, stampURL: URL?, fingerprint: String) {
+        guard let recomp = manifest.capabilities["recomp"] as? [String: Any],
+              JsonValues.asBool(recomp["enabled"]) == true,
+              JsonValues.asBool(recomp["prepareBeforeLaunch"]) == true else {
+            return (false, nil, "")
+        }
+        var entries: [[Any]] = []
+        if let watch = recomp["watchFiles"] as? [String] {
+            for rawRel in watch {
+                let rel = rawRel.trimmingCharacters(in: .whitespacesAndNewlines)
+                if rel.isEmpty { continue }
+                var foundURL: URL? = nil
+                for base in [gameDir, manifest.manifestDir].compactMap({ $0 }) {
+                    if let cand = try? ManifestLoader.resolveSafePath(baseDir: base, relPath: rel, fieldName: "recomp.watchFiles"),
+                       FileManager.default.fileExists(atPath: cand.path) {
+                        foundURL = cand
+                        break
+                    }
+                }
+                if let foundURL,
+                   let attrs = try? FileManager.default.attributesOfItem(atPath: foundURL.path) {
+                    let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                    let mtime = Int64((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+                    entries.append([rel, true, size, mtime])
+                } else {
+                    entries.append([rel, false, Int64(0), Int64(0)])
+                }
+            }
+        }
+        let fpObj: [String: Any] = ["version": manifest.productVersion, "watch": entries]
+        let fpData = (try? JSONSerialization.data(withJSONObject: fpObj, options: [.sortedKeys])) ?? Data()
+        let fpText = String(decoding: fpData, as: UTF8.self)
+        var stampURL: URL? = nil
+        if let stampRel = (recomp["stampFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !stampRel.isEmpty {
+            stampURL = try? ManifestLoader.resolveSafePath(baseDir: dataDir, relPath: stampRel, fieldName: "recomp.stampFile")
+        }
+        return (true, stampURL, fpText)
+    }
+
+    public static func needsPreLaunchPrepare(manifest: ResolvedManifest, dataDir: URL, gameDir: URL?) -> Bool {
+        let state = resolvePreLaunchState(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+        guard state.enabled else { return false }
+        guard let stampURL = state.stampURL else { return true }
+        guard let saved = try? String(contentsOf: stampURL, encoding: .utf8) else { return true }
+        return saved.trimmingCharacters(in: .whitespacesAndNewlines) != state.fingerprint
+    }
+
+    public static func recordPreLaunchStamp(manifest: ResolvedManifest, dataDir: URL, gameDir: URL?) {
+        let state = resolvePreLaunchState(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+        guard state.enabled, let stampURL = state.stampURL else { return }
+        do {
+            try FileManager.default.createDirectory(at: stampURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (state.fingerprint + "\n").write(to: stampURL, atomically: true, encoding: .utf8)
+        } catch {
+            // Best-effort stamp update.
+        }
+    }
 }

@@ -98,6 +98,8 @@ namespace Psylaunch.Shell
         readonly bool _allowCancel;
         readonly bool _allowHide;
         readonly Action<PreparationCompletion> _onCompleted;
+        readonly bool _autoCloseOnSuccess;
+        readonly Action _onSuccess;
         bool _finished;
 
         internal string StepText { get { return _stepLbl.Text; } }
@@ -145,7 +147,10 @@ namespace Psylaunch.Shell
             ResolvedManifest manifest = null,
             bool allowCancel = true,
             bool allowHide = true,
-            Action<PreparationCompletion> onCompleted = null)
+            Action<PreparationCompletion> onCompleted = null,
+            IDictionary<string, object> payload = null,
+            bool autoCloseOnSuccess = false,
+            Action onSuccess = null)
         {
             _coord = coord;
             _dataDir = dataDir;
@@ -156,6 +161,8 @@ namespace Psylaunch.Shell
             _allowCancel = allowCancel;
             _allowHide = allowHide;
             _onCompleted = onCompleted;
+            _autoCloseOnSuccess = autoCloseOnSuccess;
+            _onSuccess = onSuccess;
 
             Text = Ui("ui.prep.title");
             BackColor = Theme.Window;
@@ -235,7 +242,7 @@ namespace Psylaunch.Shell
             {
                 var worker = new Thread(() =>
                 {
-                    var res = _coord.Run(runner, settings, null, _secrets, null, (frac, msg, step) =>
+                    var res = _coord.Run(runner, settings, payload, _secrets, null, (frac, msg, step) =>
                     {
                         if (IsDisposed || !IsHandleCreated) return;
                         try
@@ -271,7 +278,13 @@ namespace Psylaunch.Shell
                                 string statusText = comp.InvalidGameDir
                                     ? Ui("ui.prep.invalid_game_dir")
                                     : (!string.IsNullOrEmpty(comp.Message) ? comp.Message : Ui("ui.home.status.ready"));
-                                if (!string.IsNullOrEmpty(comp.Message) || comp.InvalidGameDir)
+                                if (_autoCloseOnSuccess && !comp.InvalidGameDir)
+                                {
+                                    if (_onStatus != null) _onStatus(statusText);
+                                    Close();
+                                    if (_onSuccess != null) _onSuccess();
+                                }
+                                else if (!string.IsNullOrEmpty(comp.Message) || comp.InvalidGameDir)
                                 {
                                     _stepLbl.Text = Ui("ui.prep.complete");
                                     _msgLbl.Text = statusText;
@@ -280,11 +293,13 @@ namespace Psylaunch.Shell
                                     _btnCancel.Enabled = true;
                                     if (!Visible) Show();
                                     if (_onStatus != null) _onStatus(statusText);
+                                    if (!comp.InvalidGameDir && _onSuccess != null) _onSuccess();
                                 }
                                 else
                                 {
                                     if (_onStatus != null) _onStatus(statusText);
                                     Close();
+                                    if (_onSuccess != null) _onSuccess();
                                 }
                             }
                             else if (res.Canceled)

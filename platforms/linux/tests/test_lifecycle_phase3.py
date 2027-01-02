@@ -452,7 +452,7 @@ class Phase3LifecycleTests(unittest.TestCase):
             self.assertEqual(mgr.on_startup_check(), "verifying")
             from psylaunch_core import LaunchPlan
             orig_assemble = reloaded.assemble_launch_plan
-            reloaded.assemble_launch_plan = lambda _r=None: LaunchPlan(  # type: ignore[method-assign]
+            reloaded.assemble_launch_plan = lambda _r=None, **_kw: LaunchPlan(  # type: ignore[method-assign]
                 executable="/bin/sh",
                 args=["-c", "exit 3"],
                 cwd=str(game_dir),

@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 PROTOCOL_VERSION = 1
 SENSITIVE_KEY_PARTS = ("password", "token", "secret", "api_key", "authorization")
+_UNSUPPORTED_HOOK_CODES = frozenset({"unknown_hook", "unsupported_hook", "not_implemented"})
 
 
 class AdapterError(RuntimeError):
@@ -24,6 +27,41 @@ def redact_text(text: str, extra_secrets: list[str] | None = None) -> str:
         if secret:
             out = out.replace(secret, "[REDACTED]")
     return out
+
+
+def terminate_process_tree(proc: subprocess.Popen[Any], grace_sec: float = 0.3) -> None:
+    """Terminate an adapter process and its full POSIX process group with SIGKILL fallback."""
+    if proc.poll() is not None:
+        return
+    if os.name == "posix" and proc.pid > 0:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                return
+        try:
+            proc.wait(timeout=max(0.05, grace_sec))
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=max(0.05, grace_sec))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    except OSError:
+        pass
 
 
 @dataclass(frozen=True)
@@ -44,6 +82,8 @@ class LaunchPlan:
     env: dict[str, str] = field(default_factory=dict)
     preflight_warnings: list[str] = field(default_factory=list)
     secret_env: dict[str, str] = field(default_factory=dict)
+    unset_env: list[str] = field(default_factory=list)
+    gamescope: dict[str, Any] | None = None
 
 
 class GameAdapterRunner:
@@ -56,6 +96,7 @@ class GameAdapterRunner:
         platform: str = "linux",
         environment: str = "native",
         timeout_ms: int = 15000,
+        supported_hooks: Iterable[str] | None = None,
     ) -> None:
         if not command:
             raise ValueError("Adapter command must be non-empty")
@@ -64,6 +105,11 @@ class GameAdapterRunner:
         self.platform = platform
         self.environment = environment
         self.timeout_ms = timeout_ms
+        self.supported_hooks: frozenset[str] | None = (
+            frozenset(str(h) for h in supported_hooks) if supported_hooks is not None else None
+        )
+        self._unsupported_hooks: set[str] = set()
+        self._hooks_lock = threading.Lock()
 
     def _resolved_command(self, hook: str) -> list[str]:
         cmd = list(self.command)
@@ -93,6 +139,40 @@ class GameAdapterRunner:
         }
         return json.dumps(req)
 
+    def invoke_optional(
+        self,
+        hook: str,
+        *,
+        game_dir: str | None = None,
+        data_dir: str = "",
+        settings: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+        secrets: list[str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> AdapterResult | None:
+        if self.supported_hooks is not None and hook not in self.supported_hooks:
+            return None
+        with self._hooks_lock:
+            if hook in self._unsupported_hooks:
+                return None
+        try:
+            res = self.invoke(
+                hook,
+                game_dir=game_dir,
+                data_dir=data_dir,
+                settings=settings,
+                payload=payload,
+                secrets=secrets,
+                timeout_ms=timeout_ms,
+            )
+        except AdapterError:
+            return None
+        if not res.ok and res.error_code in _UNSUPPORTED_HOOK_CODES:
+            with self._hooks_lock:
+                self._unsupported_hooks.add(hook)
+            return None
+        return res
+
     def invoke(
         self,
         hook: str,
@@ -108,27 +188,39 @@ class GameAdapterRunner:
         body = self._build_request(hook, game_dir, data_dir, settings, payload)
         limit_sec = (self.timeout_ms if timeout_ms is None else timeout_ms) / 1000.0
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
-                input=body,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                capture_output=True,
                 cwd=str(self.manifest_dir),
                 shell=False,
-                timeout=limit_sec,
+                start_new_session=(os.name == "posix"),
             )
-        except subprocess.TimeoutExpired as exc:
-            raise AdapterError(f"Game adapter hook {hook!r} timed out after {limit_sec:.2f}s") from exc
         except OSError as exc:
             raise AdapterError(f"Failed to start game adapter for {hook!r}: {redact_text(str(exc), secrets)}") from exc
 
-        safe_stderr = redact_text(proc.stderr or "", secrets)
+        try:
+            stdout, stderr = proc.communicate(input=body, timeout=limit_sec)
+        except subprocess.TimeoutExpired as exc:
+            terminate_process_tree(proc)
+            try:
+                proc.communicate(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            raise AdapterError(f"Game adapter hook {hook!r} timed out after {limit_sec:.2f}s") from exc
+        except OSError as exc:
+            terminate_process_tree(proc)
+            raise AdapterError(f"Failed communicating with game adapter for {hook!r}: {redact_text(str(exc), secrets)}") from exc
+
+        safe_stderr = redact_text(stderr or "", secrets)
         if proc.returncode != 0:
             raise AdapterError(
                 f"Game adapter hook {hook!r} exited with code {proc.returncode}: {safe_stderr.strip()}"
             )
         try:
-            envelope = json.loads(proc.stdout)
+            envelope = json.loads(stdout)
         except json.JSONDecodeError as exc:
             raise AdapterError(f"Game adapter hook {hook!r} returned invalid JSON: {exc}") from exc
         if not isinstance(envelope, dict):
@@ -164,6 +256,7 @@ class GameAdapterRunner:
                 text=True,
                 cwd=str(self.manifest_dir),
                 shell=False,
+                start_new_session=(os.name == "posix"),
             )
         except OSError as exc:
             raise AdapterError(f"Failed to start game adapter for 'prepare_install': {redact_text(str(exc), secrets)}") from exc
@@ -184,21 +277,14 @@ class GameAdapterRunner:
         def _kill_on_timeout() -> None:
             nonlocal timed_out
             timed_out = True
-            proc.kill()
+            terminate_process_tree(proc)
 
         def _watch_cancel() -> None:
             nonlocal canceled
             while not stop_watch.is_set():
                 if cancel_event is not None and cancel_event.is_set():
                     canceled = True
-                    try:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=0.3)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                    except OSError:
-                        pass
+                    terminate_process_tree(proc)
                     return
                 stop_watch.wait(0.05)
 
@@ -218,7 +304,7 @@ class GameAdapterRunner:
                 for line in proc.stdout:
                     if cancel_event is not None and cancel_event.is_set():
                         canceled = True
-                        proc.kill()
+                        terminate_process_tree(proc)
                         break
                     line = line.strip()
                     if not line:
@@ -237,15 +323,12 @@ class GameAdapterRunner:
                         done_event = event
             proc.wait()
         except json.JSONDecodeError as exc:
-            if canceled or (cancel_event is not None and cancel_event.is_set()):
-                proc.kill()
-                proc.wait()
-            else:
-                proc.kill()
-                proc.wait()
+            terminate_process_tree(proc)
+            proc.wait()
+            if not (canceled or (cancel_event is not None and cancel_event.is_set())):
                 raise AdapterError(f"prepare_install emitted invalid NDJSON: {exc}") from exc
         except AdapterError:
-            proc.kill()
+            terminate_process_tree(proc)
             proc.wait()
             raise
         finally:

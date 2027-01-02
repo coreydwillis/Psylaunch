@@ -46,6 +46,12 @@ private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate {
             completionHandler(nil)
             return
         }
+        if !SelfUpdater.isGitHubAPIURL(nextURL) {
+            var sanitized = request
+            sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+            completionHandler(sanitized)
+            return
+        }
         completionHandler(request)
     }
 }
@@ -275,15 +281,86 @@ public enum SelfUpdater {
         return outData ?? Data()
     }
 
+    public static func isGitHubAPIURL(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(), scheme == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        if let port = url.port, port != 443 {
+            return false
+        }
+        return host == "api.github.com"
+    }
+
+    public static func resolveGitHubToken(
+        env: [String: String]? = nil,
+        ghTokenRunner: (() -> String?)? = nil
+    ) -> String? {
+        let source = env ?? ProcessInfo.processInfo.environment
+        for key in ["PSYLAUNCH_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+            if let raw = source[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty,
+               !raw.contains("\n"),
+               !raw.contains("\r") {
+                return raw
+            }
+        }
+        if let runner = ghTokenRunner {
+            if let raw = runner()?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty,
+               !raw.contains("\n"),
+               !raw.contains("\r") {
+                return raw
+            }
+            return nil
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["gh", "auth", "token"]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let deadline = Date().addingTimeInterval(2.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return nil
+        }
+        guard proc.terminationStatus == 0 else { return nil }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        guard let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.contains("\n"),
+              !raw.contains("\r") else {
+            return nil
+        }
+        return raw
+    }
+
     public static func checkForUpdates(
         repository: String,
         currentTag: String,
         assetPrefix: String = "",
         includePrereleases: Bool = false,
-        fetcher: ((String, [String: String]) throws -> (Data, String))? = nil
+        fetcher: ((String, [String: String]) throws -> (Data, String))? = nil,
+        env: [String: String]? = nil,
+        ghTokenRunner: (() -> String?)? = nil
     ) throws -> ReleaseUpdate? {
         let url = "https://api.github.com/repos/\(repository)/releases?per_page=15"
-        let headers = ["User-Agent": "Psylaunch-Updater/1.0", "Accept": "application/vnd.github+json"]
+        var headers = ["User-Agent": "Psylaunch-Updater/1.0", "Accept": "application/vnd.github+json"]
+        if let token = resolveGitHubToken(env: env, ghTokenRunner: ghTokenRunner), isGitHubAPIURL(url) {
+            headers["Authorization"] = "Bearer \(token)"
+        }
         let data = try fetchTrustedData(url: url, headers: headers, fetcher: fetcher)
         guard let list = (try JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
             return nil

@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import platform
 import re
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -157,7 +159,14 @@ def generate_problem_report(
     else:
         lines.append("None")
 
-    for rel in log_files:
+    seen_logs = {rel.lower() for rel in log_files}
+    effective_logs = list(log_files)
+    for builtin_log in ("launcher.log", "crash.log"):
+        if builtin_log not in seen_logs and (data_dir / builtin_log).is_file():
+            seen_logs.add(builtin_log)
+            effective_logs.append(builtin_log)
+
+    for rel in effective_logs:
         try:
             candidate = resolve_safe_path(data_dir, rel, "problemReport.logFiles")
         except Exception:
@@ -183,3 +192,90 @@ def write_problem_report(dest_path: Path, report_text: str) -> Path:
     tmp.write_text(report_text, encoding="utf-8")
     os.replace(tmp, dest_path)
     return dest_path
+
+
+class LauncherLogger:
+    """Thread-safe, redacted, size-rotating logger writing launcher.log and crash.log in data_dir."""
+
+    DEFAULT_MAX_BYTES = 512 * 1024
+
+    def __init__(
+        self,
+        data_dir: Path | str,
+        game_dir: Path | str | None = None,
+        *,
+        home_dir: Path | str | None = None,
+        extra_secrets: list[str] | None = None,
+        custom_patterns: list[str] | None = None,
+        max_bytes: int = DEFAULT_MAX_BYTES,
+    ) -> None:
+        self.data_dir = Path(data_dir).resolve()
+        self._game_dir = str(game_dir) if game_dir else ""
+        self._home_dir = str(home_dir or Path.home())
+        self._extra_secrets = list(extra_secrets or [])
+        self._custom_patterns = list(custom_patterns or [])
+        self._max_bytes = max(1024, int(max_bytes))
+        self._lock = threading.Lock()
+
+    @property
+    def log_path(self) -> Path:
+        return self.data_dir / "launcher.log"
+
+    @property
+    def crash_log_path(self) -> Path:
+        return self.data_dir / "crash.log"
+
+    def set_context(self, game_dir: Path | str | None, extra_secrets: list[str] | None = None) -> None:
+        with self._lock:
+            self._game_dir = str(game_dir) if game_dir else ""
+            if extra_secrets is not None:
+                self._extra_secrets = list(extra_secrets)
+
+    def info(self, message: str) -> None:
+        self.log("INFO", message)
+
+    def warn(self, message: str) -> None:
+        self.log("WARN", message)
+
+    def error(self, message: str) -> None:
+        self.log("ERROR", message)
+
+    def log(self, level: str, message: str) -> None:
+        self._write_entry(self.log_path, level, message)
+
+    def log_crash(self, context: str, detail: str) -> None:
+        body = f"{context}\n{detail}" if context else (detail or "")
+        self._write_entry(self.crash_log_path, "FATAL", body)
+        first = next((ln for ln in (detail or "").splitlines() if ln.strip()), "")
+        self._write_entry(self.log_path, "ERROR", f"Unhandled crash ({context or 'unknown'}): {first}")
+
+    def _rotate_if_needed(self, path: Path) -> None:
+        try:
+            if path.is_file() and path.stat().st_size >= self._max_bytes:
+                backup = path.with_name(path.name + ".1")
+                if backup.exists():
+                    backup.unlink(missing_ok=True)
+                os.replace(path, backup)
+        except OSError:
+            pass
+
+    def _write_entry(self, path: Path, level: str, message: str) -> None:
+        with self._lock:
+            try:
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                self._rotate_if_needed(path)
+                secrets = [*self._extra_secrets, *_collect_env_secrets()]
+                redacted = redact_report_text(
+                    message or "",
+                    home=self._home_dir,
+                    game_dir=self._game_dir,
+                    data_dir=str(self.data_dir),
+                    extra_secrets=secrets,
+                    custom_patterns=self._custom_patterns,
+                )
+                ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                line = f"{ts} [{(level or 'INFO').upper()}] {redacted.rstrip()}\n"
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+            except OSError:
+                pass

@@ -9,6 +9,7 @@ from .drivers import (
     RuntimeSession,
     apply_migrations,
     build_display_mode_choices,
+    default_update_channel,
     delete_psynet_session,
     format_psynet_status,
     read_psynet_session,
@@ -78,7 +79,7 @@ from .preparation import (
     cleanup_partial_outputs,
     resolve_preparation_completion,
 )
-from .problem_report import generate_problem_report, redact_report_text, write_problem_report
+from .problem_report import LauncherLogger, generate_problem_report, redact_report_text, write_problem_report
 from .search import SearchHit, search_settings, words
 from .ui_tree import build_ui_tree, detect_game_edition_status, format_control_value, synthesize_hosting_sections
 from .updater import (
@@ -91,10 +92,12 @@ from .updater import (
     compare_semver,
     detect_install_mode,
     fetch_trusted_bytes,
+    is_github_api_url,
     is_single_os_test_tag,
     is_trusted_github_url,
     parse_semver,
     parse_sha256_sums,
+    resolve_github_token,
     safe_extract_tar_archive,
     select_latest_release,
     select_platform_asset,
@@ -174,6 +177,7 @@ __all__ = [
     "InstallMode",
     "JsonStoreDriver",
     "LaunchPlan",
+    "LauncherLogger",
     "ManifestError",
     "PreparationCompletion",
     "PreparationCoordinator",
@@ -194,6 +198,7 @@ __all__ = [
     "cleanup_partial_outputs",
     "compare_semver",
     "default_gog_install_dir",
+    "default_update_channel",
     "delete_psynet_session",
     "detect_game_edition_status",
     "detect_install_mode",
@@ -206,6 +211,7 @@ __all__ = [
     "format_psynet_status",
     "generate_problem_report",
     "inspect_gog_installer",
+    "is_github_api_url",
     "is_portal_path",
     "is_single_os_test_tag",
     "is_trusted_github_url",
@@ -218,6 +224,7 @@ __all__ = [
     "redact_report_text",
     "redact_text",
     "resolve_chosen_game_dir",
+    "resolve_github_token",
     "resolve_launch_executable",
     "resolve_preparation_completion",
     "resolve_safe_path",

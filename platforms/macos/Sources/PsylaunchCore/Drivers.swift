@@ -370,8 +370,17 @@ public final class LauncherState {
     public private(set) var checkUpdatesOnStart: Bool = true
     public private(set) var lastUpdateCheckUtc: String = ""
 
-    public init(dataDir: URL) {
+    public static func defaultUpdateChannel(productVersion: String?) -> String {
+        let low = (productVersion ?? "").lowercased()
+        if low.contains("-alpha") || low.contains("-beta") || low.contains("-rc") {
+            return "prerelease"
+        }
+        return "stable"
+    }
+
+    public init(dataDir: URL, defaultUpdateChannel: String = "stable") {
         self.url = dataDir.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("launcher-state.json")
+        self.updateChannel = (defaultUpdateChannel == "prerelease") ? "prerelease" : "stable"
         load()
     }
 
@@ -589,7 +598,10 @@ public final class RuntimeSession {
         self.adapterRunner = adapterRunner
         self.useSystemDynamicChoices = useSystemDynamicChoices
         try FileManager.default.createDirectory(at: self.dataDir, withIntermediateDirectories: true)
-        self.launcherState = LauncherState(dataDir: self.dataDir)
+        self.launcherState = LauncherState(
+            dataDir: self.dataDir,
+            defaultUpdateChannel: LauncherState.defaultUpdateChannel(productVersion: manifest.productVersion)
+        )
 
         let schema = manifest.settingsSchema
         let storeRel = (schema["storeFile"] as? String) ?? "settings.json"
@@ -1344,7 +1356,12 @@ public final class RuntimeSession {
                     } else if ctrl.id == "language" {
                         try launcherState.setLanguage((defVal as? String) ?? "auto", save: save)
                     } else if ctrl.id == "update_channel" {
-                        try launcherState.setUpdateChannel((defVal as? String) ?? "stable", save: save)
+                        let fallbackChannel = LauncherState.defaultUpdateChannel(productVersion: manifest.productVersion)
+                        var targetChannel = (defVal as? String) ?? fallbackChannel
+                        if targetChannel == "stable" && fallbackChannel == "prerelease" {
+                            targetChannel = fallbackChannel
+                        }
+                        try launcherState.setUpdateChannel(targetChannel, save: save)
                     } else if ctrl.id == "check_updates_on_start" {
                         try launcherState.setCheckUpdatesOnStart(JsonValues.asBool(defVal) ?? true, save: save)
                     } else if let def = defVal {

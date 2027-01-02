@@ -368,15 +368,22 @@ def format_ini_value(value: Any, fmt: str = "string", scale: float = 1.0, *, inv
     return "" if value is None else str(value)
 
 
+def default_update_channel(product_version: str) -> str:
+    lowered = str(product_version or "").strip().lower()
+    if any(tag in lowered for tag in ("-alpha", "-beta", "-rc")):
+        return "prerelease"
+    return "stable"
+
+
 class LauncherState:
     """Launcher-owned state stored in launcher-state.json, separate from consumer settingsSchema."""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, default_update_channel: str = "stable") -> None:
         self.path = data_dir.resolve() / "launcher-state.json"
         self.game_dir: str = ""
         self.appearance: str = "system"
         self.language: str = "auto"
-        self.update_channel: str = "stable"
+        self.update_channel: str = default_update_channel if default_update_channel in ("stable", "prerelease") else "stable"
         self.check_updates_on_start: bool = True
         self.last_update_check_utc: str = ""
         self.load()
@@ -616,7 +623,10 @@ class RuntimeSession:
         self.use_system_dynamic_choices = use_system_dynamic_choices
         self._system_monitors: list[MonitorInfo] | None = None
         self._adapter_prompt_packs: list[ChoiceOption] | None = None
-        self.launcher_state = LauncherState(self.data_dir)
+        self.launcher_state = LauncherState(
+            self.data_dir,
+            default_update_channel=default_update_channel(manifest.product_version),
+        )
         schema = manifest.settings_schema
         store_rel = str(schema.get("storeFile") or "settings.json")
         store_path = resolve_safe_path(self.data_dir, store_rel, "settingsSchema.storeFile")
@@ -1366,7 +1376,11 @@ class RuntimeSession:
                     elif ctrl.id == "language":
                         self.launcher_state.set_language(str(def_val or "auto"), save=save)
                     elif ctrl.id == "update_channel":
-                        self.launcher_state.set_update_channel(str(def_val or "stable"), save=save)
+                        fallback_channel = default_update_channel(self.manifest.product_version)
+                        target_channel = str(def_val) if def_val in ("stable", "prerelease") else fallback_channel
+                        if def_val == "stable" and fallback_channel == "prerelease":
+                            target_channel = fallback_channel
+                        self.launcher_state.set_update_channel(target_channel, save=save)
                     elif ctrl.id == "check_updates_on_start":
                         self.launcher_state.set_check_updates_on_start(bool(True if def_val is None else def_val), save=save)
                     else:

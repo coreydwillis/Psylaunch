@@ -478,13 +478,21 @@ namespace Psylaunch
         public bool CheckUpdatesOnStart { get; private set; }
         public string LastUpdateCheckUtc { get; private set; }
 
-        public LauncherState(string dataDir)
+        public static string DefaultUpdateChannel(string productVersion)
+        {
+            string low = (productVersion ?? "").ToLowerInvariant();
+            if (low.Contains("-alpha") || low.Contains("-beta") || low.Contains("-rc"))
+                return "prerelease";
+            return "stable";
+        }
+
+        public LauncherState(string dataDir, string defaultUpdateChannel = "stable")
         {
             FilePath = Path.Combine(Path.GetFullPath(dataDir), "launcher-state.json");
             GameDir = "";
             Appearance = "system";
             Language = "auto";
-            UpdateChannel = "stable";
+            UpdateChannel = (defaultUpdateChannel == "prerelease") ? "prerelease" : "stable";
             CheckUpdatesOnStart = true;
             LastUpdateCheckUtc = "";
             Load();
@@ -797,7 +805,7 @@ namespace Psylaunch
             GameDir = Path.GetFullPath(gameDir);
             AdapterRunner = adapterRunner;
             UseSystemDynamicChoices = useSystemDynamicChoices;
-            State = new LauncherState(DataDir);
+            State = new LauncherState(DataDir, LauncherState.DefaultUpdateChannel(Manifest.ProductVersion));
 
             var schema = manifest.SettingsSchema;
             object storeObj;
@@ -1819,7 +1827,14 @@ namespace Psylaunch
                     {
                         if (ctrl.Id == "appearance") State.SetAppearance(defVal as string ?? "system", save);
                         else if (ctrl.Id == "language") State.SetLanguage(defVal as string ?? "auto", save);
-                        else if (ctrl.Id == "update_channel") State.SetUpdateChannel(defVal as string ?? "stable", save);
+                        else if (ctrl.Id == "update_channel")
+                        {
+                            var fallbackChannel = LauncherState.DefaultUpdateChannel(Manifest.ProductVersion);
+                            var targetChannel = defVal as string;
+                            if (string.IsNullOrEmpty(targetChannel) || (targetChannel == "stable" && fallbackChannel == "prerelease"))
+                                targetChannel = fallbackChannel;
+                            State.SetUpdateChannel(targetChannel, save);
+                        }
                         else if (ctrl.Id == "check_updates_on_start") State.SetCheckUpdatesOnStart(defVal is bool ? (bool)defVal : true, save);
                         else _memory[ctrl.Id] = MiniJson.DeepClone(defVal);
                         continue;

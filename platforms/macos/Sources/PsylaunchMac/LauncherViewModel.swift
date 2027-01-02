@@ -570,7 +570,8 @@ final class LauncherViewModel: ObservableObject {
             openGameFolder()
             return
         }
-        if builtinAction == "open_saves_folder" {
+        if builtinAction == "open_saves_folder" || builtinAction == "open_logs_folder" || builtinAction == "open_data_folder" {
+            try? FileManager.default.createDirectory(at: session.dataDir, withIntermediateDirectories: true)
             NSWorkspace.shared.open(session.dataDir)
             return
         }

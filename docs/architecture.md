@@ -130,7 +130,7 @@ Controls connect to game behavior in two ways (and any control may specify `bind
 - **`launcher_json`:** Schema-versioned JSON user store with declarative migrations between versions.
 - **`ini`:** Comment-preserving INI reader/writer supporting sectionless flat files (`section: ""`), `base: "game_dir"` or `"data_dir"`, boolean formats (`0`/`1`, `true`/`false`), `invert: true`, scaled numbers (`scaled_int`, `scaled_float`) and automatic mtime reload when in-game menus edit the same file.
 - **`launch_plan`:** Maps settings directly to CLI arguments or environment variables passed when launching the game.
-- **Built-in actions:** `action_row` supports `open_link` (with `linkKey` referencing an `https://` entry in `product.links`) alongside `open_game_folder`, `open_saves_folder`, `generate_problem_report` and `check_for_updates`.
+- **Built-in actions:** `action_row` supports `open_link` (with `linkKey` referencing an `https://` entry in `product.links`) alongside `open_game_folder`, `open_saves_folder`, `open_logs_folder`, `open_data_folder`, `generate_problem_report` and `check_for_updates`.
 
 ### JSON-over-stdio Game Adapter (approx. 15% custom game logic)
 
@@ -169,8 +169,8 @@ Following Brain Tumbler's landing-page hierarchy:
 - **Multi-Store Game Finder:** declarative locator rules searching native installs, Steam and GOG on Windows; Steam, CrossOver, Whisky, Heroic and Wine on macOS; Steam, Heroic, Lutris, Bottles and Wine prefixes on Linux (with Flatpak portal persistence for external drives).
 - **GOG Offline Backup Installer Extraction:** drag-and-drop and picker UI validating `setup_*.exe` and multi-part `.bin` files. Uses silent GOG unpacking on Windows and `innoextract`/`unar` on macOS and Linux into user-writable folders (`%LOCALAPPDATA%` / `~/Games`).
 - **First-Run Preparation / Recomp Modal:** standard progress dialog (*Hide*, *Cancel*, diagnostic log export) driven by streaming `prepare_install` events. Games can opt out of mid-run cancellation or hiding via `capabilities.installer.supportsCancel` / `supportsHide`, and terminal `done` events may return a validated `gameDir` (or `installedGameDir`), completion `message`, and `refreshSettings` flag.
-- **Transactional Self-Updater:** GitHub Releases client with strict HTTPS host allowlisting, `stable`/`prerelease` channels, filtering of single-OS CI test tags, SHA-256 verification and atomic install with startup-crash rollback across Windows, macOS (`/Applications` swap plus translocation guidance) and Linux (`~/.local` swap, with release-page fallback for `/usr` and managed Flatpaks).
-- **Redacted Problem Reports:** consistent diagnostic bundle stripping usernames, local home paths, IP addresses and secrets across all three OSes.
+- **Transactional Self-Updater:** GitHub Releases client with strict HTTPS host allowlisting, `stable`/`prerelease` channels (defaulting to `prerelease` when `product.version` includes `-alpha`, `-beta`, or `-rc`), optional `api.github.com`-scoped GitHub auth (`PSYLAUNCH_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`), filtering of single-OS CI test tags, SHA-256 verification and atomic install with startup-crash rollback across Windows, macOS (`/Applications` swap plus translocation guidance) and Linux (`~/.local` swap, with release-page fallback for `/usr` and managed Flatpaks).
+- **Redacted Logging & Problem Reports:** built-in rotating `launcher.log` and `crash.log` in `dataDir` with unhandled exception hooks (`open_logs_folder` / `open_data_folder` actions), plus a diagnostic bundle stripping usernames, local home paths, IP addresses and secrets across all three OSes.
 
 ## 8. Optional PsyNet Multiplayer Integration
 

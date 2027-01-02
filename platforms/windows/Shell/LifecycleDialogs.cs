@@ -42,13 +42,12 @@ namespace Psylaunch.Shell
             };
             int notesTop = title.Bottom + Theme.S(10);
             int notesH = Math.Max(Theme.S(100), ClientSize.Height - title.Bottom - Theme.S(76));
-            var notesCard = new RoundedPanel
+            var notesCard = new Panel
             {
-                Fill = Theme.Card,
-                Border = Theme.Border,
-                Radius = Theme.CardRadius,
+                BackColor = Theme.Window,
                 Bounds = new Rectangle(pad, notesTop, ClientSize.Width - pad * 2, notesH),
             };
+            notesCard.Paint += (s, e) => Theme.DrawSurface(e.Graphics, notesCard.ClientRectangle, Theme.ControlRadius, Theme.Card, Theme.CardStroke);
             var notes = new TextBox
             {
                 Multiline = true,

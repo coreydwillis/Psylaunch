@@ -692,6 +692,16 @@ class Phase3LifecycleTests(unittest.TestCase):
             self.assertEqual(tx_rb.take_failed_update_note(), "v1.0.0")
             self.assertIsNone(tx_rb.take_failed_update_note())
 
+            # 7. Safe asset filename validation
+            from psylaunch_core import is_safe_asset_name, safe_asset_download_path
+            for bad_name in ("../escape.tar.xz", "/abs.tar.xz", "a/b.tar.xz", "CON.exe", "bad.", "bad "):
+                self.assertFalse(is_safe_asset_name(bad_name), bad_name)
+                with self.assertRaises(ValueError):
+                    safe_asset_download_path(root / "updates", bad_name)
+            self.assertTrue(is_safe_asset_name("Psylaunch-linux-x64.tar.xz"))
+            safe_dl = safe_asset_download_path(root / "updates", "Psylaunch-linux-x64.tar.xz")
+            self.assertEqual(safe_dl.name, "Psylaunch-linux-x64.tar.xz")
+
 
 if __name__ == "__main__":
     unittest.main()

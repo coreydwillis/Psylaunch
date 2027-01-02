@@ -72,7 +72,7 @@ from psylaunch_core import (  # noqa: E402
     write_problem_report,
 )
 from psylaunch_core.manifest import ui_text  # noqa: E402
-from psylaunch_core.updater import ReleaseAsset, is_trusted_github_url, select_platform_asset, verify_and_download_asset  # noqa: E402
+from psylaunch_core.updater import ReleaseAsset, is_trusted_github_url, safe_asset_download_path, select_platform_asset, verify_and_download_asset  # noqa: E402
 from .controls import ControlBinding, LinuxPadPoller, RenderedControl, build_control_widget  # noqa: E402
 
 SHELL_CSS = b"""
@@ -1804,7 +1804,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
 
             if mode_name == "tar_swap" and asset is not None and self._install_path is not None:
                 install_dir = self._install_path
-                dl_path = self.session.data_dir / "updates" / asset.name
+                try:
+                    dl_path = safe_asset_download_path(self.session.data_dir / "updates", asset.name)
+                except ValueError as exc:
+                    _finish_err(str(exc))
+                    return
                 up_cap = self.manifest.capabilities.get("updater") or {}
                 max_bytes = int(up_cap.get("maxAssetBytes") or DEFAULT_MAX_ASSET_BYTES)
                 old_version = f"v{self.manifest.product_version}"

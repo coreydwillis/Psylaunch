@@ -458,10 +458,20 @@ final class LauncherViewModel: ObservableObject {
             let maxBytes = Int64(JsonValues.asInt(upCap?["maxAssetBytes"]) ?? Int(SelfUpdater.defaultMaxAssetBytes))
             let bundleId = (upCap?["bundleId"] as? String) ?? (Bundle.main.bundleIdentifier ?? "")
             let oldVersion = "v\(manifest.productVersion)"
+            let launchArgs = Array(CommandLine.arguments.dropFirst())
+            let dlURL: URL
+            do {
+                dlURL = try SelfUpdater.safeAssetDownloadURL(
+                    updatesDir: session.dataDir.appendingPathComponent("updates", isDirectory: true),
+                    assetName: asset.name
+                )
+            } catch {
+                statusMessage = error.localizedDescription
+                return
+            }
             let token = UpdateCancelToken()
             activeUpdateCancelToken = token
             updateInProgress = true
-            let dlURL = session.dataDir.appendingPathComponent("updates/\(asset.name)")
             let uiStrings = manifest.uiStrings
             let txMgr = UpdateTransactionManager(dataDir: session.dataDir)
             statusMessage = ManifestLoader.uiText(uiStrings, "ui.update.downloading", ["tag": upd.tag])
@@ -517,7 +527,8 @@ final class LauncherViewModel: ObservableObject {
                         pid: ProcessInfo.processInfo.processIdentifier,
                         appURL: targetApp,
                         backupURL: bakURL,
-                        oldVersion: oldVersion
+                        oldVersion: oldVersion,
+                        launchArgs: launchArgs
                     )
                     await MainActor.run {
                         NSApp.terminate(nil)

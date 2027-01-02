@@ -112,6 +112,50 @@ namespace Psylaunch
             return AllowedHosts.Contains(uri.Host);
         }
 
+        static readonly HashSet<string> WindowsReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+
+        public static bool IsSafeAssetName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length > 255) return false;
+            if (name == "." || name == "..") return false;
+            if (!string.Equals(name, name.Trim(), StringComparison.Ordinal)) return false;
+            if (name.EndsWith(".", StringComparison.Ordinal) || name.EndsWith(" ", StringComparison.Ordinal)) return false;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char ch = name[i];
+                if (ch < 32 || ch == 127 || ch == '/' || ch == '\\' || ch == ':') return false;
+            }
+            int dot = name.IndexOf('.');
+            string stem = dot >= 0 ? name.Substring(0, dot) : name;
+            if (WindowsReservedNames.Contains(stem)) return false;
+            return true;
+        }
+
+        public static string ValidateSafeAssetName(string name)
+        {
+            if (!IsSafeAssetName(name))
+                throw new InvalidOperationException("Unsafe release asset filename rejected: " + (name ?? ""));
+            return name;
+        }
+
+        public static string SafeAssetDownloadPath(string updatesDir, string assetName)
+        {
+            string safeName = ValidateSafeAssetName(assetName);
+            if (string.IsNullOrEmpty(updatesDir))
+                throw new InvalidOperationException("Updates directory is required.");
+            Directory.CreateDirectory(updatesDir);
+            string fullRoot = Path.GetFullPath(updatesDir);
+            string contained = GameInstaller.ResolveContainedNoReparse(fullRoot, safeName);
+            if (string.IsNullOrEmpty(contained))
+                throw new InvalidOperationException("Release asset path escapes updates directory or uses a reparse point: " + safeName);
+            return contained;
+        }
+
         static long[] ParseSemverTuple(string tag)
         {
             Match m = SemverRegex.Match((tag ?? "").Trim());
@@ -215,7 +259,7 @@ namespace Psylaunch
                         object nObj, dlObj, dObj;
                         string n = ad.TryGetValue("name", out nObj) && nObj is string ? (string)nObj : "";
                         string dl = ad.TryGetValue("browser_download_url", out dlObj) && dlObj is string ? (string)dlObj : "";
-                        if (n.Length == 0 || !IsTrustedGitHubUrl(dl)) continue;
+                        if (!IsSafeAssetName(n) || !IsTrustedGitHubUrl(dl)) continue;
                         string sha = null;
                         if (ad.TryGetValue("digest", out dObj) && dObj is string && ((string)dObj).StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
                         {
@@ -977,6 +1021,7 @@ namespace Psylaunch
             Func<bool> isCanceled = null,
             Action<long, long> onProgress = null)
         {
+            ValidateSafeAssetName(asset.Name);
             string expected = (expectedSha256 ?? asset.Sha256 ?? "").Trim().ToLowerInvariant();
             if (expected.Length == 0)
             {

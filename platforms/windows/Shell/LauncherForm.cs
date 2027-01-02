@@ -1908,9 +1908,18 @@ namespace Psylaunch.Shell
                     ? (string)kindObj
                     : "auto";
                 _updateCancelRequested = false;
+                string dlPath;
+                try
+                {
+                    dlPath = SelfUpdater.SafeAssetDownloadPath(Path.Combine(_session.DataDir, "updates"), asset.Name);
+                }
+                catch (Exception ex)
+                {
+                    SetStatus(ex.Message);
+                    return;
+                }
                 _updateInProgress = true;
                 _homePanel.SetUpdateBusy(true, Ui("ui.update.cancel"));
-                string dlPath = Path.Combine(_session.DataDir, "updates", asset.Name);
                 string installDir = AppDomain.CurrentDomain.BaseDirectory;
                 string dataDir = _session.DataDir;
                 string exePath = Application.ExecutablePath;

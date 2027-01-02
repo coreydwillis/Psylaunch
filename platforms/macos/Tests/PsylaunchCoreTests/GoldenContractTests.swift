@@ -2101,6 +2101,7 @@ final class GoldenContractTests: XCTestCase {
             backupURL: bakApp,
             oldVersion: "v1.0.0",
             waitSeconds: 5,
+            launchArgs: ["--data-dir", "/tmp/custom"],
             launcher: { sh, args in
                 capturedSh = sh
                 capturedArgs = args
@@ -2110,6 +2111,7 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(capturedArgs.first, "-c")
         XCTAssertTrue(capturedArgs.contains(startedURL.path))
         XCTAssertTrue(capturedArgs.contains(tx.stateURL.path))
+        XCTAssertEqual(Array(capturedArgs.suffix(2)), ["--data-dir", "/tmp/custom"])
         XCTAssertFalse(capturedArgs[1].contains(appV1.path))
 
         // Reject path outside updates dir and confirm valid marker
@@ -2129,5 +2131,39 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertEqual(tx.takeFailedUpdateNote(), "v1.0.0")
         XCTAssertEqual(tx.onStartupCheck(), "none")
         XCTAssertNil(tx.takeFailedUpdateNote())
+
+        // 6. Safe asset filename validation and initial non-API Authorization stripping
+        let updatesDir = td.appendingPathComponent("safe_updates", isDirectory: true)
+        XCTAssertFalse(SelfUpdater.isSafeAssetName("../escape.dmg"))
+        XCTAssertFalse(SelfUpdater.isSafeAssetName("sub/app.dmg"))
+        XCTAssertThrowsError(try SelfUpdater.safeAssetDownloadURL(updatesDir: updatesDir, assetName: "../escape.dmg"))
+        XCTAssertThrowsError(try SelfUpdater.safeAssetDownloadURL(updatesDir: updatesDir, assetName: "sub/app.dmg"))
+        XCTAssertTrue(SelfUpdater.isSafeAssetName("Psylaunch-macos-arm64.dmg"))
+        let safeDmg = try SelfUpdater.safeAssetDownloadURL(updatesDir: updatesDir, assetName: "Psylaunch-macos-arm64.dmg")
+        XCTAssertEqual(safeDmg.lastPathComponent, "Psylaunch-macos-arm64.dmg")
+
+        var seenHttpHeaders: [String: String] = ["Authorization": "not-stripped"]
+        _ = try SelfUpdater.fetchTrustedHTTP(
+            url: "https://objects.githubusercontent.com/a/file.dmg",
+            headers: ["User-Agent": "test", "Authorization": "Bearer secret"],
+            fetcher: { u, h in
+                seenHttpHeaders = h
+                return HttpFetchResult(statusCode: 200, data: Data("ok".utf8), finalURL: u)
+            }
+        )
+        XCTAssertNil(seenHttpHeaders["Authorization"])
+
+        var seenStreamHeaders: [String: String] = ["Authorization": "not-stripped"]
+        _ = try SelfUpdater.streamTrustedFile(
+            url: "https://objects.githubusercontent.com/a/file.dmg",
+            destURL: td.appendingPathComponent("strip.dmg"),
+            headers: ["User-Agent": "test", "authorization": "Bearer secret"],
+            fetcher: { u, h in
+                seenStreamHeaders = h
+                return (Data("ok".utf8), u)
+            }
+        )
+        XCTAssertNil(seenStreamHeaders["authorization"])
+        XCTAssertNil(seenStreamHeaders["Authorization"])
     }
 }

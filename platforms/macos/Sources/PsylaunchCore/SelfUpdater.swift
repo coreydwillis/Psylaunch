@@ -130,6 +130,18 @@ public struct InstallMode: Equatable {
     public let reason: String
 }
 
+public struct AtomicSwapError: Error, LocalizedError {
+    public let underlying: Error
+    public let rollbackSucceeded: Bool
+
+    public init(underlying: Error, rollbackSucceeded: Bool) {
+        self.underlying = underlying
+        self.rollbackSucceeded = rollbackSucceeded
+    }
+
+    public var errorDescription: String? { underlying.localizedDescription }
+}
+
 private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate {
     let maxBytes: Int64
     let sem: DispatchSemaphore
@@ -375,6 +387,52 @@ public enum SelfUpdater {
         return allowedUpdateHosts.contains(host)
     }
 
+    private static let windowsReservedNames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
+
+    public static func isSafeAssetName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.count <= 255 else { return false }
+        if name == "." || name == ".." { return false }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines) != name { return false }
+        if name.hasSuffix(".") || name.hasSuffix(" ") { return false }
+        for scalar in name.unicodeScalars {
+            if scalar.value < 32 || scalar.value == 127 || scalar == "/" || scalar == "\\" || scalar == ":" {
+                return false
+            }
+        }
+        let stem = (name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? name).uppercased()
+        return !windowsReservedNames.contains(stem)
+    }
+
+    public static func validateSafeAssetName(_ name: String) throws -> String {
+        guard isSafeAssetName(name) else {
+            throw ManifestError("Unsafe release asset filename rejected: \(name)")
+        }
+        return name
+    }
+
+    public static func safeAssetDownloadURL(updatesDir: URL, assetName: String) throws -> URL {
+        let safeName = try validateSafeAssetName(assetName)
+        let baseURL = updatesDir.standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = updatesDir.appendingPathComponent(safeName, isDirectory: false)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
+           (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+            throw ManifestError("Unsafe release asset symlink destination rejected: \(safeName)")
+        }
+        guard candidate.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == baseURL.path else {
+            throw ManifestError("Release asset path escapes updates directory: \(safeName)")
+        }
+        return candidate
+    }
+
+    private static func sanitizeHeaders(_ headers: [String: String], for urlString: String) -> [String: String] {
+        guard !isGitHubAPIURL(urlString) else { return headers }
+        return headers.filter { $0.key.lowercased() != "authorization" }
+    }
+
     public static func parseSemver(_ tag: String) -> (Int, Int, Int, Int, Int) {
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         let range = NSRange(location: 0, length: trimmed.utf16.count)
@@ -455,7 +513,7 @@ public enum SelfUpdater {
 
             var assets: [ReleaseAsset] = []
             for a in rawAssets {
-                guard let name = a["name"] as? String, !name.isEmpty,
+                guard let name = a["name"] as? String, isSafeAssetName(name),
                       let dl = a["browser_download_url"] as? String,
                       isTrustedGitHubURL(dl) else { continue }
                 var sha: String? = nil
@@ -536,8 +594,9 @@ public enum SelfUpdater {
         guard isTrustedGitHubURL(urlString) else {
             throw ManifestError("Blocked untrusted update URL: \(urlString)")
         }
+        let cleanHeaders = sanitizeHeaders(headers, for: urlString)
         if let fetcher {
-            let res = try fetcher(urlString, headers)
+            let res = try fetcher(urlString, cleanHeaders)
             guard isTrustedGitHubURL(res.finalURL) else {
                 throw ManifestError("Blocked untrusted redirect destination: \(res.finalURL)")
             }
@@ -550,7 +609,7 @@ public enum SelfUpdater {
             throw ManifestError("Invalid update URL: \(urlString)")
         }
         var req = URLRequest(url: url, timeoutInterval: timeout)
-        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in cleanHeaders { req.setValue(v, forHTTPHeaderField: k) }
 
         let sem = DispatchSemaphore(value: 0)
         let delegate = BoundedDataDelegate(maxBytes: maxBytes, sem: sem)
@@ -587,14 +646,15 @@ public enum SelfUpdater {
         guard isTrustedGitHubURL(urlString) else {
             throw ManifestError("Blocked untrusted update URL: \(urlString)")
         }
+        let cleanHeaders = sanitizeHeaders(headers, for: urlString)
         if let fetcher {
-            let (data, finalURL) = try fetcher(urlString, headers)
+            let (data, finalURL) = try fetcher(urlString, cleanHeaders)
             guard isTrustedGitHubURL(finalURL) else {
                 throw ManifestError("Blocked untrusted redirect destination: \(finalURL)")
             }
             return data
         }
-        let res = try fetchTrustedHTTP(url: urlString, headers: headers, maxBytes: defaultApiMaxBytes)
+        let res = try fetchTrustedHTTP(url: urlString, headers: cleanHeaders, maxBytes: defaultApiMaxBytes)
         guard (200...299).contains(res.statusCode) else {
             throw ManifestError("Request failed with HTTP \(res.statusCode).")
         }
@@ -808,6 +868,7 @@ public enum SelfUpdater {
         guard isTrustedGitHubURL(urlString) else {
             throw ManifestError("Blocked untrusted update URL: \(urlString)")
         }
+        let cleanHeaders = sanitizeHeaders(headers, for: urlString)
         if expectedSize > 0 && expectedSize > maxBytes {
             throw ManifestError("Update asset exceeds maximum allowed size (\(maxBytes) bytes).")
         }
@@ -820,7 +881,7 @@ public enum SelfUpdater {
         fm.createFile(atPath: destURL.path, contents: nil)
 
         if let fetcher {
-            let (data, finalURL) = try fetcher(urlString, headers)
+            let (data, finalURL) = try fetcher(urlString, cleanHeaders)
             guard isTrustedGitHubURL(finalURL) else {
                 try? fm.removeItem(at: destURL)
                 throw ManifestError("Blocked untrusted redirect destination: \(finalURL)")
@@ -871,7 +932,7 @@ public enum SelfUpdater {
         defer { if closeHandle { handle.closeFile() } }
 
         var req = URLRequest(url: url, timeoutInterval: timeout)
-        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in cleanHeaders { req.setValue(v, forHTTPHeaderField: k) }
 
         let sem = DispatchSemaphore(value: 0)
         let delegate = StreamingDownloadDelegate(
@@ -930,6 +991,7 @@ public enum SelfUpdater {
         onProgress: ((Int64, Int64) -> Void)? = nil,
         fetcher: ((String, [String: String]) throws -> (Data, String))? = nil
     ) throws -> String {
+        _ = try validateSafeAssetName(asset.name)
         var expected = (expectedSha256 ?? asset.sha256 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if expected.isEmpty {
             guard let sumsAsset = update.assets.first(where: { $0.name.uppercased() == "SHA256SUMS" }) else {
@@ -1028,8 +1090,8 @@ public enum SelfUpdater {
                     try fm.moveItem(at: newURL, to: backupURL)
                     return
                 } catch {
-                    _ = renamex_np(targetURL.path, newURL.path, UInt32(RENAME_SWAP))
-                    throw error
+                    let undoRC = renamex_np(targetURL.path, newURL.path, UInt32(RENAME_SWAP))
+                    throw AtomicSwapError(underlying: error, rollbackSucceeded: undoRC == 0)
                 }
             }
         }
@@ -1042,10 +1104,19 @@ public enum SelfUpdater {
             }
             try fm.moveItem(at: newURL, to: targetURL)
         } catch {
-            if movedExisting && fm.fileExists(atPath: backupURL.path) && !fm.fileExists(atPath: targetURL.path) {
-                try? fm.moveItem(at: backupURL, to: targetURL)
+            if !movedExisting {
+                throw AtomicSwapError(underlying: error, rollbackSucceeded: true)
             }
-            throw error
+            var rollbackOk = false
+            if fm.fileExists(atPath: backupURL.path) && !fm.fileExists(atPath: targetURL.path) {
+                do {
+                    try fm.moveItem(at: backupURL, to: targetURL)
+                    rollbackOk = true
+                } catch {
+                    rollbackOk = false
+                }
+            }
+            throw AtomicSwapError(underlying: error, rollbackSucceeded: rollbackOk)
         }
     }
 
@@ -1293,8 +1364,10 @@ public final class UpdateTransactionManager {
         do {
             try SelfUpdater.atomicSwap(newURL: newURL, targetURL: targetAppURL, backupURL: bakURL)
         } catch {
-            let rollbackOk = fm.fileExists(atPath: targetAppURL.path)
-            try? fm.removeItem(at: newURL)
+            let rollbackOk = (error as? AtomicSwapError)?.rollbackSucceeded ?? false
+            if rollbackOk {
+                try? fm.removeItem(at: newURL)
+            }
             try? save([
                 "status": rollbackOk ? "failed" : "rollback_failed",
                 "version": newVersion,
@@ -1398,11 +1471,16 @@ public final class UpdateTransactionManager {
 
     private static let watchdogScript = """
     pid="$1"; started="$2"; inst="$3"; bak="$4"; note="$5"; oldver="$6"; wait_tenths="$7"; app="$8"; state="$9"
+    shift 9
     i=0
     while [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do
       i=$((i + 1)); sleep 0.1
     done
-    /usr/bin/open --env "PSYLAUNCH_UPDATE_STARTED=$started" "$app" >/dev/null 2>&1 || true
+    if [ "$#" -gt 0 ]; then
+      /usr/bin/open --env "PSYLAUNCH_UPDATE_STARTED=$started" "$app" --args "$@" >/dev/null 2>&1 || true
+    else
+      /usr/bin/open --env "PSYLAUNCH_UPDATE_STARTED=$started" "$app" >/dev/null 2>&1 || true
+    fi
     i=0
     while [ ! -e "$started" ] && [ "$i" -lt "$wait_tenths" ]; do
       i=$((i + 1)); sleep 0.1
@@ -1418,11 +1496,15 @@ public final class UpdateTransactionManager {
       if [ -e "$inst" ]; then mv "$inst" "$failed" || exit 1; fi
       if mv "$bak" "$inst"; then
         rm -rf "$failed" 2>/dev/null || true
-        mkdir -p "$(dirname "$note")"
-        printf "%s" "$oldver" > "$note"
         mkdir -p "$(dirname "$state")"
         printf '{"status": "rolled_back"}\\n' > "${state}.tmp" && mv "${state}.tmp" "$state"
-        /usr/bin/open "$app" >/dev/null 2>&1 || true
+        mkdir -p "$(dirname "$note")"
+        printf "%s" "$oldver" > "$note"
+        if [ "$#" -gt 0 ]; then
+          /usr/bin/open "$app" --args "$@" >/dev/null 2>&1 || true
+        else
+          /usr/bin/open "$app" >/dev/null 2>&1 || true
+        fi
       elif [ -e "$failed" ] && [ ! -e "$inst" ]; then
         mv "$failed" "$inst" 2>/dev/null || true
       fi
@@ -1436,6 +1518,7 @@ public final class UpdateTransactionManager {
         backupURL: URL,
         oldVersion: String,
         waitSeconds: Int = 120,
+        launchArgs: [String] = [],
         launcher: ((URL, [String]) throws -> Void)? = nil
     ) throws -> URL {
         let updatesDir = dataDir.appendingPathComponent("updates", isDirectory: true)
@@ -1456,7 +1539,7 @@ public final class UpdateTransactionManager {
             String(waitTenths),
             appURL.path,
             stateURL.path,
-        ]
+        ] + launchArgs
         if let launcher {
             try launcher(shURL, args)
         } else {

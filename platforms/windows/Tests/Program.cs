@@ -2736,6 +2736,20 @@ namespace PsylaunchTests
                 File.WriteAllBytes(staleCfg, new byte[] { 2 });
                 new UpdateTransactionManager(staleData).CleanupStaleHelpers();
                 Assert(!File.Exists(staleExe) && !File.Exists(staleCfg), "CleanupStaleHelpers did not remove stale helper files");
+
+                // 7. Safe asset filename validation
+                string dlRoot = Path.Combine(td, "safe_updates");
+                foreach (string badName in new[] { "../escape.zip", @"C:\evil.exe", @"sub\pkg.exe", "NUL.zip", "bad.", "bad " })
+                {
+                    Assert(!SelfUpdater.IsSafeAssetName(badName), "Expected unsafe asset name rejected: " + badName);
+                    bool rejected = false;
+                    try { SelfUpdater.SafeAssetDownloadPath(dlRoot, badName); }
+                    catch (InvalidOperationException) { rejected = true; }
+                    Assert(rejected, "SafeAssetDownloadPath must reject: " + badName);
+                }
+                Assert(SelfUpdater.IsSafeAssetName("Psylaunch-windows-x64.zip"), "Expected valid asset name accepted");
+                string goodDl = SelfUpdater.SafeAssetDownloadPath(dlRoot, "Psylaunch-windows-x64.zip");
+                Assert(Path.GetFileName(goodDl) == "Psylaunch-windows-x64.zip", "Unexpected safe download path");
             }
             finally { try { Directory.Delete(td, true); } catch { } }
             Console.WriteLine("PASS streaming_updater_and_multiformat_windows");

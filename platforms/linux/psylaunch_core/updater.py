@@ -55,6 +55,43 @@ def is_trusted_github_url(url: str) -> bool:
     return host in ALLOWED_UPDATE_HOSTS
 
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+)
+
+
+def is_safe_asset_name(name: str) -> bool:
+    if not isinstance(name, str) or not name or len(name) > 255:
+        return False
+    if name in (".", "..") or name != name.strip() or name.endswith(".") or name.endswith(" "):
+        return False
+    for ch in name:
+        code = ord(ch)
+        if code < 32 or code == 127 or ch in ("/", "\\", ":"):
+            return False
+    stem = name.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        return False
+    return True
+
+
+def validate_safe_asset_name(name: str) -> str:
+    if not is_safe_asset_name(name):
+        raise ValueError(f"Unsafe release asset filename rejected: {name!r}")
+    return name
+
+
+def safe_asset_download_path(updates_dir: Path, asset_name: str) -> Path:
+    safe_name = validate_safe_asset_name(asset_name)
+    base_dir = updates_dir.resolve()
+    candidate = updates_dir / safe_name
+    if candidate.is_symlink():
+        raise ValueError(f"Unsafe release asset symlink destination rejected: {safe_name!r}")
+    if candidate.resolve().parent != base_dir:
+        raise ValueError(f"Release asset path escapes updates directory: {safe_name!r}")
+    return candidate
+
+
 def is_github_api_url(url: str) -> bool:
     if not url or not isinstance(url, str):
         return False
@@ -359,6 +396,9 @@ def _sanitize_cached_releases(releases: list[Any]) -> list[dict[str, Any]]:
             for a in raw_assets:
                 if not isinstance(a, dict):
                     continue
+                asset_name = str(a.get("name") or "")
+                if not is_safe_asset_name(asset_name):
+                    continue
                 dl_raw = str(a.get("browser_download_url") or "")
                 safe_dl = dl_raw if is_trusted_github_url(dl_raw) else ""
                 raw_size = a.get("size")
@@ -371,7 +411,7 @@ def _sanitize_cached_releases(releases: list[Any]) -> list[dict[str, Any]]:
                         safe_digest = f"sha256:{cand}"
                 clean_assets.append(
                     {
-                        "name": str(a.get("name") or ""),
+                        "name": asset_name,
                         "browser_download_url": safe_dl,
                         "size": size_int,
                         "digest": safe_digest,
@@ -438,7 +478,7 @@ def select_latest_release(
         for a in raw_assets:
             name = str(a.get("name") or "")
             dl = str(a.get("browser_download_url") or "")
-            if not name or not is_trusted_github_url(dl):
+            if not is_safe_asset_name(name) or not is_trusted_github_url(dl):
                 continue
             digest = a.get("digest")
             sha: str | None = None
@@ -722,6 +762,7 @@ def verify_and_download_asset(
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> str:
+    validate_safe_asset_name(asset.name)
     expected = (expected_sha256 or asset.sha256 or "").strip().lower()
     if not expected:
         sums_asset = next((a for a in update.assets if a.name.upper() == "SHA256SUMS"), None)
@@ -986,10 +1027,10 @@ class UpdateTransactionManager:
         '  if [ -e "$inst" ]; then mv "$inst" "$failed" || exit 1; fi\n'
         '  if mv "$bak" "$inst"; then\n'
         '    rm -rf "$failed" 2>/dev/null || true\n'
-        '    mkdir -p "$(dirname "$note")"\n'
-        '    printf "%s" "$oldver" > "$note"\n'
         '    mkdir -p "$(dirname "$state")"\n'
         '    printf \'{"status": "rolled_back"}\\n\' > "${state}.tmp" && mv "${state}.tmp" "$state"\n'
+        '    mkdir -p "$(dirname "$note")"\n'
+        '    printf "%s" "$oldver" > "$note"\n'
         '    "$@" >/dev/null 2>&1 &\n'
         '  elif [ -e "$failed" ] && [ ! -e "$inst" ]; then\n'
         '    mv "$failed" "$inst" 2>/dev/null || true\n'

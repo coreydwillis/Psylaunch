@@ -3001,6 +3001,7 @@ namespace PsylaunchTests
                 TestStreamingUpdaterAndMultiFormatWindows();
                 TestWave3BLifecycleAndSetup(root, demoDir, stdPath);
                 TestGyroImuRadialAndModalCancel(demoDir, stdPath);
+                TestDiscoveryOnboardingRecoveryRegistryLegacyAndSnapshots(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }
@@ -3146,6 +3147,285 @@ namespace PsylaunchTests
                 Assert(Math.Abs(cm.RadialWheelTheme.Deadzone - 0.4) < 0.001, "custom radialWheel deadzone");
                 var tw = new RadialWheelSelector(cm.RadialWheelTheme);
                 Assert(tw.SlotCount == 6 && Math.Abs(tw.Deadzone - 0.4) < 0.001, "RadialWheelSelector theme ctor");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
+        }
+
+        static void TestDiscoveryOnboardingRecoveryRegistryLegacyAndSnapshots(string demoDir, string stdPath)
+        {
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-79-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string home = Path.Combine(td, "home");
+                Directory.CreateDirectory(home);
+
+                // 1. DisplayGamePath shortenHome
+                string sampleGame = Path.Combine(home, "Games", "MyGame");
+                string shortened = GameInstaller.DisplayGamePath(sampleGame, true, home);
+                Assert(shortened == "~/Games/MyGame" || shortened == "~\\Games\\MyGame", "DisplayGamePath shortenHome: " + shortened);
+
+                // 2. Expanded discovery: glob, maxDepth, skipDirs, $REMOVABLE, registry locators, built-in Steam/GOG labels, case-insensitive markers
+                string manifestDir = Path.Combine(td, "manifest");
+                CopyDirectory(demoDir, manifestDir);
+                string mPath = Path.Combine(manifestDir, "launcher.json");
+                var rawM = MiniJson.Parse(File.ReadAllText(mPath, System.Text.Encoding.UTF8)) as Dictionary<string, object>;
+
+                Func<string, bool, string> makeGame = (rel, upper) =>
+                {
+                    string dir = Path.Combine(td, rel);
+                    string df = Path.Combine(dir, upper ? "DATA" : "data");
+                    Directory.CreateDirectory(df);
+                    File.WriteAllText(Path.Combine(df, upper ? "CORE.PAK" : "core.pak"), "ok");
+                    return dir;
+                };
+
+                string instRem = makeGame(Path.Combine("sd", "DeckGame"), true);
+                string instSkip = makeGame(Path.Combine("scan", "node_modules", "SkipGame"), false);
+                string instDeep = makeGame(Path.Combine("scan", "bucket-1", "DeepGame"), false);
+                string instSteam = makeGame(Path.Combine("reg", "SteamCopy"), false);
+                string instGog = makeGame(Path.Combine("reg", "GogCopy"), false);
+                string instCustom = makeGame(Path.Combine("reg", "CustomCopy"), false);
+                File.WriteAllText(Path.Combine(instCustom, "game.exe"), "exe");
+
+                var caps = rawM["capabilities"] as Dictionary<string, object>;
+                caps["installer"] = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "enabled", true },
+                    { "fileMarkers", new List<object> { "data/core.pak" } },
+                    { "steamAppId", "424242" },
+                    { "gogGameIds", new List<object> { "987654" } },
+                    { "gogInstallerPrefix", "setup_demo_" },
+                    { "requiredBytes", 50000L },
+                    { "scanRemovableMedia", true },
+                    {
+                        "runtimes", new List<object>
+                        {
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "id", "native" }, { "labelKey", "ui.nav.home" } },
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "id", "dxvk" }, { "labelKey", "ui.nav.home" } },
+                        }
+                    },
+                    {
+                        "locators", new List<object>
+                        {
+                            new Dictionary<string, object>(StringComparer.Ordinal)
+                            {
+                                { "source", "native" },
+                                { "paths", new List<object> { Path.Combine(td, "scan", "bucket-*"), "$REMOVABLE/DeckGame" } },
+                                { "maxDepth", 1L },
+                                { "skipDirs", new List<object> { "node_modules" } },
+                                { "allowRemovable", true },
+                            },
+                            new Dictionary<string, object>(StringComparer.Ordinal)
+                            {
+                                { "source", "native" },
+                                {
+                                    "registry", new List<object>
+                                    {
+                                        new Dictionary<string, object>(StringComparer.Ordinal) { { "hive", "HKLM" }, { "key", "SOFTWARE\\Example\\Demo" }, { "value", "Dir" }, { "kind", "path" }, { "view", "registry32" } },
+                                        new Dictionary<string, object>(StringComparer.Ordinal) { { "hive", "HKLM" }, { "key", "DemoApp.exe" }, { "kind", "app_paths" }, { "stripFilename", true } },
+                                    }
+                                },
+                            },
+                        }
+                    },
+                };
+                caps["snapshots"] = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "enabled", true },
+                    { "maxSnapshots", 2L },
+                    { "includeLauncherSettings", true },
+                    {
+                        "targets", new List<object>
+                        {
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "id", "saves" }, { "labelKey", "ui.snapshots.title" }, { "base", "saved_games" }, { "path", "DemoSaves" }, { "optional", true } },
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "id", "cfg" }, { "labelKey", "ui.snapshots.title" }, { "base", "documents" }, { "path", "demo.ini" }, { "optional", true } },
+                        }
+                    },
+                };
+                rawM["adapter"] = new Dictionary<string, object>(StringComparer.Ordinal) { { "enabled", false } };
+                File.WriteAllText(mPath, MiniJson.Write(rawM, true), System.Text.Encoding.UTF8);
+
+                var m = ManifestLoader.Load(manifestDir, "windows", "native", stdPath);
+                Assert(m.InstallerRuntimes.Count == 2, "installer runtimes parsed");
+
+                var env = new SearchEnvironment
+                {
+                    HomeDir = home,
+                    Platform = "windows",
+                    RemovableRoots = new List<string> { Path.Combine(td, "sd") },
+                    RegistryValues = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        { "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 424242\\InstallLocation", instSteam },
+                        { "HKLM\\SOFTWARE\\GOG.com\\Games\\987654\\path", instGog },
+                        { "HKLM\\SOFTWARE\\WOW6432Node\\Example\\Demo\\Dir", instCustom },
+                        { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\DemoApp.exe\\(Default)", "\"" + Path.Combine(instCustom, "game.exe") + "\"" },
+                    },
+                };
+                var found = GameInstaller.DiscoverGameInstalls(m, env);
+                var byPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var c in found) byPath[Path.GetFullPath(c.Path)] = c.Source;
+                Assert(byPath.ContainsKey(Path.GetFullPath(instRem)), "removable + case-insensitive marker found");
+                Assert(byPath.ContainsKey(Path.GetFullPath(instDeep)), "glob + maxDepth found");
+                Assert(!byPath.ContainsKey(Path.GetFullPath(instSkip)), "skipDirs excluded");
+                Assert(byPath.ContainsKey(Path.GetFullPath(instSteam)) && byPath[Path.GetFullPath(instSteam)] == "steam", "steam registry label");
+                Assert(byPath.ContainsKey(Path.GetFullPath(instGog)) && byPath[Path.GetFullPath(instGog)] == "gog", "gog registry label");
+                Assert(byPath.ContainsKey(Path.GetFullPath(instCustom)), "custom registry + app_paths found");
+                Assert(GameInstaller.VerifyGameEdition(instRem, m).Ready, "case-insensitive edition verify ready");
+
+                // 3. GOG auto-discovery, low disk space, and cancel
+                string dlSub = Path.Combine(home, "Downloads", "gog_pack");
+                Directory.CreateDirectory(dlSub);
+                string gogExe = Path.Combine(dlSub, "setup_demo_1.0.exe");
+                File.WriteAllText(gogExe, "fake-gog");
+                var installers = GameInstaller.DiscoverGogInstallers(m, new SearchEnvironment { HomeDir = home, Platform = "windows" });
+                Assert(installers.Count == 1, "gog installer auto-discovered");
+
+                bool gotLowSpace = false;
+                try
+                {
+                    GameInstaller.ExtractGogInstaller(gogExe, m, Path.Combine(td, "out_low"), (exe, args) => 0, null, null, null, p => 1024L);
+                }
+                catch (InvalidOperationException) { gotLowSpace = true; }
+                Assert(gotLowSpace, "low disk space rejected");
+
+                bool gotCancel = false;
+                try
+                {
+                    GameInstaller.ExtractGogInstaller(gogExe, m, Path.Combine(td, "out_cancel"), (exe, args) => 0, null, null, () => true, p => 1000000000L);
+                }
+                catch (InstallerCanceledException) { gotCancel = true; }
+                Assert(gotCancel, "canceled extraction throws InstallerCanceledException");
+
+                // 4. JsonStoreDriver corruption recovery vs strict throw vs future schemaVersion
+                string badJson = Path.Combine(td, "bad.json");
+                File.WriteAllText(badJson, "{not json", System.Text.Encoding.UTF8);
+                bool strictThrew = false;
+                try { new JsonStoreDriver(badJson, 1, null, false); }
+                catch (ManifestException) { strictThrew = true; }
+                Assert(strictThrew, "JsonStoreDriver recoverCorrupt=false throws");
+                var rec = new JsonStoreDriver(badJson, 1, null, true);
+                Assert(rec.RecoveredFromCorruption && !string.IsNullOrEmpty(rec.CorruptBackupPath) && File.Exists(rec.CorruptBackupPath), "corrupt json backed up and recovered");
+
+                string futureJson = Path.Combine(td, "future.json");
+                File.WriteAllText(futureJson, "{\"schemaVersion\":99,\"settings\":{}}", System.Text.Encoding.UTF8);
+                bool futureThrew = false;
+                try { new JsonStoreDriver(futureJson, 1, null, true); }
+                catch (ManifestException) { futureThrew = true; }
+                Assert(futureThrew, "future schemaVersion still throws");
+
+                // 5. RegistryConfigDriver, expanded INI bases, source preservation, and snapshots
+                string regPath = Path.Combine(td, "reg-store.json");
+                var regDrv = new RegistryConfigDriver(regPath, false);
+                regDrv.SetTyped("HKCU", "registry32", "Software\\Demo", "Flag", true, "bool_dword");
+                regDrv.SetTyped("HKCU", "registry32", "Software\\Demo", "Count", 7L, "dword");
+                regDrv.SetTyped("HKCU", "registry32", "Software\\Demo", "Name", "Alice", "string");
+                regDrv.Save();
+                var regDrv2 = new RegistryConfigDriver(regPath, false);
+                Assert((bool)regDrv2.GetTyped("HKCU", "registry32", "Software\\Demo", "Flag", "bool_dword", false), "reg bool_dword");
+                Assert(Convert.ToInt64(regDrv2.GetTyped("HKCU", "registry32", "Software\\Demo", "Count", "dword", 0L)) == 7L, "reg dword");
+                Assert((string)regDrv2.GetTyped("HKCU", "registry32", "Software\\Demo", "Name", "string", "") == "Alice", "reg string");
+                bool hklmThrew = false;
+                try { regDrv2.SetTyped("HKLM", "registry32", "Software\\Demo", "X", 1L, "dword"); }
+                catch (InvalidOperationException) { hklmThrew = true; }
+                Assert(hklmThrew, "HKLM write rejected");
+
+                string dataDir = Path.Combine(td, "data");
+                string docsDir = Path.Combine(td, "docs");
+                string savesDir = Path.Combine(td, "saves");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(docsDir);
+                Directory.CreateDirectory(Path.Combine(savesDir, "DemoSaves"));
+                File.WriteAllText(Path.Combine(savesDir, "DemoSaves", "slot1.sav"), "save-v1");
+                File.WriteAllText(Path.Combine(docsDir, "demo.ini"), "[User]\nName=V1\n");
+
+                var tabs = rawM["tabs"] as List<object>;
+                tabs.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "id", "regtest" },
+                    { "kind", "settings" },
+                    { "titleKey", "ui.nav.home" },
+                    { "icon", "settings" },
+                    { "restoreDefaults", true },
+                    {
+                        "sections", new List<object>
+                        {
+                            new Dictionary<string, object>(StringComparer.Ordinal)
+                            {
+                                { "id", "regsec" },
+                                { "titleKey", "ui.nav.home" },
+                                {
+                                    "controls", new List<object>
+                                    {
+                                        new Dictionary<string, object>(StringComparer.Ordinal)
+                                        {
+                                            { "id", "reg_flag" },
+                                            { "type", "toggle" },
+                                            { "titleKey", "ui.nav.home" },
+                                            { "default", false },
+                                            { "bind", new Dictionary<string, object>(StringComparer.Ordinal) { { "driver", "registry" }, { "hive", "HKCU" }, { "view", "registry32" }, { "key", "Software\\Demo" }, { "value", "Flag" }, { "valueType", "bool_dword" } } },
+                                        },
+                                        new Dictionary<string, object>(StringComparer.Ordinal)
+                                        {
+                                            { "id", "doc_name" },
+                                            { "type", "text" },
+                                            { "titleKey", "ui.nav.home" },
+                                            { "default", "Default" },
+                                            { "bind", new Dictionary<string, object>(StringComparer.Ordinal) { { "driver", "ini" }, { "base", "documents" }, { "file", "demo.ini" }, { "section", "User" }, { "key", "Name" }, { "format", "string" } } },
+                                        },
+                                    }
+                                },
+                            }
+                        }
+                    },
+                });
+                File.WriteAllText(mPath, MiniJson.Write(rawM, true), System.Text.Encoding.UTF8);
+                var m2 = ManifestLoader.Load(manifestDir, "windows", "native", stdPath);
+                var userDirs = new Dictionary<string, string>(StringComparer.Ordinal) { { "documents", docsDir }, { "saved_games", savesDir } };
+                var session = new RuntimeSession(m2, dataDir, instSteam, null, false, userDirs, Path.Combine(dataDir, "registry-store.json"));
+                session.State.AddKnownInstall(Path.GetFullPath(instSteam), "steam", "Steam Copy");
+                session.SetGameDir(instSteam);
+                bool preserved = false;
+                foreach (var ki in session.State.KnownInstalls)
+                    if (ki["path"] == Path.GetFullPath(instSteam) && ki["source"] == "steam" && ki["label"] == "Steam Copy") preserved = true;
+                Assert(preserved, "known install source/label preserved across SetGameDir");
+
+                session.SetValue("reg_flag", true);
+                Assert((bool)session.GetValue("reg_flag"), "session registry set/get");
+                Assert((string)session.GetValue("doc_name") == "V1", "session documents ini get");
+                session.SetValue("doc_name", "V2");
+                session.RestoreTabDefaults("regtest");
+                Assert(!(bool)session.GetValue("reg_flag"), "registry restored to default");
+                Assert((string)session.GetValue("doc_name") == "Default", "documents ini restored to default");
+
+                // 6. Snapshots: create, prune, restore, tamper rejection, delete
+                var s1 = session.CreateSnapshot("first");
+                System.Threading.Thread.Sleep(50);
+                File.WriteAllText(Path.Combine(savesDir, "DemoSaves", "slot1.sav"), "save-v2");
+                File.WriteAllText(Path.Combine(docsDir, "demo.ini"), "[User]\nName=Mutated\n");
+                var s2 = session.CreateSnapshot("second");
+                System.Threading.Thread.Sleep(50);
+                var s3 = session.CreateSnapshot("third");
+                var snaps = session.ListSnapshots();
+                Assert(snaps.Count == 2 && snaps[0].Id == s3.Id, "snapshots pruned to maxSnapshots=2");
+                Assert(!snaps.Exists(x => x.Id == s1.Id), "oldest snapshot pruned");
+
+                File.WriteAllText(Path.Combine(savesDir, "DemoSaves", "slot1.sav"), "save-v3");
+                File.WriteAllText(Path.Combine(docsDir, "demo.ini"), "[User]\nName=After\n");
+                session.RestoreSnapshot(s2.Id);
+                Assert(File.ReadAllText(Path.Combine(savesDir, "DemoSaves", "slot1.sav")) == "save-v2", "snapshot restored dir target");
+                Assert((string)session.GetValue("doc_name") == "Mutated", "snapshot restored file target and reloaded");
+
+                File.WriteAllText(Path.Combine(dataDir, "snapshots", s2.Id, "files", "saves", "slot1.sav"), "corrupted");
+                bool tamperThrew = false;
+                try { session.RestoreSnapshot(s2.Id); }
+                catch (ManifestException) { tamperThrew = true; }
+                Assert(tamperThrew, "tampered snapshot rejected");
+
+                bool travThrew = false;
+                try { SnapshotManager.RestoreSnapshot(dataDir, "../escape", session.ResolveBaseDir); }
+                catch (ManifestException) { travThrew = true; }
+                Assert(travThrew, "snapshot traversal rejected");
+                Assert(session.DeleteSnapshot(s3.Id) && session.ListSnapshots().Count == 1, "snapshot deleted");
             }
             finally { try { Directory.Delete(td, true); } catch { } }
         }

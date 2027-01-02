@@ -166,6 +166,8 @@ namespace Psylaunch.Shell
         string _statusTitle = "";
         string _statusSubtitle = "";
         readonly InkLabel _lblPlayersOnline;
+        readonly Panel _onboardingPanel;
+        int _onboardingHeight;
 
         public void SetPlayersOnline(string text)
         {
@@ -186,6 +188,164 @@ namespace Psylaunch.Shell
             }
             LayoutChildren();
             Invalidate();
+        }
+
+        public void UpdateOnboarding(
+            bool show,
+            bool installerEnabled,
+            IList<KeyValuePair<string, string>> installs,
+            IList<string> installerPaths,
+            Action<string> onUseInstall,
+            Action<string> onUnpackInstaller,
+            Action onChooseFolder,
+            Action onChooseInstaller,
+            Action onRescan)
+        {
+            while (_onboardingPanel.Controls.Count > 0)
+            {
+                var c = _onboardingPanel.Controls[0];
+                _onboardingPanel.Controls.RemoveAt(0);
+                c.Dispose();
+            }
+            _onboardingPanel.Tag = new object[] { installerEnabled, installs, installerPaths, onUseInstall, onUnpackInstaller, onChooseFolder, onChooseInstaller, onRescan };
+            _onboardingPanel.Visible = show;
+            if (!show)
+            {
+                _onboardingHeight = 0;
+                return;
+            }
+            LayoutOnboardingContents(Math.Max(Theme.S(200), _onboardingPanel.Width > 0 ? _onboardingPanel.Width : Theme.S(600)));
+        }
+
+        void LayoutOnboardingContents(int width)
+        {
+            if (!_onboardingPanel.Visible || _onboardingPanel.Tag == null) return;
+            var args = (object[])_onboardingPanel.Tag;
+            bool installerEnabled = (bool)args[0];
+            var installs = args[1] as IList<KeyValuePair<string, string>>;
+            var installerPaths = args[2] as IList<string>;
+            var onUseInstall = args[3] as Action<string>;
+            var onUnpackInstaller = args[4] as Action<string>;
+            var onChooseFolder = args[5] as Action;
+            var onChooseInstaller = args[6] as Action;
+            var onRescan = args[7] as Action;
+
+            _onboardingPanel.SuspendLayout();
+            while (_onboardingPanel.Controls.Count > 0)
+            {
+                var c = _onboardingPanel.Controls[0];
+                _onboardingPanel.Controls.RemoveAt(0);
+                c.Dispose();
+            }
+            int pad = Theme.S(14);
+            int innerW = Math.Max(Theme.S(120), width - pad * 2);
+            int y = pad;
+
+            string title = ManifestLoader.UiText(_manifest.UiStrings, "ui.onboarding.title");
+            int titleH = RowCard.MeasureTextHeight(title, Theme.BodyStrong, innerW) + Theme.S(2);
+            _onboardingPanel.Controls.Add(new InkLabel { Text = title, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(innerW, titleH) });
+            y += titleH + Theme.S(4);
+
+            string subKey = installerEnabled ? "ui.onboarding.subtitle_installer" : "ui.onboarding.subtitle_folder";
+            string sub = ManifestLoader.UiText(_manifest.UiStrings, subKey);
+            int subH = RowCard.MeasureTextHeight(sub, Theme.Caption, innerW) + Theme.S(2);
+            _onboardingPanel.Controls.Add(new InkLabel { Text = sub, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Location = new Point(pad, y), Size = new Size(innerW, subH) });
+            y += subH + Theme.S(10);
+
+            if (installs != null && installs.Count > 0)
+            {
+                string hdr = ManifestLoader.UiText(_manifest.UiStrings, "ui.onboarding.detected_installs");
+                int hh = RowCard.MeasureTextHeight(hdr, Theme.BodyStrong, innerW) + Theme.S(2);
+                _onboardingPanel.Controls.Add(new InkLabel { Text = hdr, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(innerW, hh) });
+                y += hh + Theme.S(6);
+                string useLabel = ManifestLoader.UiText(_manifest.UiStrings, "ui.onboarding.use_copy");
+                foreach (var item in installs)
+                {
+                    string p = item.Key;
+                    string src = item.Value ?? "native";
+                    var btnUse = new FluentButton { Text = useLabel, AccessibleName = useLabel };
+                    btnUse.Width = btnUse.IdealWidth(76);
+                    int tw = Math.Max(Theme.S(80), innerW - btnUse.Width - Theme.S(10));
+                    int ph = RowCard.MeasureTextHeight(p, Theme.Body, tw) + Theme.S(2);
+                    int sh = RowCard.MeasureTextHeight(src, Theme.Caption, tw) + Theme.S(2);
+                    int rh = Math.Max(btnUse.Height, ph + sh);
+                    _onboardingPanel.Controls.Add(new InkLabel { Text = p, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(tw, ph) });
+                    _onboardingPanel.Controls.Add(new InkLabel { Text = src, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Location = new Point(pad, y + ph), Size = new Size(tw, sh) });
+                    btnUse.Location = new Point(pad + innerW - btnUse.Width, y + (rh - btnUse.Height) / 2);
+                    btnUse.Click += (s, e) => { if (onUseInstall != null) onUseInstall(p); };
+                    _onboardingPanel.Controls.Add(btnUse);
+                    y += rh + Theme.S(6);
+                }
+                y += Theme.S(4);
+            }
+
+            if (installerEnabled && installerPaths != null && installerPaths.Count > 0)
+            {
+                string hdr = ManifestLoader.UiText(_manifest.UiStrings, "ui.onboarding.detected_installers");
+                int hh = RowCard.MeasureTextHeight(hdr, Theme.BodyStrong, innerW) + Theme.S(2);
+                _onboardingPanel.Controls.Add(new InkLabel { Text = hdr, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(innerW, hh) });
+                y += hh + Theme.S(6);
+                string unpackLabel = ManifestLoader.UiText(_manifest.UiStrings, "ui.onboarding.unpack_installer");
+                foreach (var exe in installerPaths)
+                {
+                    string exePath = exe;
+                    string fname = System.IO.Path.GetFileName(exePath);
+                    string dirText = GameInstaller.DisplayGamePath(System.IO.Path.GetDirectoryName(exePath) ?? "");
+                    var btnUnpack = new FluentButton { Text = unpackLabel, AccessibleName = unpackLabel };
+                    btnUnpack.Width = btnUnpack.IdealWidth(84);
+                    int tw = Math.Max(Theme.S(80), innerW - btnUnpack.Width - Theme.S(10));
+                    int ph = RowCard.MeasureTextHeight(fname, Theme.Body, tw) + Theme.S(2);
+                    int sh = RowCard.MeasureTextHeight(dirText, Theme.Caption, tw) + Theme.S(2);
+                    int rh = Math.Max(btnUnpack.Height, ph + sh);
+                    _onboardingPanel.Controls.Add(new InkLabel { Text = fname, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(tw, ph) });
+                    _onboardingPanel.Controls.Add(new InkLabel { Text = dirText, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Location = new Point(pad, y + ph), Size = new Size(tw, sh) });
+                    btnUnpack.Location = new Point(pad + innerW - btnUnpack.Width, y + (rh - btnUnpack.Height) / 2);
+                    btnUnpack.Click += (s, e) => { if (onUnpackInstaller != null) onUnpackInstaller(exePath); };
+                    _onboardingPanel.Controls.Add(btnUnpack);
+                    y += rh + Theme.S(6);
+                }
+                y += Theme.S(4);
+            }
+
+            int bx = pad;
+            var btnFolder = new FluentButton { Text = ManifestLoader.UiText(_manifest.UiStrings, "ui.installer.choose_folder"), Accent = true };
+            btnFolder.Width = btnFolder.IdealWidth(120);
+            btnFolder.Location = new Point(bx, y);
+            btnFolder.Click += (s, e) => { if (onChooseFolder != null) onChooseFolder(); };
+            _onboardingPanel.Controls.Add(btnFolder);
+            bx += btnFolder.Width + Theme.S(8);
+            int rowMaxH = btnFolder.Height;
+
+            if (installerEnabled)
+            {
+                var btnInst = new FluentButton { Text = ManifestLoader.UiText(_manifest.UiStrings, "ui.installer.choose_installer") };
+                btnInst.Width = btnInst.IdealWidth(120);
+                if (bx + btnInst.Width > pad + innerW && bx > pad)
+                {
+                    bx = pad;
+                    y += rowMaxH + Theme.S(6);
+                }
+                btnInst.Location = new Point(bx, y);
+                btnInst.Click += (s, e) => { if (onChooseInstaller != null) onChooseInstaller(); };
+                _onboardingPanel.Controls.Add(btnInst);
+                bx += btnInst.Width + Theme.S(8);
+                rowMaxH = Math.Max(rowMaxH, btnInst.Height);
+            }
+
+            var btnScan = new FluentButton { Text = ManifestLoader.UiText(_manifest.UiStrings, "ui.onboarding.rescan") };
+            btnScan.Width = btnScan.IdealWidth(96);
+            if (bx + btnScan.Width > pad + innerW && bx > pad)
+            {
+                bx = pad;
+                y += rowMaxH + Theme.S(6);
+            }
+            btnScan.Location = new Point(bx, y);
+            btnScan.Click += (s, e) => { if (onRescan != null) onRescan(); };
+            _onboardingPanel.Controls.Add(btnScan);
+            rowMaxH = Math.Max(rowMaxH, btnScan.Height);
+
+            _onboardingHeight = y + rowMaxH + pad;
+            _onboardingPanel.ResumeLayout(true);
         }
 
         public event Action LaunchClicked;
@@ -253,6 +413,12 @@ namespace Psylaunch.Shell
                 Visible = false,
             };
 
+            _onboardingPanel = new Panel { Visible = false, BackColor = Theme.Card };
+            _onboardingPanel.Paint += (s, e) =>
+            {
+                Theme.DrawSurface(e.Graphics, new Rectangle(0, 0, _onboardingPanel.Width, _onboardingPanel.Height), Theme.OverlayRadius, Theme.Card, Theme.CardStroke);
+            };
+
             Controls.Add(_btnMenu);
             Controls.Add(_updateBar);
             Controls.Add(_lblPlayersOnline);
@@ -266,6 +432,8 @@ namespace Psylaunch.Shell
                 RowCards.Add(card);
                 Controls.Add(card);
             }
+
+            Controls.Add(_onboardingPanel);
 
             string chooseLabel = ManifestLoader.UiText(manifest.UiStrings, "ui.home.choose_game");
             BtnChooseGame = new FluentButton { Text = chooseLabel, AccessibleName = chooseLabel, TabIndex = tabIdx };
@@ -366,6 +534,13 @@ namespace Psylaunch.Shell
                 int cardH = card.MeasureHeightForWidth(colW);
                 card.SetBounds(x, y, colW, cardH);
                 y = card.Bottom + Theme.S(6);
+            }
+
+            if (_onboardingPanel.Visible)
+            {
+                LayoutOnboardingContents(colW);
+                _onboardingPanel.SetBounds(x, y, colW, _onboardingHeight);
+                y = _onboardingPanel.Bottom + Theme.S(12);
             }
 
             y += Theme.S(8);

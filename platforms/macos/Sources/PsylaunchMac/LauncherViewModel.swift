@@ -3,6 +3,7 @@ import Foundation
 import GameController
 import PsylaunchCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum LaunchState: String {
     case idle
@@ -27,6 +28,15 @@ final class LauncherViewModel: ObservableObject {
     @Published var updateMessage: String = ""
     @Published var availableUpdate: ReleaseUpdate? = nil
     @Published var showingWhatsNew: Bool = false
+    @Published var showingChooseGame: Bool = false
+    @Published var showingSnapshots: Bool = false
+    @Published var showingExtractProgress: Bool = false
+    @Published var extractProgress: Double = 0.0
+    @Published var extractMessage: String = ""
+    @Published var discoveredInstalls: [GameInstallCandidate] = []
+    @Published var discoveredInstallers: [GogInstallerInfo] = []
+    @Published var snapshots: [SnapshotInfo] = []
+    @Published var preferredRuntime: String = ""
     @Published var showingPrep: Bool = false
     @Published var prepProgress: Double = 0.0
     @Published var prepStep: String = ""
@@ -54,6 +64,7 @@ final class LauncherViewModel: ObservableObject {
     var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
+    private var activeExtractCancel: PrepareCancelHandle? = nil
     private var activeUpdateCancelToken: UpdateCancelToken? = nil
     private var browserLastStatus: String = ""
     private var gameProcess: Process? = nil
@@ -78,6 +89,7 @@ final class LauncherViewModel: ObservableObject {
         self.adapterRunner = adapterRunner
         self.requestedTheme = theme
         self.isDemo = isDemo
+        self.preferredRuntime = session.launcherState.preferredRuntime
         self.browserServerText = session.getPsyNetServerOverride()
         if isDemo || CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--snapshot") {
             let mp = manifest.capabilities["multiplayer"] as? [String: Any]
@@ -87,6 +99,14 @@ final class LauncherViewModel: ObservableObject {
             self.browserLobbies = HostingIO.filterBrowserLobbies(samples, mode: "all")
         } else {
             self.browserStatus = ManifestLoader.uiText(manifest.uiStrings, "ui.browser.empty")
+            if session.jsonStore.recoveredFromCorruption {
+                let bakName = session.jsonStore.corruptBackupURL?.lastPathComponent ?? ""
+                self.statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.settings.recovered_corrupt", ["backup": bakName])
+            } else if session.legacyConfigImportedThisSession {
+                self.statusMessage = session.legacyImportMessage.isEmpty
+                    ? ManifestLoader.uiText(manifest.uiStrings, "ui.settings.legacy_imported")
+                    : session.legacyImportMessage
+            }
         }
 
         activeObserver = NotificationCenter.default.addObserver(
@@ -124,7 +144,7 @@ final class LauncherViewModel: ObservableObject {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty
     }
 
-    private var isHeadlessOrDemo: Bool {
+    var isHeadlessOrDemo: Bool {
         let args = CommandLine.arguments
         return isDemo || args.contains("--demo") || args.contains("--snapshot") || args.contains("--dump-ui-tree")
     }
@@ -217,32 +237,105 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
+    func mergedKnownInstalls(snapshotDemo: Bool = false) -> [(path: String, source: String, label: String)] {
+        if snapshotDemo {
+            return [(path: "<GAME_DIR>", source: "steam", label: manifest.productName)]
+        }
+        var out: [(path: String, source: String, label: String)] = []
+        var seen = Set<String>()
+        func add(_ path: String, _ source: String, _ label: String) {
+            let cleaned = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, seen.insert(cleaned).inserted else { return }
+            out.append((path: cleaned, source: source.isEmpty ? "native" : source, label: label))
+        }
+        let activePath = session.gameDir.path
+        if !activePath.isEmpty && GameInstaller.hasFileMarkers(at: session.gameDir, manifest: manifest).ok {
+            var src = "native"
+            var lbl = ""
+            if let existing = session.launcherState.knownInstalls.first(where: { $0["path"] == activePath }) {
+                src = existing["source"] ?? "native"
+                lbl = existing["label"] ?? ""
+            }
+            add(activePath, src, lbl)
+        }
+        for cand in discoveredInstalls {
+            add(cand.url.path, cand.source, cand.label)
+        }
+        for ki in session.launcherState.knownInstalls {
+            let kp = (ki["path"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !kp.isEmpty && GameInstaller.hasFileMarkers(at: URL(fileURLWithPath: kp, isDirectory: true), manifest: manifest).ok {
+                add(kp, ki["source"] ?? "native", ki["label"] ?? "")
+            }
+        }
+        return out
+    }
+
+    func useKnownInstall(_ path: String) {
+        session.setGameDir(URL(fileURLWithPath: path, isDirectory: true))
+        invalidateEditionCache()
+        showingChooseGame = false
+        bump()
+    }
+
+    func updatePreferredRuntime(_ runtimeId: String) {
+        preferredRuntime = runtimeId
+        session.launcherState.setPreferredRuntime(runtimeId)
+        bump()
+    }
+
+    func startOnboardingScan() {
+        guard !isHeadlessOrDemo else { return }
+        let m = manifest
+        let runner = adapterRunner
+        let dataDir = session.dataDir
+        let installerEnabled = m.capabilityEnabled("installer")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = GameInstaller.discoverGameInstalls(manifest: m, adapterRunner: runner, dataDir: dataDir)
+            let installers = installerEnabled ? GameInstaller.discoverGogInstallers(manifest: m) : []
+            Task { @MainActor in
+                guard let self else { return }
+                self.discoveredInstalls = found
+                self.discoveredInstallers = installers
+                for cand in found {
+                    self.session.launcherState.addKnownInstall(cand.url.path, source: cand.source, label: cand.label, save: false)
+                }
+                if !found.isEmpty {
+                    try? self.session.launcherState.save()
+                }
+                self.bump()
+            }
+        }
+    }
+
     func startBackgroundDiscoveryIfNeeded() {
         guard session.launcherState.gameDir.isEmpty,
               !FileManager.default.fileExists(atPath: session.gameDir.path) else { return }
         let m = manifest
         let runner = adapterRunner
         let dataDir = session.dataDir
+        let installerEnabled = m.capabilityEnabled("installer")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let found = GameInstaller.discoverGameInstalls(manifest: m, adapterRunner: runner, dataDir: dataDir)
+            let installers = installerEnabled ? GameInstaller.discoverGogInstallers(manifest: m) : []
             Task { @MainActor in
                 guard let self else { return }
+                self.discoveredInstalls = found
+                self.discoveredInstallers = installers
+                for cand in found {
+                    self.session.launcherState.addKnownInstall(cand.url.path, source: cand.source, label: cand.label, save: false)
+                }
+                if !found.isEmpty {
+                    try? self.session.launcherState.save()
+                }
                 if found.count == 1 {
                     self.session.setGameDir(found[0].url)
+                    self.invalidateEditionCache()
                     self.bump()
                 } else if found.count > 1 {
-                    let alert = NSAlert()
-                    alert.messageText = self.ui("ui.home.choose_game")
-                    for cand in found {
-                        alert.addButton(withTitle: cand.url.path)
-                    }
-                    alert.addButton(withTitle: self.ui("ui.prep.close"))
-                    let resp = alert.runModal()
-                    let idx = resp.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                    if idx >= 0 && idx < found.count {
-                        self.session.setGameDir(found[idx].url)
-                        self.bump()
-                    }
+                    self.showingChooseGame = true
+                    self.bump()
+                } else {
+                    self.bump()
                 }
             }
         }
@@ -280,7 +373,11 @@ final class LauncherViewModel: ObservableObject {
     var editionStatus: (ready: Bool, title: String, subtitle: String) {
         let _ = revision
         let ed = getEditionVerification()
-        return (ed.ready, ed.title, ed.subtitle)
+        var sub = ed.subtitle
+        if !isHeadlessOrDemo && sub.contains("<GAME_DIR>") {
+            sub = sub.replacingOccurrences(of: "<GAME_DIR>", with: GameInstaller.displayGamePath(effectiveGameDir))
+        }
+        return (ed.ready, ed.title, sub)
     }
 
     var resolvedThemeName: String {
@@ -786,6 +883,14 @@ final class LauncherViewModel: ObservableObject {
             checkForUpdates()
             return
         }
+        if builtinAction == "create_snapshot" {
+            createNewSnapshot()
+            return
+        }
+        if builtinAction == "manage_snapshots" {
+            openSnapshots()
+            return
+        }
         if builtinAction == "open_link" {
             if let lk = linkKey,
                let links = manifest.product["links"] as? [String: String],
@@ -829,6 +934,50 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
+    func openSnapshots() {
+        snapshots = session.listSnapshots()
+        showingSnapshots = true
+        bump()
+    }
+
+    func createNewSnapshot() {
+        do {
+            let info = try session.createSnapshot()
+            snapshots = session.listSnapshots()
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.snapshots.created", ["id": info.id])
+            bump()
+        } catch {
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.snapshots.failed", ["reason": error.localizedDescription])
+            bump()
+        }
+    }
+
+    func restoreSnapshotItem(_ snapshotId: String) {
+        do {
+            let info = try session.restoreSnapshot(snapshotId)
+            invalidateEditionCache()
+            ensureActivePageVisible()
+            snapshots = session.listSnapshots()
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.snapshots.restored", ["id": info.id])
+            bump()
+        } catch {
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.snapshots.failed", ["reason": error.localizedDescription])
+            bump()
+        }
+    }
+
+    func deleteSnapshotItem(_ snapshotId: String) {
+        do {
+            _ = try session.deleteSnapshot(snapshotId)
+            snapshots = session.listSnapshots()
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.snapshots.deleted", ["id": snapshotId])
+            bump()
+        } catch {
+            statusMessage = ManifestLoader.uiText(manifest.uiStrings, "ui.snapshots.failed", ["reason": error.localizedDescription])
+            bump()
+        }
+    }
+
     func handleHomeRow(_ row: HomeRowSpec) {
         switch row.actionKind {
         case "open_tab":
@@ -852,6 +1001,10 @@ final class LauncherViewModel: ObservableObject {
         NSWorkspace.shared.open(effectiveGameDir)
     }
 
+    func cancelExtract() {
+        activeExtractCancel?.cancel()
+    }
+
     func selectGameFolder(_ url: URL) {
         let gog = GameInstaller.inspectGogInstaller(at: url, manifest: manifest)
         if gog.found {
@@ -859,20 +1012,54 @@ final class LauncherViewModel: ObservableObject {
                 statusMessage = "\(ui("ui.installer.missing_parts")): \(gog.missingParts.joined(separator: ", "))"
                 return
             }
-            statusMessage = ui("ui.installer.extracting")
+            guard !showingExtractProgress else { return }
+            showingChooseGame = false
+            let cancel = PrepareCancelHandle()
+            activeExtractCancel = cancel
+            extractProgress = 0.05
+            extractMessage = ui("ui.installer.extracting")
+            statusMessage = extractMessage
+            showingExtractProgress = true
             let manifestCopy = manifest
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
-                    let dest = try GameInstaller.extractGogInstaller(at: url, manifest: manifestCopy)
+                    let dest = try GameInstaller.extractGogInstaller(
+                        at: url,
+                        manifest: manifestCopy,
+                        onProgress: { [weak self] frac, text in
+                            Task { @MainActor in
+                                guard let self else { return }
+                                self.extractProgress = max(0.0, min(1.0, frac))
+                                self.extractMessage = text
+                                self.statusMessage = text
+                            }
+                        },
+                        cancelHandle: cancel
+                    )
                     Task { @MainActor in
-                        self?.session.setGameDir(dest)
-                        self?.statusMessage = self?.ui("ui.installer.complete") ?? ""
-                        self?.bump()
+                        guard let self else { return }
+                        self.activeExtractCancel = nil
+                        self.showingExtractProgress = false
+                        self.session.setGameDir(dest)
+                        self.invalidateEditionCache()
+                        self.statusMessage = self.ui("ui.installer.complete")
+                        self.bump()
+                    }
+                } catch is InstallerCanceledError {
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.activeExtractCancel = nil
+                        self.showingExtractProgress = false
+                        self.statusMessage = self.ui("ui.installer.canceled")
+                        self.bump()
                     }
                 } catch {
                     Task { @MainActor in
-                        self?.statusMessage = error.localizedDescription
-                        self?.bump()
+                        guard let self else { return }
+                        self.activeExtractCancel = nil
+                        self.showingExtractProgress = false
+                        self.statusMessage = error.localizedDescription
+                        self.bump()
                     }
                 }
             }
@@ -880,16 +1067,41 @@ final class LauncherViewModel: ObservableObject {
         }
         let resolved = GameInstaller.resolveChosenGameDir(url, manifest: manifest) ?? url
         session.setGameDir(resolved)
-        statusMessage = resolved.path
+        invalidateEditionCache()
+        statusMessage = GameInstaller.displayGamePath(resolved)
         bump()
     }
 
     func chooseGameFolder() {
+        showingChooseGame = true
+        if discoveredInstalls.isEmpty && !isHeadlessOrDemo {
+            startOnboardingScan()
+        }
+        bump()
+    }
+
+    func pickGameFolderFromDialog() {
+        showingChooseGame = false
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = manifest.capabilityEnabled("installer")
+        panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.title = ui("ui.home.choose_game")
+        panel.title = ui("ui.installer.choose_folder")
+        if panel.runModal() == .OK, let url = panel.url {
+            selectGameFolder(url)
+        }
+    }
+
+    func pickGogInstallerFromDialog() {
+        showingChooseGame = false
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        if let exeType = UTType(filenameExtension: "exe") {
+            panel.allowedContentTypes = [exeType]
+        }
+        panel.title = ui("ui.installer.choose_installer")
         if panel.runModal() == .OK, let url = panel.url {
             selectGameFolder(url)
         }

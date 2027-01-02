@@ -577,6 +577,57 @@
                 "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$))[^\\0]+$"
               }
             },
+            "scanRemovableMedia": {
+              "type": "boolean",
+              "default": true
+            },
+            "requiredBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "runtimes": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "labelKey"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/identifier"
+                  },
+                  "labelKey": {
+                    "$ref": "#/$defs/stringKey"
+                  },
+                  "platforms": {
+                    "$ref": "#/$defs/platformList"
+                  },
+                  "platformReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "if": {
+                  "required": [
+                    "platforms"
+                  ],
+                  "properties": {
+                    "platforms": {
+                      "maxItems": 2
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "platformReason"
+                  ]
+                }
+              }
+            },
             "editions": {
               "type": "array",
               "items": {
@@ -677,6 +728,112 @@
               "default": 500
             }
           }
+        },
+        "snapshots": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxSnapshots": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 10
+            },
+            "includeLauncherSettings": {
+              "type": "boolean",
+              "default": true
+            },
+            "targets": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "base",
+                  "path"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/identifier"
+                  },
+                  "labelKey": {
+                    "$ref": "#/$defs/stringKey"
+                  },
+                  "base": {
+                    "enum": [
+                      "game_dir",
+                      "data_dir",
+                      "documents",
+                      "appdata_roaming",
+                      "appdata_local",
+                      "user_config",
+                      "saved_games"
+                    ]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$))[^\\0]+$"
+                  },
+                  "optional": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "registryLocator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ],
+      "properties": {
+        "hive": {
+          "enum": [
+            "HKLM",
+            "HKCU"
+          ],
+          "default": "HKLM"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "auto",
+            "registry32",
+            "registry64"
+          ],
+          "default": "auto"
+        },
+        "kind": {
+          "enum": [
+            "path",
+            "uninstall",
+            "app_paths"
+          ],
+          "default": "path"
+        },
+        "stripFilename": {
+          "type": "boolean",
+          "default": false
         }
       }
     },
@@ -684,8 +841,19 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "source",
-        "paths"
+        "source"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "paths"
+          ]
+        },
+        {
+          "required": [
+            "registry"
+          ]
+        }
       ],
       "properties": {
         "source": {
@@ -704,6 +872,23 @@
         "platforms": {
           "$ref": "#/$defs/platformList"
         },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "skipDirs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\\\/\\0]+$"
+          }
+        },
+        "allowRemovable": {
+          "type": "boolean"
+        },
         "paths": {
           "type": "array",
           "minItems": 1,
@@ -713,6 +898,13 @@
             "not": {
               "pattern": "(^|[\\\\/])\\.\\.([\\\\/]|$)"
             }
+          }
+        },
+        "registry": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registryLocator"
           }
         }
       }
@@ -891,7 +1083,8 @@
               "on_game_launched",
               "on_game_exited",
               "check_game_running",
-              "diagnose"
+              "diagnose",
+              "import_legacy_config"
             ]
           }
         }
@@ -1068,7 +1261,12 @@
             "base": {
               "enum": [
                 "game_dir",
-                "data_dir"
+                "data_dir",
+                "documents",
+                "appdata_roaming",
+                "appdata_local",
+                "user_config",
+                "saved_games"
               ],
               "default": "game_dir"
             },
@@ -1094,6 +1292,54 @@
             "reloadOnExternalEdit": {
               "type": "boolean",
               "default": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "key",
+            "value"
+          ],
+          "properties": {
+            "driver": {
+              "const": "registry"
+            },
+            "hive": {
+              "enum": [
+                "HKCU",
+                "HKLM"
+              ],
+              "default": "HKCU"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "not": {
+                "pattern": "(^|[\\\\/])\\.\\.([\\\\/]|$)"
+              }
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            },
+            "valueType": {
+              "enum": [
+                "string",
+                "dword",
+                "bool_dword"
+              ],
+              "default": "string"
+            },
+            "view": {
+              "enum": [
+                "default",
+                "registry32",
+                "registry64"
+              ],
+              "default": "default"
             }
           }
         },
@@ -1306,7 +1552,9 @@
             "choose_game_folder",
             "generate_problem_report",
             "check_for_updates",
-            "open_link"
+            "open_link",
+            "create_snapshot",
+            "manage_snapshots"
           ]
         },
         "linkKey": {

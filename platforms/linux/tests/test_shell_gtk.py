@@ -659,6 +659,97 @@ class LinuxShellTests(unittest.TestCase):
                 raise errors[0]
             self.assertEqual(ran, [True])
 
+    def test_choose_game_dialog_and_snapshot_manager_actions(self) -> None:
+        import shutil
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.controls import ControlBinding
+            from psylaunch_gtk.window import PsylaunchWindow
+        except (ImportError, ValueError):
+            self.skipTest("GTK 4 bindings not available")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            mdir = base / "game_manifest"
+            shutil.copytree(DEMO_DIR, mdir)
+            raw = json.loads((mdir / "launcher.json").read_text(encoding="utf-8"))
+            raw["capabilities"]["installer"]["runtimes"] = [
+                {"id": "native", "labelKey": "ui.nav.home"},
+                {"id": "proton", "labelKey": "ui.nav.home"},
+            ]
+            raw["capabilities"]["snapshots"] = {
+                "enabled": True,
+                "maxSnapshots": 5,
+                "includeLauncherSettings": True,
+                "targets": [],
+            }
+            (mdir / "launcher.json").write_text(json.dumps(raw), encoding="utf-8")
+            manifest = load_manifest(mdir, platform="linux", environment="native")
+            data_dir = base / "data"
+            game_dir = base / "gamedir"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="io.psylaunch.test.choosegame_snaps")
+            ran: list[bool] = []
+            errors: list[BaseException] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark", is_demo=True, enable_pad_poll=False)
+                try:
+                    cg = win._open_choose_game_dialog(snapshot_demo=True)
+                    self.assertIsNotNone(cg)
+                    self.assertEqual(cg.get_title(), manifest.ui_strings["ui.home.choose_game"])
+                    cg.close()
+
+                    create_bind = ControlBinding(
+                        id="_snap_create",
+                        type="action_row",
+                        title="Create",
+                        subtitle="",
+                        choices=(),
+                        unit="",
+                        button_label="Create",
+                        placeholder="",
+                        picker_mode="directory",
+                        min_value=None,
+                        max_value=None,
+                        step=None,
+                        builtin_action="create_snapshot",
+                        action_id=None,
+                        getter=lambda: None,
+                        setter=lambda _v: None,
+                        is_visible=lambda: True,
+                        is_enabled=lambda: True,
+                    )
+                    win._on_control_action(create_bind)
+                    snaps = session.list_snapshots()
+                    self.assertEqual(len(snaps), 1)
+                    self.assertIn(snaps[0].id, win._status_bar_label.get_label())
+
+                    sdlg = win._open_snapshots_dialog()
+                    self.assertEqual(sdlg.get_title(), manifest.ui_strings["ui.snapshots.title"])
+                    sdlg.close()
+                    ran.append(True)
+                except BaseException as exc:  # pragma: no cover
+                    errors.append(exc)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            if errors:
+                raise errors[0]
+            self.assertEqual(ran, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

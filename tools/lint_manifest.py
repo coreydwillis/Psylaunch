@@ -37,6 +37,8 @@ VALID_CAPABILITIES = (
     "installer",
     "recomp",
     "problemReport",
+    "simpleMode",
+    "snapshots",
     "controller",
     "controller_xbox",
     "controller_playstation",
@@ -666,13 +668,103 @@ def lint_game_dir(
                         for p in platforms:
                             if p not in ALL_PLATFORMS:
                                 errors.append(f"{rloc}.platforms: unknown platform {p!r}")
+                max_depth = loc_rule.get("maxDepth")
+                if max_depth is not None and (isinstance(max_depth, bool) or not isinstance(max_depth, int) or not (0 <= max_depth <= 8)):
+                    errors.append(f"{rloc}.maxDepth: must be an integer between 0 and 8 (got {max_depth!r})")
+                skip_dirs = loc_rule.get("skipDirs")
+                if skip_dirs is not None:
+                    if not isinstance(skip_dirs, list):
+                        errors.append(f"{rloc}.skipDirs: must be a list")
+                    else:
+                        for sidx, sd in enumerate(skip_dirs):
+                            if not isinstance(sd, str) or not sd or "/" in sd or "\\" in sd or "\x00" in sd:
+                                errors.append(f"{rloc}.skipDirs[{sidx}]: invalid directory name {sd!r}")
+                if "allowRemovable" in loc_rule and not isinstance(loc_rule["allowRemovable"], bool):
+                    errors.append(f"{rloc}.allowRemovable: must be a boolean")
                 paths = loc_rule.get("paths")
-                if not isinstance(paths, list) or not paths:
-                    errors.append(f"{rloc}.paths: must be a non-empty list")
+                reg_rules = loc_rule.get("registry")
+                has_paths = isinstance(paths, list) and len(paths) > 0
+                has_reg = isinstance(reg_rules, list) and len(reg_rules) > 0
+                if not has_paths and not has_reg:
+                    errors.append(f"{rloc}: locator rule requires non-empty paths and/or registry")
+                if paths is not None:
+                    if not isinstance(paths, list) or not paths:
+                        errors.append(f"{rloc}.paths: must be a non-empty list")
+                    else:
+                        for pidx, lpath in enumerate(paths):
+                            if not isinstance(lpath, str) or not lpath.strip() or "\x00" in lpath or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", lpath):
+                                errors.append(f"{rloc}.paths[{pidx}]: unsafe or empty locator path {lpath!r}")
+                if reg_rules is not None:
+                    if not isinstance(reg_rules, list) or not reg_rules:
+                        errors.append(f"{rloc}.registry: must be a non-empty list")
+                    else:
+                        for gidx, rr in enumerate(reg_rules):
+                            gloc = f"{rloc}.registry[{gidx}]"
+                            if not isinstance(rr, dict):
+                                errors.append(f"{gloc}: registry locator must be an object")
+                                continue
+                            if rr.get("hive", "HKLM") not in ("HKLM", "HKCU"):
+                                errors.append(f"{gloc}.hive: must be 'HKLM' or 'HKCU'")
+                            if not isinstance(rr.get("key"), str) or not rr["key"].strip():
+                                errors.append(f"{gloc}.key: must be a non-empty string")
+                            if "value" in rr and not isinstance(rr["value"], str):
+                                errors.append(f"{gloc}.value: must be a string")
+                            if rr.get("view", "auto") not in ("auto", "registry32", "registry64"):
+                                errors.append(f"{gloc}.view: must be 'auto', 'registry32', or 'registry64'")
+                            if rr.get("kind", "path") not in ("path", "uninstall", "app_paths"):
+                                errors.append(f"{gloc}.kind: must be 'path', 'uninstall', or 'app_paths'")
+                            if "stripFilename" in rr and not isinstance(rr["stripFilename"], bool):
+                                errors.append(f"{gloc}.stripFilename: must be a boolean")
+            if "scanRemovableMedia" in installer and not isinstance(installer["scanRemovableMedia"], bool):
+                errors.append("capabilities.installer.scanRemovableMedia: must be a boolean")
+            req_bytes = installer.get("requiredBytes")
+            if req_bytes is not None and (isinstance(req_bytes, bool) or not isinstance(req_bytes, int) or req_bytes < 0):
+                errors.append(f"capabilities.installer.requiredBytes: must be a non-negative integer (got {req_bytes!r})")
+            rt_ids: set[str] = set()
+            for ridx, rt in enumerate(installer.get("runtimes") or []):
+                rt_loc = f"capabilities.installer.runtimes[{ridx}]"
+                if not isinstance(rt, dict):
+                    errors.append(f"{rt_loc}: runtime must be an object")
+                    continue
+                rt_id = rt.get("id")
+                if not isinstance(rt_id, str) or not rt_id:
+                    errors.append(f"{rt_loc}.id: missing runtime id")
+                elif rt_id in rt_ids:
+                    errors.append(f"{rt_loc}.id: duplicate runtime id {rt_id!r}")
                 else:
-                    for pidx, lpath in enumerate(paths):
-                        if not isinstance(lpath, str) or not lpath.strip() or "\x00" in lpath or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", lpath):
-                            errors.append(f"{rloc}.paths[{pidx}]: unsafe or empty locator path {lpath!r}")
+                    rt_ids.add(rt_id)
+                rt_label = _resolve_string(rt.get("labelKey", ""), f"{rt_loc}.labelKey", strings, std_strings, False, errors)
+                _check_platform_filter(rt, rt_loc, f"Runtime: {rt_label}", "Runtime", errors, diffs)
+        snapshots_cap = capabilities.get("snapshots") or {}
+        if isinstance(snapshots_cap, dict):
+            valid_bases = ("game_dir", "data_dir", "documents", "appdata_roaming", "appdata_local", "user_config", "saved_games")
+            max_snaps = snapshots_cap.get("maxSnapshots")
+            if max_snaps is not None and (isinstance(max_snaps, bool) or not isinstance(max_snaps, int) or not (1 <= max_snaps <= 100)):
+                errors.append(f"capabilities.snapshots.maxSnapshots: must be an integer between 1 and 100 (got {max_snaps!r})")
+            if "includeLauncherSettings" in snapshots_cap and not isinstance(snapshots_cap["includeLauncherSettings"], bool):
+                errors.append("capabilities.snapshots.includeLauncherSettings: must be a boolean")
+            target_ids: set[str] = set()
+            for tidx, tgt in enumerate(snapshots_cap.get("targets") or []):
+                tloc = f"capabilities.snapshots.targets[{tidx}]"
+                if not isinstance(tgt, dict):
+                    errors.append(f"{tloc}: target must be an object")
+                    continue
+                tid = tgt.get("id")
+                if not isinstance(tid, str) or not tid:
+                    errors.append(f"{tloc}.id: missing target id")
+                elif tid in target_ids:
+                    errors.append(f"{tloc}.id: duplicate target id {tid!r}")
+                else:
+                    target_ids.add(tid)
+                if "labelKey" in tgt:
+                    _resolve_string(tgt["labelKey"], f"{tloc}.labelKey", strings, std_strings, False, errors)
+                if tgt.get("base") not in valid_bases:
+                    errors.append(f"{tloc}.base: invalid base {tgt.get('base')!r}")
+                tpath = tgt.get("path")
+                if not isinstance(tpath, str) or not tpath or tpath.startswith(("/", "\\")) or "\x00" in tpath or re.match(r"^[A-Za-z]:", tpath) or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", tpath):
+                    errors.append(f"{tloc}.path: unsafe or empty target path {tpath!r}")
+                if "optional" in tgt and not isinstance(tgt["optional"], bool):
+                    errors.append(f"{tloc}.optional: must be a boolean")
         problem_report = capabilities.get("problemReport") or {}
         if isinstance(problem_report, dict):
             for idx, log_rel in enumerate(problem_report.get("logFiles") or []):
@@ -965,19 +1057,29 @@ def lint_game_dir(
                     ctrl_title,
                 )
 
-                # Security check: secret controls cannot bind to plaintext persistent files
-                if ctype == "secret":
-                    bindings_to_check: list[tuple[str, Any]] = []
-                    if isinstance(ctrl.get("bind"), dict):
-                        bindings_to_check.append((f"{cloc}", ctrl.get("bind")))
-                    if isinstance(ctrl.get("bindByPlatform"), dict):
-                        for bp, bval in ctrl["bindByPlatform"].items():
-                            if isinstance(bval, dict):
-                                bindings_to_check.append((f"{cloc}.bindByPlatform.{bp}", bval))
-                    for bloc, bind in bindings_to_check:
-                        driver = bind.get("driver")
+                # Security check: secret controls cannot bind to plaintext persistent files or registry
+                bindings_to_check: list[tuple[str, Any]] = []
+                if isinstance(ctrl.get("bind"), dict):
+                    bindings_to_check.append((f"{cloc}", ctrl.get("bind")))
+                if isinstance(ctrl.get("bindByPlatform"), dict):
+                    for bp, bval in ctrl["bindByPlatform"].items():
+                        if isinstance(bval, dict):
+                            bindings_to_check.append((f"{cloc}.bindByPlatform.{bp}", bval))
+                valid_ini_bases = ("game_dir", "data_dir", "documents", "appdata_roaming", "appdata_local", "user_config", "saved_games")
+                for bloc, bind in bindings_to_check:
+                    driver = bind.get("driver")
+                    if driver == "ini":
+                        base = bind.get("base", "game_dir")
+                        if base not in valid_ini_bases:
+                            errors.append(f"{bloc}.base: invalid ini base {base!r}")
+                        ini_file = bind.get("file")
+                        if not isinstance(ini_file, str) or not ini_file or ini_file.startswith(("/", "\\")) or "\x00" in ini_file or re.match(r"^[A-Za-z]:", ini_file) or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", ini_file):
+                            errors.append(f"{bloc}.file: unsafe or empty ini file path {ini_file!r}")
+                    if ctype == "secret":
                         if driver == "ini":
                             errors.append(f"{bloc}: secret control cannot bind to plaintext ini driver")
+                        elif driver == "registry":
+                            errors.append(f"{bloc}: secret control cannot bind to plaintext registry driver")
                         elif driver == "launch_plan":
                             errors.append(
                                 f"{bloc}: secret control cannot bind to launch_plan CLI args or env vars; use adapter"

@@ -348,10 +348,12 @@ namespace Psylaunch
         public string ControllerDefaultLayout { get; set; }
         public bool NintendoConfirmEast { get; set; }
         public RadialWheelTheme RadialWheelTheme { get; set; }
+        public List<ChoiceOption> InstallerRuntimes { get; set; }
 
         public ResolvedManifest()
         {
             RadialWheelTheme = new RadialWheelTheme();
+            InstallerRuntimes = new List<ChoiceOption>();
         }
 
         public bool CapabilityEnabled(string name)
@@ -1371,6 +1373,28 @@ namespace Psylaunch
             string controllerDefaultLayout = (rawDefLayout == "xbox" || rawDefLayout == "playstation" || rawDefLayout == "nintendo") ? rawDefLayout : "auto";
             bool nintendoConfirmEast = !string.Equals((GetString(controllerCap, "nintendoConfirmStyle", "east") ?? "east").Trim(), "south", StringComparison.OrdinalIgnoreCase);
 
+            var installerCap = GetDict(capabilities, "installer");
+            var installerRuntimes = new List<ChoiceOption>();
+            var rawRuntimes = installerCap != null ? GetList(installerCap, "runtimes") : null;
+            if (rawRuntimes != null)
+            {
+                foreach (var rtObj in rawRuntimes)
+                {
+                    var rt = rtObj as IDictionary<string, object>;
+                    if (rt == null || !MatchesContext(rt, platform, environment)) continue;
+                    string rtId = (GetString(rt, "id", "") ?? "").Trim();
+                    if (rtId.Length == 0) continue;
+                    string lk = GetString(rt, "labelKey", null);
+                    string lbl = rtId;
+                    if (!string.IsNullOrEmpty(lk))
+                    {
+                        List<string> rtKws;
+                        lbl = StringEntry(lk, strings, stdStrings, false, out rtKws);
+                    }
+                    installerRuntimes.Add(new ChoiceOption { Value = rtId, Label = string.IsNullOrEmpty(lbl) ? rtId : lbl });
+                }
+            }
+
             var productTheme = new Dictionary<string, string>(StringComparer.Ordinal);
             var rawTheme = GetDict(product, "theme");
             if (rawTheme != null)
@@ -1408,6 +1432,7 @@ namespace Psylaunch
                 ControllerDefaultLayout = controllerDefaultLayout,
                 NintendoConfirmEast = nintendoConfirmEast,
                 RadialWheelTheme = RadialWheelTheme.Load(root, stdCatalogPath),
+                InstallerRuntimes = installerRuntimes,
             };
         }
 

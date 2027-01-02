@@ -184,6 +184,31 @@
     "ui.section.expand": "{title} ausklappen",
     "ui.section.collapse": "{title} einklappen",
     "ui.radial_preview.off": "Waffenrad ist ausgeschaltet",
+    "ui.onboarding.title": "Spieldateien einrichten",
+    "ui.onboarding.subtitle_installer": "Wähle einen installierten Spielordner, entpacke einen GOG-Offline-Installer oder wähle unten eine gefundene Kopie aus.",
+    "ui.onboarding.subtitle_folder": "Wähle deinen installierten Spielordner oder unten eine gefundene Kopie aus.",
+    "ui.onboarding.detected_installs": "Gefundene Spielkopien",
+    "ui.onboarding.detected_installers": "Gefundene GOG-Offline-Installer",
+    "ui.onboarding.use_copy": "Verwenden",
+    "ui.onboarding.active_copy": "Aktiv",
+    "ui.onboarding.unpack_installer": "Entpacken",
+    "ui.onboarding.rescan": "Erneut suchen",
+    "ui.onboarding.runtime_label": "Laufzeit",
+    "ui.installer.low_disk_space": "Nicht genug freier Speicherplatz (benötigt {required}, verfügbar {available}).",
+    "ui.installer.canceled": "Entpacken des Installers abgebrochen.",
+    "ui.installer.extracting_progress": "GOG-Offline-Installer wird entpackt ({percent}%)...",
+    "ui.settings.recovered_corrupt": "Beschädigte Einstellungsdatei wurde auf Standard zurückgesetzt (Sicherung: {backup}).",
+    "ui.settings.legacy_imported": "Einstellungen aus früherer Konfiguration importiert.",
+    "ui.snapshots.title": "Spielstand- & Konfigurationssicherungen",
+    "ui.snapshots.empty": "Noch keine Sicherungen erstellt.",
+    "ui.snapshots.create": "Sicherung erstellen",
+    "ui.snapshots.restore": "Wiederherstellen",
+    "ui.snapshots.delete": "Löschen",
+    "ui.snapshots.created": "Sicherung {id} erstellt.",
+    "ui.snapshots.restored": "Sicherung {id} wiederhergestellt.",
+    "ui.snapshots.deleted": "Sicherung {id} gelöscht.",
+    "ui.snapshots.failed": "Sicherungsaktion fehlgeschlagen: {reason}",
+    "ui.snapshots.item_summary": "{date} ({count} Dateien)",
     "std.display.resolution.title": {
       "text": "Auflösung",
       "keywords": ["bildschirm", "größe", "breite", "höhe"]
@@ -419,6 +444,12 @@
       "text": "Spielstände",
       "keywords": ["speicherstände", "ordner"]
     },
-    "std.game.saves_folder.button": "Ordner öffnen"
+    "std.game.saves_folder.button": "Ordner öffnen",
+    "std.game.snapshots.title": {
+      "text": "Spielstand- & Konfigurationssicherungen",
+      "keywords": ["sicherung", "snapshot", "wiederherstellen", "spielstände"]
+    },
+    "std.game.snapshots.subtitle": "Erstelle, stelle wieder her oder lösche lokale Sicherungen von Spielständen und Konfigurationsdateien.",
+    "std.game.snapshots.button": "Sicherungen verwalten"
   }
 }

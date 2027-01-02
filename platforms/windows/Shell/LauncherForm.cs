@@ -101,6 +101,10 @@ namespace Psylaunch.Shell
         string _lastPsyNetStatus = "";
         string _editionCacheDir;
         EditionVerification _editionCacheVal;
+        List<GameInstallCandidate> _discoveredInstalls = new List<GameInstallCandidate>();
+        List<GogInstallerInfo> _discoveredInstallers = new List<GogInstallerInfo>();
+        bool _extractInProgress;
+        volatile bool _extractCancelRequested;
 
         bool CanSelfInstallUpdate(out ReleaseAsset asset)
         {
@@ -267,6 +271,18 @@ namespace Psylaunch.Shell
             Load += (s, e) => { Theme.StyleFrame(this); Theme.RefreshControls(this); };
             LayoutChrome();
             RefreshAll();
+            if (!_isDemo && !IsDemoOrSnapshot())
+            {
+                if (_session.JsonStore.RecoveredFromCorruption)
+                {
+                    string bakName = Path.GetFileName(_session.JsonStore.CorruptBackupPath ?? "");
+                    SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.settings.recovered_corrupt", new KeyValuePair<string, string>("backup", bakName)));
+                }
+                else if (_session.LegacyConfigImportedThisSession)
+                {
+                    SetStatus(!string.IsNullOrEmpty(_session.LegacyImportMessage) ? _session.LegacyImportMessage : Ui("ui.settings.legacy_imported"));
+                }
+            }
             ShowPage("home");
         }
 
@@ -275,43 +291,35 @@ namespace Psylaunch.Shell
             if (!string.IsNullOrEmpty(_session.State.GameDir) || Directory.Exists(_session.GameDir)) return;
             var runner = _runner;
             string dataDir = _session.DataDir;
+            bool installerEnabled = _manifest.CapabilityEnabled("installer");
             var t = new System.Threading.Thread(() =>
             {
                 var verified = GameInstaller.DiscoverGameInstalls(_manifest, null, runner, dataDir);
-                if (verified.Count == 0 || IsDisposed || !IsHandleCreated) return;
+                var installers = installerEnabled ? GameInstaller.DiscoverGogInstallers(_manifest) : new List<GogInstallerInfo>();
+                if (IsDisposed || !IsHandleCreated) return;
                 BeginInvoke((Action)(() =>
                 {
                     if (IsDisposed) return;
+                    _discoveredInstalls = verified;
+                    _discoveredInstallers = installers;
+                    foreach (var c in verified)
+                        _session.State.AddKnownInstall(c.Path, c.Source, c.Label, false);
+                    if (verified.Count > 0)
+                        _session.State.Save();
                     if (verified.Count == 1)
                     {
                         _session.SetGameDir(verified[0].Path);
+                        InvalidateEditionCache();
                         RefreshAll();
+                    }
+                    else if (verified.Count > 1)
+                    {
+                        RefreshAll();
+                        OnChooseGame();
                     }
                     else
                     {
-                        using (var dlg = new Form
-                        {
-                            Text = Ui("ui.home.choose_game"),
-                            StartPosition = FormStartPosition.CenterParent,
-                            Width = Theme.S(480),
-                            Height = Theme.S(260),
-                            MinimizeBox = false,
-                            MaximizeBox = false,
-                        })
-                        {
-                            var list = new ListBox { Dock = DockStyle.Fill, Font = Theme.Body };
-                            foreach (var c in verified) list.Items.Add(c.Path);
-                            if (list.Items.Count > 0) list.SelectedIndex = 0;
-                            var ok = new Button { Text = "OK", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
-                            dlg.Controls.Add(list);
-                            dlg.Controls.Add(ok);
-                            dlg.AcceptButton = ok;
-                            if (dlg.ShowDialog(this) == DialogResult.OK && list.SelectedItem is string chosen)
-                            {
-                                _session.SetGameDir(chosen);
-                                RefreshAll();
-                            }
-                        }
+                        RefreshAll();
                     }
                 }));
             }) { IsBackground = true };
@@ -658,7 +666,33 @@ namespace Psylaunch.Shell
         {
             var ed = GetEditionVerification();
             string statusTitle = ed.Title, statusSub = ed.Subtitle;
+            bool live = !_isDemo && !IsDemoOrSnapshot();
+            if (live && !string.IsNullOrEmpty(statusSub) && statusSub.IndexOf("<GAME_DIR>", StringComparison.Ordinal) >= 0)
+                statusSub = statusSub.Replace("<GAME_DIR>", GameInstaller.DisplayGamePath(EffectiveGameDir()));
             _homePanel.UpdateStatus(statusTitle, statusSub, _launchState, _updateVisible, _updateMessage, _session.IsVisible);
+            if (live && !ed.Ready)
+            {
+                var installPairs = new List<KeyValuePair<string, string>>();
+                foreach (var ki in MergedKnownInstalls(false))
+                    installPairs.Add(new KeyValuePair<string, string>(GameInstaller.DisplayGamePath(ki.Path), ki.Source));
+                var installerPaths = new List<string>();
+                foreach (var info in _discoveredInstallers)
+                    if (!string.IsNullOrEmpty(info.InstallerExe)) installerPaths.Add(info.InstallerExe);
+                _homePanel.UpdateOnboarding(
+                    true,
+                    _manifest.CapabilityEnabled("installer"),
+                    installPairs,
+                    installerPaths,
+                    p => { _session.SetGameDir(p); InvalidateEditionCache(); RefreshAll(); },
+                    exe => HandleSelectedSource(exe),
+                    PickGameFolderDialog,
+                    PickGogInstallerDialog,
+                    StartOnboardingScan);
+            }
+            else
+            {
+                _homePanel.UpdateOnboarding(false, false, null, null, null, null, null, null, null);
+            }
 
             string firstVisibleTab = null;
             bool activeTabHidden = false;
@@ -1815,6 +1849,19 @@ namespace Psylaunch.Shell
             }
             else if (binding.BuiltinAction == "generate_problem_report") GenerateProblemReport();
             else if (binding.BuiltinAction == "check_for_updates") CheckForUpdates();
+            else if (binding.BuiltinAction == "create_snapshot")
+            {
+                try
+                {
+                    var info = _session.CreateSnapshot();
+                    SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.created", new KeyValuePair<string, string>("id", info.Id)));
+                }
+                catch (Exception ex)
+                {
+                    SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.failed", new KeyValuePair<string, string>("reason", ex.Message)));
+                }
+            }
+            else if (binding.BuiltinAction == "manage_snapshots") ShowSnapshotsDialog();
             else if (binding.BuiltinAction == "open_link")
             {
                 object linksObj, targetObj;
@@ -2270,6 +2317,100 @@ namespace Psylaunch.Shell
                 Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
         }
 
+        List<GameInstallCandidate> MergedKnownInstalls(bool snapshotDemo)
+        {
+            var result = new List<GameInstallCandidate>();
+            if (snapshotDemo)
+            {
+                result.Add(new GameInstallCandidate { Path = "<GAME_DIR>", Source = "steam", Label = _manifest.ProductName });
+                return result;
+            }
+            var seen = new HashSet<string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            Action<string, string, string> add = (pathStr, source, label) =>
+            {
+                string cleaned = (pathStr ?? "").Trim();
+                if (cleaned.Length == 0 || !seen.Add(cleaned)) return;
+                result.Add(new GameInstallCandidate { Path = cleaned, Source = string.IsNullOrEmpty(source) ? "native" : source, Label = label ?? "" });
+            };
+            List<string> missing;
+            string active = EffectiveGameDir() ?? "";
+            if (active.Length > 0 && GameInstaller.HasFileMarkers(active, _manifest, out missing))
+            {
+                string src = "native";
+                string lbl = "";
+                foreach (var ki in _session.State.KnownInstalls)
+                {
+                    string kp;
+                    if (ki.TryGetValue("path", out kp) && string.Equals(kp, active, Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    {
+                        ki.TryGetValue("source", out src);
+                        ki.TryGetValue("label", out lbl);
+                        break;
+                    }
+                }
+                add(active, src, lbl);
+            }
+            foreach (var cand in _discoveredInstalls)
+                add(cand.Path, cand.Source, cand.Label);
+            foreach (var ki in _session.State.KnownInstalls)
+            {
+                string kp, ks, kl;
+                if (ki.TryGetValue("path", out kp) && !string.IsNullOrEmpty(kp) && GameInstaller.HasFileMarkers(kp, _manifest, out missing))
+                {
+                    ki.TryGetValue("source", out ks);
+                    ki.TryGetValue("label", out kl);
+                    add(kp, ks, kl);
+                }
+            }
+            return result;
+        }
+
+        void StartOnboardingScan()
+        {
+            if (_isDemo || IsDemoOrSnapshot()) return;
+            var runner = _runner;
+            string dataDir = _session.DataDir;
+            bool installerEnabled = _manifest.CapabilityEnabled("installer");
+            var t = new System.Threading.Thread(() =>
+            {
+                var found = GameInstaller.DiscoverGameInstalls(_manifest, null, runner, dataDir);
+                var installers = installerEnabled ? GameInstaller.DiscoverGogInstallers(_manifest) : new List<GogInstallerInfo>();
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed) return;
+                    _discoveredInstalls = found;
+                    _discoveredInstallers = installers;
+                    foreach (var c in found)
+                        _session.State.AddKnownInstall(c.Path, c.Source, c.Label, false);
+                    if (found.Count > 0)
+                        _session.State.Save();
+                    RefreshAll();
+                }));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        void PickGameFolderDialog()
+        {
+            string picked = FolderPicker.Pick(this, Ui("ui.installer.choose_folder"), EffectiveGameDir(), true);
+            if (!string.IsNullOrEmpty(picked)) HandleSelectedSource(picked);
+        }
+
+        void PickGogInstallerDialog()
+        {
+            using (var ofd = new OpenFileDialog
+            {
+                Title = Ui("ui.installer.choose_installer"),
+                Filter = Ui("ui.installer.filter_exe") + "|*.exe;*.EXE|" + Ui("ui.installer.filter_all") + "|*.*",
+                CheckFileExists = true,
+            })
+            {
+                if (ofd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(ofd.FileName))
+                    HandleSelectedSource(ofd.FileName);
+            }
+        }
+
         void HandleSelectedSource(string picked)
         {
             if (string.IsNullOrEmpty(picked)) return;
@@ -2281,24 +2422,107 @@ namespace Psylaunch.Shell
                     SetStatus(Ui("ui.installer.missing_parts") + ": " + string.Join(", ", gog.MissingParts.ToArray()));
                     return;
                 }
+                if (_extractInProgress) return;
+                _extractInProgress = true;
+                _extractCancelRequested = false;
                 SetStatus(Ui("ui.installer.extracting"));
+
+                var dlg = new Form
+                {
+                    Text = Ui("ui.home.choose_game"),
+                    BackColor = Theme.Window,
+                    Font = Theme.Body,
+                    ClientSize = new Size(Theme.S(440), Theme.S(148)),
+                    FormBorderStyle = FormBorderStyle.FixedDialog,
+                    StartPosition = FormStartPosition.CenterParent,
+                    MaximizeBox = false,
+                    MinimizeBox = false,
+                };
+                var msgLbl = new InkLabel
+                {
+                    Text = Ui("ui.installer.extracting"),
+                    Font = Theme.Body,
+                    Ink = Ink.Primary,
+                    AutoSize = false,
+                    Location = new Point(Theme.S(16), Theme.S(16)),
+                    Size = new Size(Theme.S(408), Theme.S(36)),
+                };
+                var pb = new ProgressBar
+                {
+                    Location = new Point(Theme.S(16), Theme.S(58)),
+                    Size = new Size(Theme.S(408), Theme.S(22)),
+                    Value = 5,
+                };
+                var btnCancel = new FluentButton { Text = Ui("ui.prep.cancel") };
+                btnCancel.Width = btnCancel.IdealWidth(96);
+                btnCancel.Location = new Point(dlg.ClientSize.Width - Theme.S(16) - btnCancel.Width, Theme.S(98));
+                btnCancel.Click += (s, e) => { _extractCancelRequested = true; };
+                dlg.Controls.Add(msgLbl);
+                dlg.Controls.Add(pb);
+                dlg.Controls.Add(btnCancel);
+                Theme.StyleFrame(dlg);
+                Theme.RefreshControls(dlg);
+                dlg.Show(this);
+
                 var t = new System.Threading.Thread(() =>
                 {
                     try
                     {
-                        string dest = GameInstaller.ExtractGogInstaller(picked, _manifest);
+                        string dest = GameInstaller.ExtractGogInstaller(
+                            picked,
+                            _manifest,
+                            null,
+                            null,
+                            null,
+                            (frac, text) =>
+                            {
+                                if (IsDisposed || !IsHandleCreated) return;
+                                BeginInvoke((Action)(() =>
+                                {
+                                    if (!dlg.IsDisposed)
+                                    {
+                                        msgLbl.Text = text ?? "";
+                                        int pct = Math.Max(0, Math.Min(100, (int)Math.Round(frac * 100.0)));
+                                        pb.Value = pct;
+                                    }
+                                    SetStatus(text ?? "");
+                                }));
+                            },
+                            () => _extractCancelRequested);
                         if (IsDisposed || !IsHandleCreated) return;
                         BeginInvoke((Action)(() =>
                         {
+                            _extractInProgress = false;
+                            if (!dlg.IsDisposed) dlg.Close();
+                            dlg.Dispose();
                             _session.SetGameDir(dest);
+                            InvalidateEditionCache();
                             SetStatus(Ui("ui.installer.complete"));
                             RefreshAll();
                         }));
                     }
-                    catch (Exception ex)
+                    catch (InstallerCanceledException)
                     {
                         if (IsDisposed || !IsHandleCreated) return;
-                        BeginInvoke((Action)(() => SetStatus(ex.Message)));
+                        BeginInvoke((Action)(() =>
+                        {
+                            _extractInProgress = false;
+                            if (!dlg.IsDisposed) dlg.Close();
+                            dlg.Dispose();
+                            SetStatus(Ui("ui.installer.canceled"));
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        string msg = ex.Message;
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            _extractInProgress = false;
+                            if (!dlg.IsDisposed) dlg.Close();
+                            dlg.Dispose();
+                            SetStatus(msg);
+                        }));
                     }
                 }) { IsBackground = true };
                 t.Start();
@@ -2306,14 +2530,327 @@ namespace Psylaunch.Shell
             }
             string resolved = GameInstaller.ResolveChosenGameDir(picked, _manifest) ?? picked;
             _session.SetGameDir(resolved);
-            SetStatus(resolved);
+            InvalidateEditionCache();
+            SetStatus(GameInstaller.DisplayGamePath(resolved));
             RefreshAll();
+        }
+
+        Form BuildChooseGameDialog(bool snapshotDemo)
+        {
+            bool installerEnabled = _manifest.CapabilityEnabled("installer");
+            int width = Theme.S(480);
+            int pad = Theme.S(16);
+            int innerW = width - pad * 2;
+            int y = pad;
+
+            var dlg = new Form
+            {
+                Text = Ui("ui.home.choose_game"),
+                BackColor = Theme.Window,
+                Font = Theme.Body,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false,
+                MinimizeBox = false,
+            };
+
+            string activePath = snapshotDemo ? "<GAME_DIR>" : (EffectiveGameDir() ?? "");
+            bool activeReady = snapshotDemo ? true : GetEditionVerification().Ready;
+            var installs = MergedKnownInstalls(snapshotDemo);
+
+            if (installs.Count > 0)
+            {
+                string hdr = Ui("ui.onboarding.detected_installs");
+                int hh = RowCard.MeasureTextHeight(hdr, Theme.BodyStrong, innerW) + Theme.S(2);
+                dlg.Controls.Add(new InkLabel { Text = hdr, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(innerW, hh) });
+                y += hh + Theme.S(8);
+                string activeLabel = Ui("ui.onboarding.active_copy");
+                string useLabel = Ui("ui.onboarding.use_copy");
+                foreach (var item in installs)
+                {
+                    string ipath = item.Path;
+                    string disp = snapshotDemo ? ipath : GameInstaller.DisplayGamePath(ipath);
+                    string src = string.IsNullOrEmpty(item.Source) ? "native" : item.Source;
+                    bool isActive = activeReady && string.Equals(ipath, activePath, Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+                    int rightW;
+                    Control rightCtrl;
+                    if (isActive)
+                    {
+                        var badge = new InkLabel
+                        {
+                            Text = activeLabel,
+                            Font = Theme.Caption,
+                            Ink = Ink.Accent,
+                            AutoSize = false,
+                            TextAlign = ContentAlignment.MiddleCenter,
+                        };
+                        rightW = TextRenderer.MeasureText(activeLabel, Theme.Caption).Width + Theme.S(16);
+                        badge.Size = new Size(Math.Max(Theme.S(56), rightW), Theme.S(24));
+                        rightCtrl = badge;
+                    }
+                    else
+                    {
+                        var btnUse = new FluentButton { Text = useLabel, AccessibleName = useLabel };
+                        btnUse.Width = btnUse.IdealWidth(72);
+                        rightW = btnUse.Width;
+                        btnUse.Click += (s, e) =>
+                        {
+                            _session.SetGameDir(ipath);
+                            InvalidateEditionCache();
+                            RefreshAll();
+                            dlg.Close();
+                        };
+                        rightCtrl = btnUse;
+                    }
+                    int tw = Math.Max(Theme.S(120), innerW - rightW - Theme.S(10));
+                    int ph = RowCard.MeasureTextHeight(disp, Theme.Body, tw) + Theme.S(2);
+                    int sh = RowCard.MeasureTextHeight(src, Theme.Caption, tw) + Theme.S(2);
+                    int rh = Math.Max(rightCtrl.Height, ph + sh);
+                    dlg.Controls.Add(new InkLabel { Text = disp, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(tw, ph) });
+                    dlg.Controls.Add(new InkLabel { Text = src, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Location = new Point(pad, y + ph), Size = new Size(tw, sh) });
+                    rightCtrl.Location = new Point(pad + innerW - rightW, y + (rh - rightCtrl.Height) / 2);
+                    dlg.Controls.Add(rightCtrl);
+                    y += rh + Theme.S(8);
+                }
+            }
+
+            if (_manifest.InstallerRuntimes != null && _manifest.InstallerRuntimes.Count >= 2)
+            {
+                string rtLabel = Ui("ui.onboarding.runtime_label");
+                int lw = TextRenderer.MeasureText(rtLabel, Theme.Body).Width + Theme.S(12);
+                var lblRt = new InkLabel { Text = rtLabel, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y + Theme.S(4)), Size = new Size(lw, Theme.S(24)) };
+                var combo = new FluentComboBox { Location = new Point(pad + lw + Theme.S(8), y), Size = new Size(Math.Max(Theme.S(120), innerW - lw - Theme.S(8)), Theme.S(32)) };
+                int selIdx = 0;
+                string curRt = _session.State.PreferredRuntime ?? "";
+                for (int i = 0; i < _manifest.InstallerRuntimes.Count; i++)
+                {
+                    var opt = _manifest.InstallerRuntimes[i];
+                    combo.Items.Add(opt.Label);
+                    if (string.Equals(Convert.ToString(opt.Value, CultureInfo.InvariantCulture), curRt, StringComparison.Ordinal))
+                        selIdx = i;
+                }
+                combo.SelectedIndex = selIdx;
+                combo.SelectedIndexChanged += (s, e) =>
+                {
+                    int idx = combo.SelectedIndex;
+                    if (idx >= 0 && idx < _manifest.InstallerRuntimes.Count)
+                        _session.State.SetPreferredRuntime(Convert.ToString(_manifest.InstallerRuntimes[idx].Value, CultureInfo.InvariantCulture));
+                };
+                dlg.Controls.Add(lblRt);
+                dlg.Controls.Add(combo);
+                y += Theme.S(40);
+            }
+
+            if (!snapshotDemo && installerEnabled && _discoveredInstallers.Count > 0)
+            {
+                string gogHdr = Ui("ui.onboarding.detected_installers");
+                int gh = RowCard.MeasureTextHeight(gogHdr, Theme.BodyStrong, innerW) + Theme.S(2);
+                dlg.Controls.Add(new InkLabel { Text = gogHdr, Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(innerW, gh) });
+                y += gh + Theme.S(6);
+                string unpackLabel = Ui("ui.onboarding.unpack_installer");
+                foreach (var info in _discoveredInstallers)
+                {
+                    if (string.IsNullOrEmpty(info.InstallerExe)) continue;
+                    string exePath = info.InstallerExe;
+                    var btnUnpack = new FluentButton { Text = unpackLabel, AccessibleName = unpackLabel };
+                    btnUnpack.Width = btnUnpack.IdealWidth(80);
+                    int tw = Math.Max(Theme.S(120), innerW - btnUnpack.Width - Theme.S(10));
+                    string fname = Path.GetFileName(exePath);
+                    string dirText = GameInstaller.DisplayGamePath(Path.GetDirectoryName(exePath) ?? "");
+                    int ph = RowCard.MeasureTextHeight(fname, Theme.Body, tw) + Theme.S(2);
+                    int sh = RowCard.MeasureTextHeight(dirText, Theme.Caption, tw) + Theme.S(2);
+                    int rh = Math.Max(btnUnpack.Height, ph + sh);
+                    dlg.Controls.Add(new InkLabel { Text = fname, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Location = new Point(pad, y), Size = new Size(tw, ph) });
+                    dlg.Controls.Add(new InkLabel { Text = dirText, Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false, Location = new Point(pad, y + ph), Size = new Size(tw, sh) });
+                    btnUnpack.Location = new Point(pad + innerW - btnUnpack.Width, y + (rh - btnUnpack.Height) / 2);
+                    btnUnpack.Click += (s, e) => { dlg.Close(); HandleSelectedSource(exePath); };
+                    dlg.Controls.Add(btnUnpack);
+                    y += rh + Theme.S(6);
+                }
+            }
+
+            y += Theme.S(8);
+            var btnFolder = new FluentButton { Text = Ui("ui.installer.choose_folder"), Accent = true };
+            btnFolder.Width = btnFolder.IdealWidth(120);
+            var btnClose = new FluentButton { Text = Ui("ui.prep.close") };
+            btnClose.Width = btnClose.IdealWidth(84);
+            FluentButton btnInst = null;
+            if (installerEnabled)
+            {
+                btnInst = new FluentButton { Text = Ui("ui.installer.choose_installer") };
+                btnInst.Width = btnInst.IdealWidth(120);
+            }
+            if (!snapshotDemo)
+            {
+                btnFolder.Click += (s, e) => { dlg.Close(); PickGameFolderDialog(); };
+                if (btnInst != null) btnInst.Click += (s, e) => { dlg.Close(); PickGogInstallerDialog(); };
+                btnClose.Click += (s, e) => dlg.Close();
+            }
+            int bx = pad;
+            int rowH = btnFolder.Height;
+            btnFolder.Location = new Point(bx, y);
+            dlg.Controls.Add(btnFolder);
+            bx += btnFolder.Width + Theme.S(8);
+            if (btnInst != null)
+            {
+                if (bx + btnInst.Width > width - pad)
+                {
+                    bx = pad;
+                    y += rowH + Theme.S(6);
+                }
+                btnInst.Location = new Point(bx, y);
+                dlg.Controls.Add(btnInst);
+                bx += btnInst.Width + Theme.S(8);
+                rowH = Math.Max(rowH, btnInst.Height);
+            }
+            if (bx + btnClose.Width > width - pad)
+            {
+                y += rowH + Theme.S(6);
+                btnClose.Location = new Point(width - pad - btnClose.Width, y);
+            }
+            else
+            {
+                btnClose.Location = new Point(width - pad - btnClose.Width, y);
+            }
+            dlg.Controls.Add(btnClose);
+            y += Math.Max(rowH, btnClose.Height) + pad;
+            dlg.ClientSize = new Size(width, Math.Max(Theme.S(140), y));
+            Theme.StyleFrame(dlg);
+            Theme.RefreshControls(dlg);
+            return dlg;
         }
 
         void OnChooseGame()
         {
-            string picked = FolderPicker.Pick(this, Ui("ui.home.choose_game"), EffectiveGameDir(), true);
-            if (!string.IsNullOrEmpty(picked)) HandleSelectedSource(picked);
+            using (var dlg = BuildChooseGameDialog(false))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        void ShowSnapshotsDialog()
+        {
+            int width = Theme.S(520);
+            int pad = Theme.S(16);
+            var dlg = new Form
+            {
+                Text = Ui("ui.snapshots.title"),
+                BackColor = Theme.Window,
+                Font = Theme.Body,
+                ClientSize = new Size(width, Theme.S(340)),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false,
+                MinimizeBox = false,
+            };
+            var listPanel = new Panel
+            {
+                Location = new Point(pad, pad),
+                Size = new Size(width - pad * 2, Theme.S(260)),
+                AutoScroll = true,
+                BackColor = Theme.Card,
+            };
+            dlg.Controls.Add(listPanel);
+
+            Action populate = null;
+            populate = () =>
+            {
+                while (listPanel.Controls.Count > 0)
+                {
+                    var old = listPanel.Controls[0];
+                    listPanel.Controls.RemoveAt(0);
+                    old.Dispose();
+                }
+                var snaps = _session.ListSnapshots();
+                int innerW = listPanel.ClientSize.Width - Theme.S(16) - SystemInformation.VerticalScrollBarWidth;
+                int sy = Theme.S(8);
+                if (snaps.Count == 0)
+                {
+                    string empty = Ui("ui.snapshots.empty");
+                    int eh = RowCard.MeasureTextHeight(empty, Theme.Body, Math.Max(Theme.S(120), innerW)) + Theme.S(2);
+                    listPanel.Controls.Add(new InkLabel { Text = empty, Font = Theme.Body, Ink = Ink.Secondary, AutoSize = false, Location = new Point(Theme.S(8), sy), Size = new Size(Math.Max(Theme.S(120), innerW), eh) });
+                    return;
+                }
+                string restoreLabel = Ui("ui.snapshots.restore");
+                string deleteLabel = Ui("ui.snapshots.delete");
+                foreach (var snap in snaps)
+                {
+                    string sid = snap.Id;
+                    string summary = ManifestLoader.UiText(
+                        _manifest.UiStrings,
+                        "ui.snapshots.item_summary",
+                        new KeyValuePair<string, string>("date", snap.CreatedAtUtc),
+                        new KeyValuePair<string, string>("count", snap.FileCount.ToString(CultureInfo.InvariantCulture)));
+                    var btnDel = new FluentButton { Text = deleteLabel };
+                    btnDel.Width = btnDel.IdealWidth(72);
+                    var btnRes = new FluentButton { Text = restoreLabel };
+                    btnRes.Width = btnRes.IdealWidth(76);
+                    int tw = Math.Max(Theme.S(100), innerW - btnDel.Width - btnRes.Width - Theme.S(16));
+                    int th = Math.Max(btnRes.Height, RowCard.MeasureTextHeight(summary, Theme.Body, tw) + Theme.S(2));
+                    listPanel.Controls.Add(new InkLabel { Text = summary, Font = Theme.Body, Ink = Ink.Primary, AutoSize = false, Location = new Point(Theme.S(8), sy), Size = new Size(tw, th) });
+                    btnRes.Location = new Point(Theme.S(8) + tw + Theme.S(6), sy + (th - btnRes.Height) / 2);
+                    btnDel.Location = new Point(btnRes.Right + Theme.S(6), sy + (th - btnDel.Height) / 2);
+                    btnRes.Click += (s, e) =>
+                    {
+                        try
+                        {
+                            var info = _session.RestoreSnapshot(sid);
+                            InvalidateEditionCache();
+                            RefreshAll();
+                            SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.restored", new KeyValuePair<string, string>("id", info.Id)));
+                        }
+                        catch (Exception ex)
+                        {
+                            SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.failed", new KeyValuePair<string, string>("reason", ex.Message)));
+                        }
+                    };
+                    btnDel.Click += (s, e) =>
+                    {
+                        try
+                        {
+                            _session.DeleteSnapshot(sid);
+                            SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.deleted", new KeyValuePair<string, string>("id", sid)));
+                            populate();
+                        }
+                        catch (Exception ex)
+                        {
+                            SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.failed", new KeyValuePair<string, string>("reason", ex.Message)));
+                        }
+                    };
+                    listPanel.Controls.Add(btnRes);
+                    listPanel.Controls.Add(btnDel);
+                    sy += th + Theme.S(8);
+                }
+            };
+
+            var btnCreate = new FluentButton { Text = Ui("ui.snapshots.create"), Accent = true };
+            btnCreate.Width = btnCreate.IdealWidth(120);
+            btnCreate.Location = new Point(pad, listPanel.Bottom + Theme.S(12));
+            btnCreate.Click += (s, e) =>
+            {
+                try
+                {
+                    var info = _session.CreateSnapshot();
+                    SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.created", new KeyValuePair<string, string>("id", info.Id)));
+                    populate();
+                }
+                catch (Exception ex)
+                {
+                    SetStatus(ManifestLoader.UiText(_manifest.UiStrings, "ui.snapshots.failed", new KeyValuePair<string, string>("reason", ex.Message)));
+                }
+            };
+            var btnClose = new FluentButton { Text = Ui("ui.prep.close") };
+            btnClose.Width = btnClose.IdealWidth(84);
+            btnClose.Location = new Point(width - pad - btnClose.Width, listPanel.Bottom + Theme.S(12));
+            btnClose.Click += (s, e) => dlg.Close();
+            dlg.Controls.Add(btnCreate);
+            dlg.Controls.Add(btnClose);
+            Theme.StyleFrame(dlg);
+            Theme.RefreshControls(dlg);
+            populate();
+            dlg.ShowDialog(this);
+            dlg.Dispose();
         }
 
         void SetStatus(string message)
@@ -2950,22 +3487,7 @@ namespace Psylaunch.Shell
             }
             if (name == "choose-game")
             {
-                var dlg = new Form
-                {
-                    Text = Ui("ui.home.choose_game"),
-                    BackColor = Theme.Window,
-                    Font = Theme.Body,
-                    ClientSize = new Size(Theme.S(380), Theme.S(160)),
-                    FormBorderStyle = FormBorderStyle.FixedDialog,
-                    StartPosition = FormStartPosition.CenterParent,
-                    MaximizeBox = false,
-                    MinimizeBox = false,
-                };
-                var b1 = new FluentButton { Text = Ui("ui.installer.choose_folder"), Location = new Point(Theme.S(20), Theme.S(24)), Width = Theme.S(340) };
-                var b2 = new FluentButton { Text = Ui("ui.installer.choose_installer"), Location = new Point(Theme.S(20), Theme.S(72)), Width = Theme.S(340) };
-                dlg.Controls.Add(b1);
-                dlg.Controls.Add(b2);
-                return dlg;
+                return BuildChooseGameDialog(true);
             }
             if (name == "prep")
             {

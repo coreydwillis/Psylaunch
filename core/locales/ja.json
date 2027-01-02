@@ -184,6 +184,31 @@
     "ui.section.expand": "{title} を展開",
     "ui.section.collapse": "{title} を折りたたむ",
     "ui.radial_preview.off": "武器ホイールはオフです",
+    "ui.onboarding.title": "ゲームファイルの設定",
+    "ui.onboarding.subtitle_installer": "インストール済みのゲームフォルダを選ぶか、GOGオフラインインストーラーを展開するか、下で見つかったコピーを選択してください。",
+    "ui.onboarding.subtitle_folder": "インストール済みのゲームフォルダを選ぶか、下で見つかったコピーを選択してください。",
+    "ui.onboarding.detected_installs": "検出されたゲームコピー",
+    "ui.onboarding.detected_installers": "検出されたGOGオフラインインストーラー",
+    "ui.onboarding.use_copy": "使用",
+    "ui.onboarding.active_copy": "使用中",
+    "ui.onboarding.unpack_installer": "展開",
+    "ui.onboarding.rescan": "再スキャン",
+    "ui.onboarding.runtime_label": "ランタイム",
+    "ui.installer.low_disk_space": "空き容量が不足しています (必要: {required}、空き: {available})。",
+    "ui.installer.canceled": "インストーラーの展開がキャンセルされました。",
+    "ui.installer.extracting_progress": "GOGオフラインインストーラーを展開中 ({percent}%)...",
+    "ui.settings.recovered_corrupt": "破損した設定ファイルを初期値に戻しました (バックアップ: {backup})。",
+    "ui.settings.legacy_imported": "以前の設定から設定をインポートしました。",
+    "ui.snapshots.title": "セーブ・設定バックアップ",
+    "ui.snapshots.empty": "バックアップはまだ作成されていません。",
+    "ui.snapshots.create": "バックアップ作成",
+    "ui.snapshots.restore": "復元",
+    "ui.snapshots.delete": "削除",
+    "ui.snapshots.created": "バックアップ {id} を作成しました。",
+    "ui.snapshots.restored": "バックアップ {id} を復元しました。",
+    "ui.snapshots.deleted": "バックアップ {id} を削除しました。",
+    "ui.snapshots.failed": "バックアップ操作に失敗しました: {reason}",
+    "ui.snapshots.item_summary": "{date} ({count} ファイル)",
     "std.display.resolution.title": {
       "text": "解像度",
       "keywords": ["画面", "サイズ", "解像度"]
@@ -419,6 +444,12 @@
       "text": "セーブデータ",
       "keywords": ["セーブ", "フォルダ"]
     },
-    "std.game.saves_folder.button": "フォルダを開く"
+    "std.game.saves_folder.button": "フォルダを開く",
+    "std.game.snapshots.title": {
+      "text": "セーブ・設定バックアップ",
+      "keywords": ["バックアップ", "スナップショット", "復元", "セーブ"]
+    },
+    "std.game.snapshots.subtitle": "セーブデータと設定ファイルのローカルバックアップを作成・復元・削除します。",
+    "std.game.snapshots.button": "バックアップ管理"
   }
 }

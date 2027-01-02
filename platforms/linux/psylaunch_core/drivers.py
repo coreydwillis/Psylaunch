@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapter import GameAdapterRunner, LaunchPlan
+from .installer import has_file_markers
 from .manifest import ChoiceOption, ControlSpec, ManifestError, ResolvedManifest, evaluate_predicate, resolve_safe_path, ui_text
 
 
@@ -275,13 +276,34 @@ class JsonStoreDriver:
         path: Path,
         target_version: int = 1,
         migrations: list[dict[str, Any]] | None = None,
+        *,
+        recover_corrupt: bool = False,
     ) -> None:
         self.path = path
         self.target_version = target_version
         self.migrations = list(migrations or [])
+        self.recover_corrupt = recover_corrupt
+        self.recovered_from_corruption: bool = False
+        self.corrupt_backup_path: Path | None = None
         self.data: dict[str, Any] = {"schemaVersion": target_version}
         self._ephemeral: dict[str, Any] = {}
         self.load()
+
+    def _backup_and_recover(self) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.path.with_name(f"{self.path.name}.corrupt-{stamp}.bak")
+        idx = 1
+        while backup.exists():
+            backup = self.path.with_name(f"{self.path.name}.corrupt-{stamp}-{idx}.bak")
+            idx += 1
+        try:
+            self.path.rename(backup)
+        except OSError:
+            shutil.copy2(self.path, backup)
+        self.data = {"schemaVersion": self.target_version}
+        self.recovered_from_corruption = True
+        self.corrupt_backup_path = backup
+        self.save()
 
     def load(self) -> None:
         if not self.path.is_file():
@@ -290,10 +312,22 @@ class JsonStoreDriver:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            if self.recover_corrupt:
+                self._backup_and_recover()
+                return
             raise ManifestError(f"{self.path}: failed to load settings store ({exc})") from exc
         if not isinstance(raw, dict):
+            if self.recover_corrupt:
+                self._backup_and_recover()
+                return
             raise ManifestError(f"{self.path}: settings store root must be a JSON object")
-        orig_version = _parse_schema_version(raw)
+        try:
+            orig_version = _parse_schema_version(raw)
+        except ManifestError:
+            if self.recover_corrupt:
+                self._backup_and_recover()
+                return
+            raise
         migrated = apply_migrations(raw, self.target_version, self.migrations)
         self.data = migrated
         if orig_version < self.target_version:
@@ -509,6 +543,8 @@ def default_update_channel(product_version: str) -> str:
 class LauncherState:
     """Launcher-owned state stored in launcher-state.json, separate from consumer settingsSchema."""
 
+    MAX_KNOWN_INSTALLS = 16
+
     def __init__(self, data_dir: Path, default_update_channel: str = "stable") -> None:
         self.path = data_dir.resolve() / "launcher-state.json"
         self.game_dir: str = ""
@@ -520,6 +556,9 @@ class LauncherState:
         self.dismissed_update_tag: str = ""
         self.update_etag: str = ""
         self.update_rate_limit_reset_utc: str = ""
+        self.known_installs: list[dict[str, str]] = []
+        self.preferred_runtime: str = ""
+        self.legacy_config_imported: bool = False
         self.load()
 
     def load(self) -> None:
@@ -558,6 +597,31 @@ class LauncherState:
         ur = raw.get("updateRateLimitResetUtc")
         if isinstance(ur, str):
             self.update_rate_limit_reset_utc = ur.strip()
+        ki = raw.get("knownInstalls")
+        if isinstance(ki, list):
+            parsed: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for item in ki:
+                if not isinstance(item, dict):
+                    continue
+                ip = str(item.get("path") or "").strip()
+                if not ip or ip in seen:
+                    continue
+                seen.add(ip)
+                parsed.append({
+                    "path": ip,
+                    "source": str(item.get("source") or "native"),
+                    "label": str(item.get("label") or ""),
+                })
+                if len(parsed) >= self.MAX_KNOWN_INSTALLS:
+                    break
+            self.known_installs = parsed
+        pr = raw.get("preferredRuntime")
+        if isinstance(pr, str):
+            self.preferred_runtime = pr.strip()
+        lci = raw.get("legacyConfigImported")
+        if isinstance(lci, bool):
+            self.legacy_config_imported = lci
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -572,13 +636,57 @@ class LauncherState:
             "dismissedUpdateTag": self.dismissed_update_tag,
             "updateEtag": self.update_etag,
             "updateRateLimitResetUtc": self.update_rate_limit_reset_utc,
+            "knownInstalls": list(self.known_installs),
+            "preferredRuntime": self.preferred_runtime,
+            "legacyConfigImported": self.legacy_config_imported,
         }
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
 
+    def add_known_install(self, path: str, source: str = "native", label: str = "", *, save: bool = True) -> None:
+        cleaned = str(path or "").strip()
+        if not cleaned:
+            return
+        src_val = str(source or "native")
+        lbl_val = str(label or "")
+        for existing in self.known_installs:
+            if existing.get("path") == cleaned:
+                ex_src = str(existing.get("source") or "")
+                ex_lbl = str(existing.get("label") or "")
+                if src_val in ("", "native") and ex_src and ex_src != "native":
+                    src_val = ex_src
+                if not lbl_val and ex_lbl:
+                    lbl_val = ex_lbl
+                break
+        self.known_installs = [x for x in self.known_installs if x.get("path") != cleaned]
+        self.known_installs.insert(0, {"path": cleaned, "source": src_val, "label": lbl_val})
+        if len(self.known_installs) > self.MAX_KNOWN_INSTALLS:
+            self.known_installs = self.known_installs[: self.MAX_KNOWN_INSTALLS]
+        if save:
+            self.save()
+
+    def remove_known_install(self, path: str, *, save: bool = True) -> None:
+        cleaned = str(path or "").strip()
+        before = len(self.known_installs)
+        self.known_installs = [x for x in self.known_installs if x.get("path") != cleaned]
+        if save and len(self.known_installs) != before:
+            self.save()
+
+    def set_preferred_runtime(self, runtime_id: str, *, save: bool = True) -> None:
+        self.preferred_runtime = str(runtime_id or "").strip()
+        if save:
+            self.save()
+
+    def set_legacy_config_imported(self, imported: bool, *, save: bool = True) -> None:
+        self.legacy_config_imported = bool(imported)
+        if save:
+            self.save()
+
     def set_game_dir(self, game_dir: str, *, save: bool = True) -> None:
         self.game_dir = game_dir
+        if game_dir and Path(game_dir).is_dir():
+            self.add_known_install(game_dir, source="native", label="", save=False)
         if save:
             self.save()
 
@@ -778,6 +886,97 @@ def build_display_mode_choices(
     return tuple(choices)
 
 
+class RegistryConfigDriver:
+    """Typed registry-setting store backed by a JSON file (non-Windows / hermetic tests)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.values: dict[str, Any] = {}
+        self.load()
+
+    @staticmethod
+    def canonical_key(hive: str, view: str, key: str, value_name: str) -> str:
+        h = (hive or "HKCU").strip().upper()
+        v = (view or "default").strip().lower()
+        k = (key or "").replace("/", "\\").strip("\\")
+        vn = (value_name or "").strip()
+        return f"{h}\\{v}\\{k}\\{vn}"
+
+    def load(self) -> None:
+        if not self.path.is_file():
+            self.values = {}
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            self.values = {}
+            return
+        self.values = {str(k): v for k, v in raw.items()} if isinstance(raw, dict) else {}
+
+    def save(self) -> None:
+        _atomic_write_text(self.path, json.dumps(self.values, indent=2, sort_keys=True) + "\n")
+
+    def _find_key(self, canon: str) -> str | None:
+        if canon in self.values:
+            return canon
+        low = canon.lower()
+        for existing in self.values:
+            if existing.lower() == low:
+                return existing
+        return None
+
+    def get_typed(
+        self,
+        hive: str,
+        view: str,
+        key: str,
+        value_name: str,
+        value_type: str = "string",
+        default: Any = None,
+    ) -> Any:
+        canon = self.canonical_key(hive, view, key, value_name)
+        found = self._find_key(canon)
+        if found is None:
+            return copy.deepcopy(default)
+        raw = self.values[found]
+        if value_type == "bool_dword":
+            if isinstance(raw, bool):
+                return raw
+            if isinstance(raw, (int, float)):
+                return int(raw) != 0
+            if isinstance(raw, str):
+                return raw.strip().lower() in ("1", "true", "yes")
+            return copy.deepcopy(default)
+        if value_type == "dword":
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                return copy.deepcopy(default)
+        return "" if raw is None else str(raw)
+
+    def set_typed(
+        self,
+        hive: str,
+        view: str,
+        key: str,
+        value_name: str,
+        value: Any,
+        value_type: str = "string",
+    ) -> None:
+        if (hive or "HKCU").strip().upper() == "HKLM":
+            raise PermissionError("Writing to HKLM registry keys is not supported without elevation")
+        canon = self.canonical_key(hive, view, key, value_name)
+        existing = self._find_key(canon)
+        if existing is not None and existing != canon:
+            self.values.pop(existing, None)
+        if value_type == "bool_dword":
+            self.values[canon] = 1 if bool(value) else 0
+        elif value_type == "dword":
+            self.values[canon] = int(value or 0)
+        else:
+            self.values[canon] = "" if value is None else str(value)
+
+
 class RuntimeSession:
     """Coordinates manifest defaults, Config Drivers, predicates, and launch plan assembly."""
 
@@ -789,12 +988,15 @@ class RuntimeSession:
         adapter_runner: GameAdapterRunner | None = None,
         *,
         use_system_dynamic_choices: bool = False,
+        user_dirs: dict[str, Path] | None = None,
+        registry_store_path: Path | None = None,
     ) -> None:
         self.manifest = manifest
         self.data_dir = data_dir.resolve()
         self.game_dir = game_dir.resolve()
         self.adapter_runner = adapter_runner
         self.use_system_dynamic_choices = use_system_dynamic_choices
+        self._user_dirs: dict[str, Path] = {k: Path(v).resolve() for k, v in (user_dirs or {}).items()}
         self._system_monitors: list[MonitorInfo] | None = None
         self._adapter_prompt_packs: list[ChoiceOption] | None = None
         self.launcher_state = LauncherState(
@@ -808,13 +1010,149 @@ class RuntimeSession:
             store_path,
             target_version=int(schema.get("version") or 1),
             migrations=list(schema.get("migrations") or []),
+            recover_corrupt=True,
         )
+        reg_path = registry_store_path.resolve() if registry_store_path is not None else (self.data_dir / "registry-store.json")
+        self.registry_store = RegistryConfigDriver(reg_path)
         self._ini_drivers: dict[Path, IniDriver] = {}
         self._memory: dict[str, Any] = {}
         self._detected_controller_connected = False
         self._detected_controller_style = "none"
         self._detected_controller_name = ""
+        self.legacy_config_imported_this_session: bool = False
+        self.legacy_import_message: str = ""
         self.reload_adapter_managed_settings()
+        self.import_legacy_config_if_needed()
+
+    def resolve_base_dir(self, base: str) -> Path:
+        key = (base or "game_dir").strip()
+        if key == "data_dir":
+            return self.data_dir
+        if key == "game_dir":
+            return self.game_dir
+        if key in self._user_dirs:
+            return self._user_dirs[key]
+        home = Path.home()
+        if key == "documents":
+            return home / "Documents"
+        if key == "appdata_roaming" or key == "user_config":
+            xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+            return Path(xdg) if xdg else (home / ".config")
+        if key == "appdata_local" or key == "saved_games":
+            xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+            return Path(xdg) if xdg else (home / ".local" / "share")
+        raise ManifestError(f"Unknown config base directory: {base!r}")
+
+    def list_snapshots(self) -> list[Any]:
+        from .snapshots import list_snapshots
+        return list_snapshots(self.data_dir)
+
+    def create_snapshot(self, label: str = "") -> Any:
+        from .snapshots import create_snapshot
+        return create_snapshot(self.manifest, self.data_dir, self.resolve_base_dir, label=label)
+
+    def restore_snapshot(self, snapshot_id: str) -> Any:
+        from .snapshots import restore_snapshot
+        info = restore_snapshot(self.data_dir, snapshot_id, self.resolve_base_dir)
+        self.reload_all_stores()
+        return info
+
+    def delete_snapshot(self, snapshot_id: str) -> bool:
+        from .snapshots import delete_snapshot
+        return delete_snapshot(self.data_dir, snapshot_id)
+
+    def import_legacy_config_if_needed(self) -> bool:
+        if self.launcher_state.legacy_config_imported or self.adapter_runner is None:
+            return False
+        game_ready, _ = has_file_markers(self.game_dir, self.manifest)
+        res = self.adapter_runner.invoke_optional(
+            "import_legacy_config",
+            game_dir=str(self.game_dir) if game_ready else None,
+            data_dir=str(self.data_dir),
+            settings=self.all_settings_snapshot(include_secrets=False),
+            payload={"gameReady": game_ready},
+        )
+        if res is None or not res.ok or not isinstance(res.result, dict):
+            return False
+        if res.result.get("deferUntilGameDir") is True and not game_ready:
+            return False
+        imported_settings = res.result.get("settings")
+        touched_json = False
+        touched_reg = False
+        touched_ini: set[Path] = set()
+        if isinstance(imported_settings, dict):
+            for key, val in imported_settings.items():
+                ctrl = self.manifest.controls_by_id.get(str(key))
+                if ctrl is not None:
+                    if ctrl.type == "secret":
+                        continue
+                    bind = ctrl.bind
+                    if bind is None:
+                        if ctrl.id == "appearance":
+                            self.launcher_state.set_appearance(str(val or "system"), save=False)
+                        elif ctrl.id == "language":
+                            self.launcher_state.set_language(str(val or "auto"), save=False)
+                        elif ctrl.id == "update_channel":
+                            self.launcher_state.set_update_channel(str(val or "stable"), save=False)
+                        elif ctrl.id == "check_updates_on_start":
+                            self.launcher_state.set_check_updates_on_start(bool(val), save=False)
+                        else:
+                            self._memory[ctrl.id] = copy.deepcopy(val)
+                        continue
+                    drv = bind.get("driver")
+                    if drv == "launcher_json" and not bind.get("ephemeral"):
+                        self.json_store.set(str(bind["key"]), val, ephemeral=False)
+                        touched_json = True
+                    elif drv == "adapter" and str(bind.get("storage") or "memory") == "launcher_json":
+                        self.json_store.set(str(bind.get("settingKey") or ctrl.id), val, ephemeral=False)
+                        touched_json = True
+                    elif drv == "launch_plan" and not bind.get("ephemeral"):
+                        self.json_store.set(f"launch_plan.{ctrl.id}", val, ephemeral=False)
+                        touched_json = True
+                    elif drv == "ini":
+                        ini = self._ini_for(str(bind["file"]), base=str(bind.get("base") or "game_dir"))
+                        ini.set_typed(
+                            str(bind["section"]),
+                            str(bind["key"]),
+                            val,
+                            fmt=str(bind.get("format") or "string"),
+                            scale=float(bind.get("scale") or 1.0),
+                            invert=bool(bind.get("invert", False)),
+                        )
+                        touched_ini.add(ini.path)
+                    elif drv == "registry":
+                        self.registry_store.set_typed(
+                            str(bind.get("hive") or "HKCU"),
+                            str(bind.get("view") or "default"),
+                            str(bind["key"]),
+                            str(bind["value"]),
+                            val,
+                            value_type=str(bind.get("valueType") or "string"),
+                        )
+                        touched_reg = True
+                    else:
+                        self._memory[ctrl.id] = copy.deepcopy(val)
+                elif isinstance(key, str) and re.match(r"^[a-z][a-zA-Z0-9_.]*$", key):
+                    self.json_store.set(key, val, ephemeral=False)
+                    touched_json = True
+        if touched_json:
+            self.json_store.save()
+        if touched_reg:
+            self.registry_store.save()
+        for path in touched_ini:
+            self._ini_drivers[path].save()
+        raw_gd = res.result.get("gameDir")
+        if isinstance(raw_gd, str) and raw_gd.strip() and not self.launcher_state.game_dir:
+            gd_path = Path(raw_gd.strip())
+            if gd_path.is_dir():
+                self.game_dir = gd_path.resolve()
+                self._ini_drivers.clear()
+                self.launcher_state.set_game_dir(str(self.game_dir), save=False)
+        self.launcher_state.set_legacy_config_imported(True, save=True)
+        self.legacy_config_imported_this_session = True
+        msg = res.result.get("message")
+        self.legacy_import_message = str(msg) if isinstance(msg, str) and msg.strip() else ""
+        return True
 
     def set_detected_controller(self, connected: bool, style: str = "none", device_name: str = "") -> bool:
         norm_style = (style or "none").strip().lower() if connected else "none"
@@ -1124,6 +1462,7 @@ class RuntimeSession:
 
     def reload_all_stores(self) -> None:
         self.json_store.load()
+        self.registry_store.load()
         for drv in self._ini_drivers.values():
             drv.load()
         self.reload_adapter_managed_settings()
@@ -1134,9 +1473,10 @@ class RuntimeSession:
         if persist:
             self.launcher_state.set_game_dir(str(self.game_dir))
         self.reload_adapter_managed_settings()
+        self.import_legacy_config_if_needed()
 
     def _ini_for(self, rel_file: str, base: str = "game_dir") -> IniDriver:
-        root = self.data_dir if base == "data_dir" else self.game_dir
+        root = self.resolve_base_dir(base)
         path = resolve_safe_path(root, rel_file, "bind.file")
         if path not in self._ini_drivers:
             self._ini_drivers[path] = IniDriver(path)
@@ -1151,7 +1491,7 @@ class RuntimeSession:
             flag = bind.get("reloadOnExternalEdit")
             if isinstance(flag, bool) and not flag:
                 try:
-                    root = self.data_dir if str(bind.get("base") or "game_dir") == "data_dir" else self.game_dir
+                    root = self.resolve_base_dir(str(bind.get("base") or "game_dir"))
                     disabled.add(resolve_safe_path(root, str(bind["file"]), "bind.file"))
                 except (KeyError, ManifestError):
                     continue
@@ -1208,6 +1548,15 @@ class RuntimeSession:
                 scale=float(bind.get("scale") or 1.0),
                 default=ctrl.default,
                 invert=bool(bind.get("invert", False)),
+            )
+        if driver == "registry":
+            return self.registry_store.get_typed(
+                str(bind.get("hive") or "HKCU"),
+                str(bind.get("view") or "default"),
+                str(bind["key"]),
+                str(bind["value"]),
+                value_type=str(bind.get("valueType") or "string"),
+                default=ctrl.default,
             )
         return copy.deepcopy(self._memory.get(control_id, ctrl.default))
 
@@ -1317,6 +1666,17 @@ class RuntimeSession:
             )
             if save:
                 ini.save()
+        elif driver == "registry":
+            self.registry_store.set_typed(
+                str(bind.get("hive") or "HKCU"),
+                str(bind.get("view") or "default"),
+                str(bind["key"]),
+                str(bind["value"]),
+                value,
+                value_type=str(bind.get("valueType") or "string"),
+            )
+            if save:
+                self.registry_store.save()
         else:
             self._memory[control_id] = copy.deepcopy(value)
 
@@ -1532,6 +1892,7 @@ class RuntimeSession:
         if tab.kind == "hosting":
             return self.restore_hosting_defaults(save=save)
         touched_json = False
+        touched_reg = False
         touched_ini: set[Path] = set()
         for sec in tab.sections:
             for ctrl in sec.controls:
@@ -1606,11 +1967,23 @@ class RuntimeSession:
                         invert=bool(bind.get("invert", False)),
                     )
                     touched_ini.add(ini.path)
+                elif bind.get("driver") == "registry":
+                    self.registry_store.set_typed(
+                        str(bind.get("hive") or "HKCU"),
+                        str(bind.get("view") or "default"),
+                        str(bind["key"]),
+                        str(bind["value"]),
+                        def_val,
+                        value_type=str(bind.get("valueType") or "string"),
+                    )
+                    touched_reg = True
                 else:
                     self._memory[ctrl.id] = copy.deepcopy(def_val)
         if save:
             if touched_json:
                 self.json_store.save()
+            if touched_reg:
+                self.registry_store.save()
             for path in touched_ini:
                 self._ini_drivers[path].save()
         return True
@@ -1790,6 +2163,8 @@ class RuntimeSession:
         if adapter_runner is not None:
             secret_map = self.collect_secret_map()
             payload: dict[str, Any] = {"launchMode": launch_mode or "default"}
+            if self.launcher_state.preferred_runtime:
+                payload["runtime"] = self.launcher_state.preferred_runtime
             hosting_ctx = self.build_hosting_context()
             if hosting_ctx is not None:
                 payload["hosting"] = hosting_ctx

@@ -243,7 +243,7 @@ enum SnapshotRenderer {
         )
         let rootView = MainLauncherView(vm: vm)
         for dname in dialogs {
-            let dlgSize = dname == "whats-new" ? NSSize(width: 480, height: 340) : NSSize(width: 440, height: 260)
+            let dlgSize = (dname == "whats-new" || dname == "choose-game") ? NSSize(width: 480, height: 340) : NSSize(width: 440, height: 260)
             let hosting = NSHostingView(rootView: rootView.snapshotDialogView(kind: dname))
             hosting.frame = NSRect(origin: .zero, size: dlgSize)
             let dlgWin = NSWindow(

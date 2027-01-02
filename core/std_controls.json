@@ -249,7 +249,32 @@
     "ui.setup.uninstall_confirm": "Remove {product} from this computer?\n\nYour settings and saved games will not be deleted.",
     "ui.setup.uninstalled_ok": "{product} has been uninstalled.",
     "ui.setup.app_running": "{product} is currently running. Close it and try again.",
-    "ui.setup.cannot_write": "Cannot write to {path}."
+    "ui.setup.cannot_write": "Cannot write to {path}.",
+    "ui.onboarding.title": "Set Up Game Files",
+    "ui.onboarding.subtitle_installer": "Choose an installed game folder, unpack a GOG offline backup installer, or pick a detected copy below.",
+    "ui.onboarding.subtitle_folder": "Choose your installed game folder or pick a detected copy below.",
+    "ui.onboarding.detected_installs": "Detected Game Copies",
+    "ui.onboarding.detected_installers": "Detected GOG Offline Installers",
+    "ui.onboarding.use_copy": "Use",
+    "ui.onboarding.active_copy": "Active",
+    "ui.onboarding.unpack_installer": "Unpack",
+    "ui.onboarding.rescan": "Scan Again",
+    "ui.onboarding.runtime_label": "Runtime",
+    "ui.installer.low_disk_space": "Not enough free disk space (need {required}, available {available}).",
+    "ui.installer.canceled": "Installer unpacking canceled.",
+    "ui.installer.extracting_progress": "Unpacking GOG offline installer ({percent}%)...",
+    "ui.settings.recovered_corrupt": "Corrupted settings file was reset to defaults (backup: {backup}).",
+    "ui.settings.legacy_imported": "Imported settings from previous configuration.",
+    "ui.snapshots.title": "Save & Config Backups",
+    "ui.snapshots.empty": "No backups created yet.",
+    "ui.snapshots.create": "Create Backup",
+    "ui.snapshots.restore": "Restore",
+    "ui.snapshots.delete": "Delete",
+    "ui.snapshots.created": "Created backup {id}.",
+    "ui.snapshots.restored": "Restored backup {id}.",
+    "ui.snapshots.deleted": "Deleted backup {id}.",
+    "ui.snapshots.failed": "Backup operation failed: {reason}",
+    "ui.snapshots.item_summary": "{date} ({count} files)"
   },
   "dynamicChoices": {
     "display_modes": [
@@ -513,7 +538,13 @@
       "text": "Saved Games",
       "keywords": ["save files", "backups", "folder"]
     },
-    "std.game.saves_folder.button": "Open Folder"
+    "std.game.saves_folder.button": "Open Folder",
+    "std.game.snapshots.title": {
+      "text": "Save & Config Backups",
+      "keywords": ["backup", "snapshot", "restore", "saves", "config"]
+    },
+    "std.game.snapshots.subtitle": "Create, restore, or delete local backups of saved games and configuration files.",
+    "std.game.snapshots.button": "Manage Backups"
   },
   "controls": {
     "std.display.resolution": {
@@ -962,6 +993,14 @@
       "titleKey": "std.game.saves_folder.title",
       "buttonLabelKey": "std.game.saves_folder.button",
       "builtinAction": "open_saves_folder",
+      "requiresBind": false
+    },
+    "std.game.snapshots": {
+      "type": "action_row",
+      "titleKey": "std.game.snapshots.title",
+      "subtitleKey": "std.game.snapshots.subtitle",
+      "buttonLabelKey": "std.game.snapshots.button",
+      "builtinAction": "manage_snapshots",
       "requiresBind": false
     }
   }

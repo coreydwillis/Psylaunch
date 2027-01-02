@@ -878,7 +878,12 @@ public enum SelfUpdater {
 
         let fm = FileManager.default
         try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        fm.createFile(atPath: destURL.path, contents: nil)
+        if fm.fileExists(atPath: destURL.path) {
+            try fm.removeItem(at: destURL)
+        }
+        guard fm.createFile(atPath: destURL.path, contents: Data()) else {
+            throw ManifestError("Failed to create download file: \(destURL.lastPathComponent)")
+        }
 
         if let fetcher {
             let (data, finalURL) = try fetcher(urlString, cleanHeaders)
@@ -892,6 +897,7 @@ public enum SelfUpdater {
             }
             let handle = try FileHandle(forWritingTo: destURL)
             defer { handle.closeFile() }
+            try handle.truncate(atOffset: 0)
             var hasher = SHA256()
             let chunkSize = 65536
             var offset = 0
@@ -930,6 +936,7 @@ public enum SelfUpdater {
         let handle = try FileHandle(forWritingTo: destURL)
         var closeHandle = true
         defer { if closeHandle { handle.closeFile() } }
+        try handle.truncate(atOffset: 0)
 
         var req = URLRequest(url: url, timeoutInterval: timeout)
         for (k, v) in cleanHeaders { req.setValue(v, forHTTPHeaderField: k) }
@@ -1492,22 +1499,40 @@ public final class UpdateTransactionManager {
     fi
     failed="${inst}.failed"
     rm -rf "$failed" 2>/dev/null || true
+    rb_ok=0
     if [ -e "$bak" ]; then
-      if [ -e "$inst" ]; then mv "$inst" "$failed" || exit 1; fi
-      if mv "$bak" "$inst"; then
-        rm -rf "$failed" 2>/dev/null || true
-        mkdir -p "$(dirname "$state")"
-        printf '{"status": "rolled_back"}\\n' > "${state}.tmp" && mv "${state}.tmp" "$state"
-        mkdir -p "$(dirname "$note")"
-        printf "%s" "$oldver" > "$note"
+      mv_ok=1
+      if [ -e "$inst" ]; then mv "$inst" "$failed" || mv_ok=0; fi
+      if [ "$mv_ok" -eq 1 ]; then
+        if mv "$bak" "$inst"; then
+          rb_ok=1
+        elif [ -e "$failed" ] && [ ! -e "$inst" ]; then
+          mv "$failed" "$inst" 2>/dev/null || true
+        fi
+      fi
+    fi
+    if [ "$rb_ok" -eq 1 ]; then
+      rm -rf "$failed" 2>/dev/null || true
+      mkdir -p "$(dirname "$state")"
+      printf '{"status": "rolled_back"}\\n' > "${state}.tmp" && mv "${state}.tmp" "$state"
+      mkdir -p "$(dirname "$note")"
+      printf "%s" "$oldver" > "$note"
+      if [ "$#" -gt 0 ]; then
+        /usr/bin/open "$app" --args "$@" >/dev/null 2>&1 || true
+      else
+        /usr/bin/open "$app" >/dev/null 2>&1 || true
+      fi
+    else
+      mkdir -p "$(dirname "$state")"
+      printf '{"status": "rollback_failed", "lastError": "Watchdog failed to restore backup bundle."}\\n' > "${state}.tmp" && mv "${state}.tmp" "$state"
+      if [ -e "$inst" ]; then
         if [ "$#" -gt 0 ]; then
           /usr/bin/open "$app" --args "$@" >/dev/null 2>&1 || true
         else
           /usr/bin/open "$app" >/dev/null 2>&1 || true
         fi
-      elif [ -e "$failed" ] && [ ! -e "$inst" ]; then
-        mv "$failed" "$inst" 2>/dev/null || true
       fi
+      exit 1
     fi
     """
 

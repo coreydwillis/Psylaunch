@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 #if canImport(AppKit)
 import AppKit
@@ -2165,5 +2166,19 @@ final class GoldenContractTests: XCTestCase {
         )
         XCTAssertNil(seenStreamHeaders["authorization"])
         XCTAssertNil(seenStreamHeaders["Authorization"])
+
+        let staleDest = td.appendingPathComponent("stale.dmg")
+        try Data(repeating: 0x5A, count: 4096).write(to: staleDest)
+        let smallPayload = Data("short".utf8)
+        let expectedShortSha = SHA256.hash(data: smallPayload).map { String(format: "%02x", $0) }.joined()
+        let (gotSha, gotSize, _) = try SelfUpdater.streamTrustedFile(
+            url: "https://objects.githubusercontent.com/a/short.dmg",
+            destURL: staleDest,
+            expectedSize: Int64(smallPayload.count),
+            fetcher: { u, _ in (smallPayload, u) }
+        )
+        XCTAssertEqual(gotSize, Int64(smallPayload.count))
+        XCTAssertEqual(gotSha, expectedShortSha)
+        XCTAssertEqual(try Data(contentsOf: staleDest), smallPayload)
     }
 }

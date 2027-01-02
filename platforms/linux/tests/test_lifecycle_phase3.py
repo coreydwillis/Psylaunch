@@ -702,6 +702,21 @@ class Phase3LifecycleTests(unittest.TestCase):
             safe_dl = safe_asset_download_path(root / "updates", "Psylaunch-linux-x64.tar.xz")
             self.assertEqual(safe_dl.name, "Psylaunch-linux-x64.tar.xz")
 
+            # 8. Real /bin/sh watchdog persists rollback_failed when backup is missing
+            tx_rbf = UpdateTransactionManager(root / "wd_rbf")
+            inst_rbf = root / "inst_rbf"
+            bak_rbf = root / "bak_rbf_missing"
+            inst_rbf.mkdir()
+            (inst_rbf / "v.txt").write_text("bad-v2", encoding="utf-8")
+            tx_rbf.record_pending_boot_verify(version="v2.0.0", install_path=inst_rbf, backup_path=bak_rbf, max_boot_attempts=2)
+            tx_rbf.launch_watchdog_relaunch(pid=0, launch_argv=["/bin/true"], install_dir=inst_rbf, backup_dir=bak_rbf, old_version="v1.0.0", wait_seconds=1)
+            deadline = time.time() + 4.0
+            while time.time() < deadline:
+                if tx_rbf.state_path.is_file() and "rollback_failed" in tx_rbf.state_path.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(tx_rbf.on_startup_check(), "rollback_failed")
+
 
 if __name__ == "__main__":
     unittest.main()

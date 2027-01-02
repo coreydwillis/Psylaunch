@@ -275,7 +275,11 @@ class GameAdapterRunner:
         if done_event is None:
             raise AdapterError("prepare_install ended without a terminal 'done' event")
         if done_event.get("protocolVersion") == PROTOCOL_VERSION and done_event.get("ok") is True:
-            return AdapterResult(ok=True, result=dict(done_event.get("result") or {}), stderr=safe_stderr)
+            raw_res = done_event.get("result")
+            res_dict = dict(raw_res) if isinstance(raw_res, dict) else {}
+            if isinstance(res_dict.get("preflightWarnings"), list):
+                res_dict["preflightWarnings"] = [redact_text(str(w), secrets) for w in res_dict["preflightWarnings"]]
+            return AdapterResult(ok=True, result=res_dict, stderr=safe_stderr)
         return _parse_envelope(done_event, secrets, safe_stderr)
 
 

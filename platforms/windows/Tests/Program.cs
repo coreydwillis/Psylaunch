@@ -2152,6 +2152,174 @@ namespace PsylaunchTests
             Console.WriteLine("PASS wave1_contracts_and_shared_log_read");
         }
 
+        static void TestJoinBrowserAndPrepCompletion(string root, string demoDir, string stdPath)
+        {
+            WithTempDir(td =>
+            {
+                string dataDir = Path.Combine(td, "data");
+                string gameDir = Path.Combine(td, "game");
+                Directory.CreateDirectory(dataDir);
+                Directory.CreateDirectory(gameDir);
+                File.WriteAllBytes(Path.Combine(gameDir, "skyline_data.pak"), new byte[] { 1 });
+
+                var caps = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    {
+                        "multiplayer",
+                        new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "enabled", true },
+                            { "serverEnvVar", "TEST_PSYNET_ENV" },
+                            { "serverListUrl", "https://example.invalid/psynet.txt" },
+                            { "defaultServer", "127.0.0.1:27779" }
+                        }
+                    }
+                };
+                string psynetFile = Path.Combine(dataDir, "psynet.txt");
+                File.WriteAllText(psynetFile, "203.0.113.10:27781\n", Encoding.UTF8);
+                var envMap = new Dictionary<string, string>(StringComparer.Ordinal) { { "TEST_PSYNET_ENV", "198.51.100.1:27780" } };
+                var epEnv = PsyNetClient.DiscoverServer(caps, dataDir, envMap, u => "203.0.113.20:27782", "198.51.100.2:27783");
+                Assert(epEnv != null && epEnv.Host == "198.51.100.1" && epEnv.Port == 27780 && epEnv.Source == "env", "env precedence failed");
+                var epOv = PsyNetClient.DiscoverServer(caps, dataDir, new Dictionary<string, string>(), u => "203.0.113.20:27782", "198.51.100.2:27783");
+                Assert(epOv != null && epOv.Host == "198.51.100.2" && epOv.Port == 27783 && epOv.Source == "override" && epOv.IsCustom, "override precedence failed");
+                var epFile = PsyNetClient.DiscoverServer(caps, dataDir, new Dictionary<string, string>(), u => "203.0.113.20:27782", "bad server");
+                Assert(epFile != null && epFile.Host == "203.0.113.10" && epFile.Port == 27781 && epFile.Source == "file", "invalid override should fall through to file");
+                File.Delete(psynetFile);
+                var epUrl = PsyNetClient.DiscoverServer(caps, dataDir, new Dictionary<string, string>(), u => "203.0.113.20:27782", null);
+                Assert(epUrl != null && epUrl.Host == "203.0.113.20" && epUrl.Port == 27782 && epUrl.Source == "url", "url precedence failed");
+                var epDef = PsyNetClient.DiscoverServer(caps, dataDir, new Dictionary<string, string>(), u => null, null);
+                Assert(epDef != null && epDef.Host == "127.0.0.1" && epDef.Port == 27779 && epDef.Source == "default", "default precedence failed");
+
+                var manifest = ManifestLoader.Load(demoDir, "windows", "native", stdPath);
+                var sess = new RuntimeSession(manifest, dataDir, gameDir);
+                Assert(sess.GetPsyNetServerOverride() == "", "override should start empty");
+                Assert(sess.SetPsyNetServerOverride("198.51.100.7:27780", true), "valid override should save");
+                Assert(sess.GetPsyNetServerOverride() == "198.51.100.7:27780", "override read mismatch");
+                Assert(!sess.SetPsyNetServerOverride("bad server", true), "invalid override should return false");
+                Assert(sess.GetPsyNetServerOverride() == "198.51.100.7:27780", "invalid override should not overwrite");
+                var reloaded = new RuntimeSession(manifest, dataDir, gameDir);
+                Assert(reloaded.GetPsyNetServerOverride() == "198.51.100.7:27780", "override should persist");
+                var sessPayload = reloaded.BuildLaunchSessionPayload("multiplayer_host");
+                var srvObj = sessPayload != null ? sessPayload["server"] as Dictionary<string, object> : null;
+                Assert(srvObj != null && (string)srvObj["host"] == "198.51.100.7" && Convert.ToInt32(srvObj["port"]) == 27780, "session payload should use override");
+                Assert(reloaded.SetPsyNetServerOverride("[::1]:27779", true), "IPv6 override should succeed");
+                Assert(reloaded.GetPsyNetServerOverride() == "[::1]:27779", "IPv6 override format mismatch");
+                Assert(reloaded.SetPsyNetServerOverride("", true), "empty override should clear");
+                Assert(reloaded.GetPsyNetServerOverride() == "", "override should be cleared");
+
+                var samples = HostingIO.SampleBrowserLobbies(1);
+                Assert(samples.Count == 2, "expected 2 sample lobbies");
+                Assert(HostingIO.FilterBrowserLobbies(samples, "all").Count == 2, "filter all");
+                var onlineOnly = HostingIO.FilterBrowserLobbies(samples, "online");
+                Assert(onlineOnly.Count == 1 && !onlineOnly[0].IsLan, "filter online");
+                var localOnly = HostingIO.FilterBrowserLobbies(samples, "local");
+                Assert(localOnly.Count == 1 && localOnly[0].IsLan, "filter local");
+
+                string mockDcoteDir = Path.Combine(root, "tests", "fixtures", "mock-dcote");
+                var dcManifest = ManifestLoader.Load(mockDcoteDir, "windows", "native", stdPath);
+                string dcData = Path.Combine(td, "dc_data");
+                string dcGame = Path.Combine(td, "dc_game");
+                Directory.CreateDirectory(dcData);
+                Directory.CreateDirectory(dcGame);
+                var dcSess = new RuntimeSession(dcManifest, dcData, dcGame);
+                dcSess.SetPsyNetServerOverride("198.51.100.9:27788", true);
+                var tree = UITreeBuilder.BuildUITree(dcSess, "light");
+                var pages = tree["tabs"] as List<object>;
+                Dictionary<string, object> joinPage = null;
+                foreach (var pObj in pages)
+                {
+                    var pd = pObj as Dictionary<string, object>;
+                    if (pd != null && (string)pd["id"] == "multiplayer_join") joinPage = pd;
+                }
+                Assert(joinPage != null, "multiplayer_join page missing");
+                var ctrlMap = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+                foreach (var sObj in (List<object>)joinPage["sections"])
+                {
+                    foreach (var cObj in (List<object>)((Dictionary<string, object>)sObj)["controls"])
+                    {
+                        var cd = (Dictionary<string, object>)cObj;
+                        ctrlMap[(string)cd["id"]] = cd;
+                    }
+                }
+                Assert((string)ctrlMap["browser_filter"]["type"] == "segmented", "browser_filter type mismatch");
+                Assert(((List<object>)ctrlMap["browser_filter"]["choices"]).Count == 3, "browser_filter choices count");
+                Assert((string)ctrlMap["browser_server"]["type"] == "text", "browser_server type mismatch");
+                Assert((string)ctrlMap["browser_server"]["value"] == "198.51.100.9:27788", "browser_server value mismatch");
+
+                Assert(manifest.PreparationSupportsCancel(), "default supportsCancel should be true");
+                Assert(manifest.PreparationSupportsHide(), "default supportsHide should be true");
+                string customDir = Path.Combine(td, "custom_manifest");
+                Directory.CreateDirectory(customDir);
+                foreach (string file in Directory.GetFiles(demoDir))
+                    File.Copy(file, Path.Combine(customDir, Path.GetFileName(file)), true);
+                string lp = Path.Combine(customDir, "launcher.json");
+                var mDoc = MiniJson.Parse(File.ReadAllText(lp, Encoding.UTF8)) as Dictionary<string, object>;
+                var mCaps = mDoc["capabilities"] as Dictionary<string, object>;
+                mCaps["installer"] = new Dictionary<string, object>(StringComparer.Ordinal) { { "enabled", true }, { "supportsCancel", false }, { "supportsHide", false } };
+                mCaps["recomp"] = new Dictionary<string, object>(StringComparer.Ordinal) { { "enabled", true }, { "supportsCancel", true }, { "supportsHide", false } };
+                File.WriteAllText(lp, MiniJson.Write(mDoc, true), Encoding.UTF8);
+                var cm = ManifestLoader.Load(customDir, "windows", "native", stdPath);
+                Assert(!cm.PreparationSupportsCancel("prepare_install"), "prepare_install supportsCancel");
+                Assert(!cm.PreparationSupportsHide("prepare_install"), "prepare_install supportsHide");
+                Assert(cm.PreparationSupportsCancel("prepare_recomp"), "prepare_recomp supportsCancel");
+                Assert(!cm.PreparationSupportsHide("prepare_recomp"), "prepare_recomp supportsHide");
+
+                string stub = Path.Combine(td, "prep_nocancel.py");
+                File.WriteAllText(stub,
+                    "import json, sys, time\n" +
+                    "sys.stdin.read()\n" +
+                    "print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'message': 'half', 'step': 'Step'}), flush=True)\n" +
+                    "time.sleep(0.15)\n" +
+                    "print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'message': 'Done'}}), flush=True)\n",
+                    Encoding.UTF8);
+                var coord = new PreparationCoordinator(dataDir, gameDir, null, null, false);
+                var cancelThread = new System.Threading.Thread(() => { System.Threading.Thread.Sleep(50); coord.Cancel(); });
+                cancelThread.Start();
+                var prepRes = coord.Run(new GameAdapterRunner(new[] { "python3", stub }, td, "windows", "native", 10000), null, null, null, null, null);
+                cancelThread.Join(2000);
+                Assert(prepRes.Ok && !prepRes.Canceled, "allowCancel=false should ignore Cancel()");
+
+                string validDir = Path.Combine(td, "installed_valid");
+                Directory.CreateDirectory(validDir);
+                File.WriteAllBytes(Path.Combine(validDir, "skyline_data.pak"), new byte[] { 1 });
+                string badDir = Path.Combine(td, "installed_bad");
+                Directory.CreateDirectory(badDir);
+                var cOk = PreparationCoordinator.ResolveCompletion(
+                    new PreparationResult
+                    {
+                        Ok = true,
+                        Result = new Dictionary<string, object>(StringComparer.Ordinal) { { "gameDir", validDir }, { "message", "  Ready!  " }, { "refreshSettings", true } }
+                    },
+                    manifest);
+                Assert(cOk.ValidatedGameDir == Path.GetFullPath(validDir) && !cOk.InvalidGameDir && cOk.Message == "Ready!" && cOk.RefreshSettings, "valid completion mismatch");
+                var cFb = PreparationCoordinator.ResolveCompletion(
+                    new PreparationResult
+                    {
+                        Ok = true,
+                        Result = new Dictionary<string, object>(StringComparer.Ordinal) { { "installedGameDir", validDir } }
+                    },
+                    manifest);
+                Assert(cFb.ValidatedGameDir == Path.GetFullPath(validDir) && !cFb.InvalidGameDir, "installedGameDir fallback mismatch");
+                var cBad = PreparationCoordinator.ResolveCompletion(
+                    new PreparationResult
+                    {
+                        Ok = true,
+                        Result = new Dictionary<string, object>(StringComparer.Ordinal) { { "gameDir", badDir } }
+                    },
+                    manifest);
+                Assert(cBad.ValidatedGameDir == "" && cBad.InvalidGameDir, "invalid dir should flag InvalidGameDir");
+                var cCtrl = PreparationCoordinator.ResolveCompletion(
+                    new PreparationResult
+                    {
+                        Ok = true,
+                        Result = new Dictionary<string, object>(StringComparer.Ordinal) { { "gameDir", validDir + "\n" } }
+                    },
+                    manifest);
+                Assert(cCtrl.ValidatedGameDir == "" && cCtrl.InvalidGameDir, "control char dir should flag InvalidGameDir");
+            });
+            Console.WriteLine("PASS join_browser_and_prep_completion");
+        }
+
         static int Main(string[] args)
         {
             string root = FindRepoRoot();
@@ -2199,6 +2367,7 @@ namespace PsylaunchTests
                 TestNintendoAndControllerHid(root, stdPath);
                 TestWave1AuditRegressions(demoDir, stdPath);
                 TestWave1ContractsAndSharedLogRead(demoDir, stdPath);
+                TestJoinBrowserAndPrepCompletion(root, demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }

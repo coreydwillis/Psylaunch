@@ -32,18 +32,26 @@ final class LauncherViewModel: ObservableObject {
     @Published var prepMessage: String = ""
     @Published var prepFailed: Bool = false
     @Published var prepFinished: Bool = false
+    @Published var prepAllowCancel: Bool = true
+    @Published var prepAllowHide: Bool = true
+    @Published var prepCompleted: Bool = false
     @Published var activeRebindTitle: String? = nil
     @Published var controllerConnected: Bool = false
     @Published var controllerStyle: String = "none"
     @Published var isCapturingRebind: Bool = false
     @Published var playersOnlineText: String? = nil
+    @Published var browserAllLobbies: [PsyNetLobby] = []
     @Published var browserLobbies: [PsyNetLobby] = []
+    @Published var browserFilterMode: String = "all"
     @Published var browserStatus: String = ""
+    @Published var browserServerText: String = ""
+    @Published var browserAdvancedExpanded: Bool = false
     @Published var selectedLobbyKey: String? = nil
     @Published var directJoinText: String = ""
     var rebindDismissHandler: (() -> Void)? = nil
 
     private var activePrep: PreparationCoordinator? = nil
+    private var browserLastStatus: String = ""
     private var gameProcess: Process? = nil
     private var activeObserver: NSObjectProtocol? = nil
     private let padNav = ControllerNavProcessor()
@@ -60,10 +68,13 @@ final class LauncherViewModel: ObservableObject {
         self.session = session
         self.adapterRunner = adapterRunner
         self.requestedTheme = theme
+        self.browserServerText = session.getPsyNetServerOverride()
         if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--snapshot") {
             let mp = manifest.capabilities["multiplayer"] as? [String: Any]
             let pv = (mp?["protocolVersion"] as? Int) ?? 1
-            self.browserLobbies = HostingIO.sampleBrowserLobbies(protocolVersion: pv)
+            let samples = HostingIO.sampleBrowserLobbies(protocolVersion: pv)
+            self.browserAllLobbies = samples
+            self.browserLobbies = HostingIO.filterBrowserLobbies(samples, mode: "all")
         } else {
             self.browserStatus = ManifestLoader.uiText(manifest.uiStrings, "ui.browser.empty")
         }
@@ -445,23 +456,34 @@ final class LauncherViewModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func startPreparation() {
+    func startPreparation(actionId: String? = nil) {
         guard let runner = adapterRunner else { return }
         if activePrep != nil {
             showingPrep = true
             return
         }
+        let allowCancel = manifest.preparationSupportsCancel(actionId: actionId)
+        let allowHide = manifest.preparationSupportsHide(actionId: actionId)
         let prCap = manifest.capabilities["problemReport"] as? [String: Any]
         let patterns = (prCap?["redactPatterns"] as? [String]) ?? []
-        let coord = PreparationCoordinator(dataDir: session.dataDir, gameDir: effectiveGameDir, customPatterns: patterns)
+        let coord = PreparationCoordinator(
+            dataDir: session.dataDir,
+            gameDir: effectiveGameDir,
+            customPatterns: patterns,
+            allowCancel: allowCancel
+        )
         activePrep = coord
+        prepAllowCancel = allowCancel
+        prepAllowHide = allowHide
+        prepCompleted = false
         prepProgress = 0.0
         prepStep = ui("ui.prep.starting")
-        prepMessage = ""
+        prepMessage = allowCancel ? "" : ui("ui.prep.cannot_cancel")
         prepFailed = false
         prepFinished = false
         showingPrep = true
 
+        let manifestCopy = manifest
         let settings = session.allSettingsSnapshot(includeSecrets: false)
         let secrets = session.collectSecretValues()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -469,7 +491,11 @@ final class LauncherViewModel: ObservableObject {
                 Task { @MainActor in
                     self?.prepProgress = max(0.0, min(1.0, frac))
                     if !step.isEmpty { self?.prepStep = step }
-                    self?.prepMessage = msg
+                    if !allowCancel && msg.isEmpty {
+                        self?.prepMessage = self?.ui("ui.prep.cannot_cancel") ?? ""
+                    } else {
+                        self?.prepMessage = msg
+                    }
                 }
             }
             Task { @MainActor in
@@ -477,10 +503,27 @@ final class LauncherViewModel: ObservableObject {
                 self.prepFinished = true
                 if res.ok {
                     self.prepProgress = 1.0
-                    self.showingPrep = false
-                    self.activePrep = nil
+                    let comp = PreparationCoordinator.resolveCompletion(res, manifest: manifestCopy)
+                    if let dir = comp.validatedGameDir {
+                        self.session.setGameDir(dir)
+                    }
+                    if comp.refreshSettings {
+                        self.session.reloadAllStores()
+                    }
                     self.invalidateEditionCache()
-                    self.statusMessage = self.ui("ui.home.status.ready")
+                    let statusText = comp.invalidGameDir
+                        ? self.ui("ui.prep.invalid_game_dir")
+                        : (!comp.message.isEmpty ? comp.message : self.ui("ui.home.status.ready"))
+                    self.statusMessage = statusText
+                    if !comp.message.isEmpty || comp.invalidGameDir {
+                        self.prepCompleted = true
+                        self.prepStep = self.ui("ui.prep.complete")
+                        self.prepMessage = statusText
+                        self.showingPrep = true
+                    } else {
+                        self.showingPrep = false
+                        self.activePrep = nil
+                    }
                 } else if res.canceled {
                     self.showingPrep = false
                     self.activePrep = nil
@@ -489,6 +532,7 @@ final class LauncherViewModel: ObservableObject {
                     self.prepFailed = true
                     self.prepStep = self.ui("ui.prep.failed")
                     self.prepMessage = res.errorMessage
+                    self.showingPrep = true
                 }
                 self.bump()
             }
@@ -499,8 +543,14 @@ final class LauncherViewModel: ObservableObject {
         if prepFinished {
             showingPrep = false
             activePrep = nil
-        } else {
+        } else if prepAllowCancel {
             activePrep?.cancel()
+        }
+    }
+
+    func onPrepSheetDismissed() {
+        if prepFinished {
+            activePrep = nil
         }
     }
 
@@ -543,7 +593,7 @@ final class LauncherViewModel: ObservableObject {
             return
         }
         if actionId == "prepare_install" || actionId == "prepare_recomp" {
-            startPreparation()
+            startPreparation(actionId: actionId)
             return
         }
         if let actionId, let runner = adapterRunner {
@@ -993,7 +1043,11 @@ final class LauncherViewModel: ObservableObject {
             }
         }
 
-        let configured = PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: session.dataDir)
+        let configured = PsyNetClient.discoverServer(
+            capabilities: manifest.capabilities,
+            dataDir: session.dataDir,
+            serverOverride: session.getPsyNetServerOverride()
+        )
         if JoinIpc.inviteUsesCustomServer(invite, configured: configured) {
             let alert = NSAlert()
             alert.messageText = manifest.productName
@@ -1030,6 +1084,60 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
+    private func updateBrowserList(allLobbies: [PsyNetLobby], statusText: String) {
+        browserAllLobbies = allLobbies
+        browserLastStatus = statusText
+        browserLobbies = HostingIO.filterBrowserLobbies(allLobbies, mode: browserFilterMode)
+        if !statusText.isEmpty {
+            browserStatus = statusText
+        } else if browserLobbies.isEmpty {
+            let key = browserFilterMode == "local"
+                ? "ui.browser.empty_local"
+                : (browserFilterMode == "online" ? "ui.browser.empty_online" : "ui.browser.empty")
+            browserStatus = ui(key)
+        } else {
+            browserStatus = ""
+        }
+    }
+
+    func setBrowserFilter(_ mode: String) {
+        let norm: String
+        switch mode.lowercased() {
+        case "online": norm = "online"
+        case "local": norm = "local"
+        default: norm = "all"
+        }
+        guard browserFilterMode != norm else { return }
+        browserFilterMode = norm
+        updateBrowserList(allLobbies: browserAllLobbies, statusText: browserLastStatus)
+    }
+
+    func applyBrowserServerOverride() {
+        do {
+            let ok = try session.setPsyNetServerOverride(browserServerText, save: true)
+            if !ok {
+                browserStatus = ui("ui.browser.server_invalid")
+                return
+            }
+            browserServerText = session.getPsyNetServerOverride()
+            browserLastStatus = ""
+            refreshBrowser()
+        } catch {
+            browserStatus = error.localizedDescription
+        }
+    }
+
+    func resetBrowserServerOverride() {
+        do {
+            _ = try session.setPsyNetServerOverride("", save: true)
+            browserServerText = ""
+            browserLastStatus = ""
+            refreshBrowser()
+        } catch {
+            browserStatus = error.localizedDescription
+        }
+    }
+
     private func pollPsyNetOnce() {
         guard let mp = manifest.capabilities["multiplayer"] as? [String: Any],
               (mp["enabled"] as? Bool) == true else { return }
@@ -1050,6 +1158,7 @@ final class LauncherViewModel: ObservableObject {
         let manifestCopy = manifest
         let dataDir = session.dataDir
         let gameDirPath = session.gameDir.path
+        let serverOverride = session.getPsyNetServerOverride()
         let runner = adapterRunner
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var localRooms: [PsyNetLobby] = []
@@ -1064,14 +1173,20 @@ final class LauncherViewModel: ObservableObject {
                     localRooms = HostingIO.parseLocalRooms(resDict["rooms"], protocolVersion: pv)
                 }
             }
-            guard let ep = PsyNetClient.discoverServer(capabilities: manifestCopy.capabilities, dataDir: dataDir) else {
+            guard let ep = PsyNetClient.discoverServer(
+                capabilities: manifestCopy.capabilities,
+                dataDir: dataDir,
+                serverOverride: serverOverride
+            ) else {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.psynetPollInFlight = false
                     self.browserRelayEndpoint = nil
                     self.playersOnlineText = nil
-                    self.browserLobbies = localRooms
-                    self.browserStatus = localRooms.isEmpty ? self.ui("ui.psynet.offline") : ""
+                    self.updateBrowserList(
+                        allLobbies: localRooms,
+                        statusText: localRooms.isEmpty ? self.ui("ui.psynet.offline") : ""
+                    )
                     self.scheduleNextPsyNetPoll()
                 }
                 return
@@ -1085,19 +1200,17 @@ final class LauncherViewModel: ObservableObject {
                     let count = HostingIO.computePlayersOnline(res.lobbies)
                     self.playersOnlineText = HostingIO.formatPlayersOnline(manifest: manifestCopy, count: count)
                     let merged = HostingIO.mergeLobbies(res.lobbies, localRooms)
-                    self.browserLobbies = merged
-                    self.browserStatus = merged.isEmpty ? self.ui("ui.browser.empty") : ""
+                    self.updateBrowserList(allLobbies: merged, statusText: "")
                 } else {
                     self.browserRelayEndpoint = nil
                     self.playersOnlineText = nil
-                    self.browserLobbies = localRooms
+                    var errStatus = ""
                     if localRooms.isEmpty {
                         let key = res.errorStringKey ?? "ui.psynet.offline"
                         let raw = self.ui(key)
-                        self.browserStatus = raw.replacingOccurrences(of: "{min_version}", with: res.minVersion ?? "")
-                    } else {
-                        self.browserStatus = ""
+                        errStatus = raw.replacingOccurrences(of: "{min_version}", with: res.minVersion ?? "")
                     }
+                    self.updateBrowserList(allLobbies: localRooms, statusText: errStatus)
                 }
                 self.scheduleNextPsyNetPoll()
             }
@@ -1192,7 +1305,11 @@ final class LauncherViewModel: ObservableObject {
             }
         } else {
             code = raw
-            if let ep = PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: session.dataDir) {
+            if let ep = PsyNetClient.discoverServer(
+                capabilities: manifest.capabilities,
+                dataDir: session.dataDir,
+                serverOverride: session.getPsyNetServerOverride()
+            ) {
                 host = ep.host
                 port = ep.port
                 server = "\(ep.host):\(ep.port)"

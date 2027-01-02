@@ -525,6 +525,46 @@ def build_ui_tree(
                         }
                     )
                     tab_order += 1
+                filter_choices = [
+                    {"value": "all", "label": ui["ui.browser.filter_all"]},
+                    {"value": "online", "label": ui["ui.browser.filter_online"]},
+                    {"value": "local", "label": ui["ui.browser.filter_local"]},
+                ]
+                ctrls_out.append(
+                    {
+                        "id": "browser_filter",
+                        "type": "segmented",
+                        "title": ui["ui.browser.title"],
+                        "subtitle": "",
+                        "visible": True,
+                        "enabled": True,
+                        "value": "all",
+                        "formattedValue": ui["ui.browser.filter_all"],
+                        "choices": filter_choices,
+                        "tabOrder": tab_order,
+                        "accessibleLabel": ui["ui.browser.title"],
+                        "accessibleDescription": ui["ui.browser.filter_all"],
+                    }
+                )
+                tab_order += 1
+                server_val = session.get_psynet_server_override()
+                ctrls_out.append(
+                    {
+                        "id": "browser_server",
+                        "type": "text",
+                        "title": ui["ui.browser.server_label"],
+                        "subtitle": "",
+                        "visible": True,
+                        "enabled": True,
+                        "value": server_val,
+                        "formattedValue": server_val,
+                        "choices": [],
+                        "tabOrder": tab_order,
+                        "accessibleLabel": ui["ui.browser.server_label"],
+                        "accessibleDescription": ui["ui.browser.server_label"],
+                    }
+                )
+                tab_order += 1
                 sections_out.append(
                     {
                         "id": "browser",

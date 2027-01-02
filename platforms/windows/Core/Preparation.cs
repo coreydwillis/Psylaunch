@@ -61,28 +61,93 @@ namespace Psylaunch
         }
     }
 
+    public sealed class PreparationCompletion
+    {
+        public string Message { get; set; }
+        public string ValidatedGameDir { get; set; }
+        public bool InvalidGameDir { get; set; }
+        public bool RefreshSettings { get; set; }
+
+        public PreparationCompletion()
+        {
+            Message = "";
+            ValidatedGameDir = "";
+        }
+    }
+
     public sealed class PreparationCoordinator
     {
         public string DataDir { get; private set; }
         public string GameDir { get; private set; }
         public string HomeDir { get; private set; }
         public List<string> CustomPatterns { get; private set; }
+        public bool AllowCancel { get; private set; }
 
         readonly PrepareCancelHandle _cancel = new PrepareCancelHandle();
         readonly object _lock = new object();
         readonly List<string> _logLines = new List<string>();
 
-        public PreparationCoordinator(string dataDir, string gameDir, string homeDir = null, IList<string> customPatterns = null)
+        public PreparationCoordinator(string dataDir, string gameDir, string homeDir = null, IList<string> customPatterns = null, bool allowCancel = true)
         {
             DataDir = dataDir ?? "";
             GameDir = gameDir ?? "";
             HomeDir = !string.IsNullOrEmpty(homeDir) ? homeDir : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             CustomPatterns = customPatterns != null ? new List<string>(customPatterns) : new List<string>();
+            AllowCancel = allowCancel;
         }
 
         public void Cancel()
         {
+            if (!AllowCancel) return;
             _cancel.Cancel();
+        }
+
+        public static PreparationCompletion ResolveCompletion(PreparationResult res, ResolvedManifest manifest)
+        {
+            var comp = new PreparationCompletion();
+            if (res == null || res.Result == null) return comp;
+            object msgObj, refObj, dirObj;
+            if (res.Result.TryGetValue("message", out msgObj) && msgObj is string)
+                comp.Message = ((string)msgObj).Trim();
+            if (res.Result.TryGetValue("refreshSettings", out refObj) && refObj is bool)
+                comp.RefreshSettings = (bool)refObj;
+            string rawDir = null;
+            if (res.Result.TryGetValue("gameDir", out dirObj) && dirObj is string && ((string)dirObj).Length > 0)
+                rawDir = (string)dirObj;
+            else if (res.Result.TryGetValue("installedGameDir", out dirObj) && dirObj is string && ((string)dirObj).Length > 0)
+                rawDir = (string)dirObj;
+            if (!string.IsNullOrEmpty(rawDir))
+            {
+                bool badChar = false;
+                for (int i = 0; i < rawDir.Length; i++)
+                {
+                    if (rawDir[i] < 0x20 || rawDir[i] == 0x7F) { badChar = true; break; }
+                }
+                if (badChar)
+                {
+                    comp.InvalidGameDir = true;
+                }
+                else
+                {
+                    string cand = rawDir.Trim();
+                    if (cand.Length > 0)
+                    {
+                        if (!Directory.Exists(cand))
+                        {
+                            comp.InvalidGameDir = true;
+                        }
+                        else
+                        {
+                            string resolved = GameInstaller.ResolveChosenGameDir(cand, manifest);
+                            if (!string.IsNullOrEmpty(resolved))
+                                comp.ValidatedGameDir = resolved;
+                            else
+                                comp.InvalidGameDir = true;
+                        }
+                    }
+                }
+            }
+            return comp;
         }
 
         public static void CleanupPartialOutputs(string dataDir)

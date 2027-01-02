@@ -8,11 +8,19 @@ public struct PreparationResult {
     public let logText: String
 }
 
+public struct PreparationCompletion {
+    public let message: String
+    public let validatedGameDir: URL?
+    public let invalidGameDir: Bool
+    public let refreshSettings: Bool
+}
+
 public final class PreparationCoordinator {
     public let dataDir: URL
     public let gameDir: URL?
     public let homeDir: URL
     public let customPatterns: [String]
+    public let allowCancel: Bool
     private let cancelHandle = PrepareCancelHandle()
     private let lock = NSLock()
     private var logLines: [String] = []
@@ -21,16 +29,53 @@ public final class PreparationCoordinator {
         dataDir: URL,
         gameDir: URL?,
         homeDir: URL = FileManager.default.homeDirectoryForCurrentUser,
-        customPatterns: [String] = []
+        customPatterns: [String] = [],
+        allowCancel: Bool = true
     ) {
         self.dataDir = dataDir
         self.gameDir = gameDir
         self.homeDir = homeDir
         self.customPatterns = customPatterns
+        self.allowCancel = allowCancel
     }
 
     public func cancel() {
+        guard allowCancel else { return }
         cancelHandle.cancel()
+    }
+
+    public static func resolveCompletion(_ res: PreparationResult, manifest: ResolvedManifest) -> PreparationCompletion {
+        let message = ((res.result["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let refreshSettings = JsonValues.asBool(res.result["refreshSettings"]) == true
+        let primaryDir = (res.result["gameDir"] as? String) ?? ""
+        let fallbackDir = (res.result["installedGameDir"] as? String) ?? ""
+        let rawDir = !primaryDir.isEmpty ? primaryDir : fallbackDir
+        var validated: URL? = nil
+        var invalid = false
+        if !rawDir.isEmpty {
+            let hasControl = rawDir.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+            if hasControl {
+                invalid = true
+            } else {
+                let cand = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cand.isEmpty {
+                    var isDir: ObjCBool = false
+                    if !FileManager.default.fileExists(atPath: cand, isDirectory: &isDir) || !isDir.boolValue {
+                        invalid = true
+                    } else if let resolved = GameInstaller.resolveChosenGameDir(URL(fileURLWithPath: cand), manifest: manifest) {
+                        validated = resolved
+                    } else {
+                        invalid = true
+                    }
+                }
+            }
+        }
+        return PreparationCompletion(
+            message: message,
+            validatedGameDir: validated,
+            invalidGameDir: invalid,
+            refreshSettings: refreshSettings
+        )
     }
 
     public static func cleanupPartialOutputs(dataDir: URL) {

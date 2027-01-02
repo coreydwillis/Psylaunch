@@ -45,6 +45,7 @@ from psylaunch_core import (  # noqa: E402
     export_hosting_setup,
     extract_gog_installer,
     extract_invite_arg,
+    filter_browser_lobbies,
     format_players_online,
     format_psynet_status,
     generate_problem_report,
@@ -57,6 +58,7 @@ from psylaunch_core import (  # noqa: E402
     parse_psynet_invite,
     resolve_chosen_game_dir,
     resolve_launch_executable,
+    resolve_preparation_completion,
     sample_browser_lobbies,
     search_settings,
     synthesize_hosting_sections,
@@ -83,6 +85,22 @@ SHELL_CSS = b"""
   padding: 2px 10px;
   font-size: 0.82em;
   font-weight: 700;
+}
+.psylaunch-badge-online {
+  background-color: alpha(@accent_bg_color, 0.16);
+  color: @accent_color;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.78em;
+  font-weight: 600;
+}
+.psylaunch-badge-local {
+  background-color: alpha(@success_color, 0.16);
+  color: @success_color;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.78em;
+  font-weight: 600;
 }
 .psylaunch-badge {
   background-color: alpha(@accent_bg_color, 0.16);
@@ -220,7 +238,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._home_row_badges: dict[str, tuple[Gtk.Label, str]] = {}
         self._status_bar_label: Gtk.Label | None = None
         self._controller_hints_label: Gtk.Label | None = None
+        self._browser_all_lobbies: list[PsyNetLobby] = []
         self._browser_lobbies: list[PsyNetLobby] = []
+        self._browser_filter_mode: str = "all"
+        self._browser_last_status: str = ""
+        self._browser_filter_btns: dict[str, Gtk.ToggleButton] = {}
+        self._browser_server_entry: Gtk.Entry | None = None
+        self._browser_server_expander: Gtk.Expander | None = None
         self._browser_selected_key: tuple[str, str, int] | None = None
         self._browser_list: Gtk.ListBox | None = None
         self._browser_status_lbl: Gtk.Label | None = None
@@ -741,6 +765,45 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         direct_box.append(direct_btn)
         col.append(direct_box)
 
+        filter_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        linked = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        linked.add_css_class("linked")
+        self._browser_filter_btns = {}
+        self._browser_filter_guard = False
+        for mode, key in (
+            ("all", "ui.browser.filter_all"),
+            ("online", "ui.browser.filter_online"),
+            ("local", "ui.browser.filter_local"),
+        ):
+            tb = Gtk.ToggleButton(label=self.ui[key])
+            tb.set_active(mode == self._browser_filter_mode)
+            tb.connect("toggled", self._on_browser_filter_toggled, mode)
+            self._browser_filter_btns[mode] = tb
+            linked.append(tb)
+        filter_row.append(linked)
+        col.append(filter_row)
+
+        expander = Gtk.Expander(label=self.ui["ui.browser.advanced"], expanded=False)
+        adv_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=6)
+        srv_lbl = Gtk.Label(label=self.ui["ui.browser.server_label"])
+        srv_entry = Gtk.Entry(placeholder_text=self.ui["ui.browser.server_placeholder"], hexpand=True)
+        srv_entry.update_property([Gtk.AccessibleProperty.LABEL], [self.ui["ui.browser.server_label"]])
+        srv_entry.set_text(self.session.get_psynet_server_override())
+        srv_entry.connect("activate", lambda _e: self._apply_browser_server_override())
+        apply_btn = Gtk.Button(label=self.ui["ui.browser.server_apply"])
+        apply_btn.add_css_class("suggested-action")
+        apply_btn.connect("clicked", lambda _b: self._apply_browser_server_override())
+        reset_btn = Gtk.Button(label=self.ui["ui.browser.server_reset"])
+        reset_btn.connect("clicked", lambda _b: self._reset_browser_server_override())
+        adv_box.append(srv_lbl)
+        adv_box.append(srv_entry)
+        adv_box.append(apply_btn)
+        adv_box.append(reset_btn)
+        expander.set_child(adv_box)
+        self._browser_server_entry = srv_entry
+        self._browser_server_expander = expander
+        col.append(expander)
+
         status_lbl = Gtk.Label(label=self.ui["ui.browser.empty"], xalign=0.0)
         status_lbl.add_css_class("dim-label")
         self._browser_status_lbl = status_lbl
@@ -759,6 +822,42 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._render_browser_lobbies(sample_browser_lobbies(pv), status_text="")
 
         return scroll
+
+    def _on_browser_filter_toggled(self, btn: Gtk.ToggleButton, mode: str) -> None:
+        if getattr(self, "_browser_filter_guard", False):
+            return
+        if not btn.get_active():
+            if self._browser_filter_mode == mode:
+                self._browser_filter_guard = True
+                btn.set_active(True)
+                self._browser_filter_guard = False
+            return
+        self._browser_filter_mode = mode
+        self._browser_filter_guard = True
+        for m, other in self._browser_filter_btns.items():
+            other.set_active(m == mode)
+        self._browser_filter_guard = False
+        self._render_browser_lobbies(self._browser_all_lobbies, status_text=self._browser_last_status)
+
+    def _apply_browser_server_override(self) -> None:
+        if self._browser_server_entry is None:
+            return
+        raw = self._browser_server_entry.get_text().strip()
+        if not self.session.set_psynet_server_override(raw, save=True):
+            if self._browser_status_lbl is not None:
+                self._browser_status_lbl.set_label(self.ui["ui.browser.server_invalid"])
+                self._browser_status_lbl.set_visible(True)
+            return
+        self._browser_server_entry.set_text(self.session.get_psynet_server_override())
+        self._browser_last_status = ""
+        self._manual_browser_refresh()
+
+    def _reset_browser_server_override(self) -> None:
+        self.session.set_psynet_server_override("", save=True)
+        if self._browser_server_entry is not None:
+            self._browser_server_entry.set_text("")
+        self._browser_last_status = ""
+        self._manual_browser_refresh()
 
     def _on_browser_direct_join(self) -> None:
         entry = getattr(self, "_browser_direct_entry", None)
@@ -792,7 +891,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 code = raw
         else:
             code = raw
-            ep = discover_psynet_server(self.manifest.capabilities, data_dir=self.session.data_dir)
+            ep = discover_psynet_server(
+                self.manifest.capabilities,
+                data_dir=self.session.data_dir,
+                server_override=self.session.get_psynet_server_override(),
+            )
             if ep is not None:
                 host = ep.host
                 port = ep.port
@@ -824,7 +927,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 self._browser_join_btn.set_sensitive(False)
 
     def _render_browser_lobbies(self, lobbies: list[PsyNetLobby], *, status_text: str = "") -> None:
-        self._browser_lobbies = list(lobbies)
+        self._browser_all_lobbies = list(lobbies)
+        self._browser_last_status = status_text
+        filtered = filter_browser_lobbies(self._browser_all_lobbies, self._browser_filter_mode)
+        self._browser_lobbies = list(filtered)
         if self._browser_list is None:
             return
         had_focus = self._browser_list.has_focus() or (self._browser_list.get_focus_child() is not None)
@@ -836,14 +942,20 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self._browser_list.remove(child)
 
         selected_row: Gtk.ListBoxRow | None = None
-        for lobby in lobbies:
+        for lobby in filtered:
             row = Gtk.ListBoxRow()
             row.lobby_obj = lobby  # type: ignore[attr-defined]
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
             left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+            title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             title = lobby.host_name or lobby.server_name or lobby.code
             t_lbl = Gtk.Label(label=title, xalign=0.0)
             t_lbl.add_css_class("heading")
+            badge_key = "ui.browser.badge_local" if lobby.is_lan else "ui.browser.badge_online"
+            badge_lbl = Gtk.Label(label=self.ui[badge_key], valign=Gtk.Align.CENTER)
+            badge_lbl.add_css_class("psylaunch-badge-local" if lobby.is_lan else "psylaunch-badge-online")
+            title_row.append(t_lbl)
+            title_row.append(badge_lbl)
             parts = [p for p in (lobby.mode, lobby.level, f"{lobby.players}/{lobby.max_players}") if p]
             if lobby.has_password:
                 parts.append(self.ui["ui.hosting.password"])
@@ -853,7 +965,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 parts.append(self.ui["ui.browser.full"])
             sub_lbl = Gtk.Label(label=" - ".join(parts), xalign=0.0)
             sub_lbl.add_css_class("dim-label")
-            left.append(t_lbl)
+            left.append(title_row)
             left.append(sub_lbl)
             box.append(left)
             if lobby.ping_ms is not None and lobby.ping_ms >= 0:
@@ -877,8 +989,13 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             if status_text:
                 self._browser_status_lbl.set_label(status_text)
                 self._browser_status_lbl.set_visible(True)
-            elif not lobbies:
-                self._browser_status_lbl.set_label(self.ui["ui.browser.empty"])
+            elif not filtered:
+                empty_key = (
+                    "ui.browser.empty_local"
+                    if self._browser_filter_mode == "local"
+                    else ("ui.browser.empty_online" if self._browser_filter_mode == "online" else "ui.browser.empty")
+                )
+                self._browser_status_lbl.set_label(self.ui[empty_key])
                 self._browser_status_lbl.set_visible(True)
             else:
                 self._browser_status_lbl.set_visible(False)
@@ -1318,6 +1435,9 @@ class PsylaunchWindow(Adw.ApplicationWindow):
     def _run_adapter_action(self, action_id: str) -> None:
         if self.runner is None or not action_id:
             return
+        if action_id in ("prepare_install", "prepare_recomp"):
+            self.start_preparation(action_id=action_id)
+            return
         res = self.runner.invoke(
             "run_action",
             game_dir=str(self.session.game_dir),
@@ -1352,7 +1472,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             if isinstance(target, str) and target.startswith("https://"):
                 Gio.AppInfo.launch_default_for_uri(target, None)
         elif binding.action_id in ("prepare_install", "prepare_recomp") and self.runner is not None:
-            self.start_preparation()
+            self.start_preparation(action_id=binding.action_id)
         elif binding.action_id and self.runner is not None:
             res = self.runner.invoke(
                 "run_action",
@@ -1657,17 +1777,28 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if isinstance(url, str) and url.startswith("https://"):
             Gio.AppInfo.launch_default_for_uri(url, None)
 
-    def start_preparation(self, payload: dict[str, Any] | None = None) -> Gtk.Window | None:
+    def start_preparation(
+        self,
+        payload: dict[str, Any] | None = None,
+        action_id: str | None = None,
+    ) -> Gtk.Window | None:
         if self.runner is None:
             return None
-        if self._active_prep is not None:
+        if self._active_prep is not None or self._prep_dialog is not None:
             if self._prep_dialog is not None:
                 self._prep_dialog.set_visible(True)
                 self._prep_dialog.present()
             return self._prep_dialog
+        allow_cancel = self.manifest.preparation_supports_cancel(action_id)
+        allow_hide = self.manifest.preparation_supports_hide(action_id)
         pr_cap = self.manifest.capabilities.get("problemReport") or {}
         patterns = [str(p) for p in (pr_cap.get("redactPatterns") or []) if isinstance(p, str)]
-        coord = PreparationCoordinator(self.session.data_dir, self.session.game_dir, custom_patterns=patterns)
+        coord = PreparationCoordinator(
+            self.session.data_dir,
+            self.session.game_dir,
+            custom_patterns=patterns,
+            allow_cancel=allow_cancel,
+        )
         self._active_prep = coord
 
         dlg = Gtk.Window(
@@ -1675,27 +1806,38 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             transient_for=self,
             modal=True,
             default_width=460,
-            default_height=200,
+            default_height=208,
         )
         self._prep_dialog = dlg
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
         step_lbl = Gtk.Label(label=self.ui["ui.prep.starting"], xalign=0.0, wrap=True)
         step_lbl.add_css_class("heading")
-        msg_lbl = Gtk.Label(label="", xalign=0.0, wrap=True)
+        msg_lbl = Gtk.Label(label="" if allow_cancel else self.ui["ui.prep.cannot_cancel"], xalign=0.0, wrap=True)
         msg_lbl.add_css_class("dim-label")
         bar = Gtk.ProgressBar(show_text=True, fraction=0.0)
         btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
         btn_export = Gtk.Button(label=self.ui["ui.prep.export_log"], visible=False)
-        btn_hide = Gtk.Button(label=self.ui["ui.prep.hide"])
-        btn_cancel = Gtk.Button(label=self.ui["ui.prep.cancel"])
+        btn_hide = Gtk.Button(label=self.ui["ui.prep.hide"], visible=allow_hide)
+        btn_cancel = Gtk.Button(label=self.ui["ui.prep.cancel"], sensitive=allow_cancel)
         finished = [False]
         btn_hide.connect("clicked", lambda _b: dlg.set_visible(False))
+
+        def _on_close_request(_w: Gtk.Window) -> bool:
+            if not finished[0]:
+                if not allow_cancel:
+                    return True
+                coord.cancel()
+                return True
+            self._prep_dialog = None
+            return False
+
+        dlg.connect("close-request", _on_close_request)
 
         def _on_cancel_or_close(_b) -> None:
             if finished[0]:
                 self._prep_dialog = None
                 dlg.close()
-            else:
+            elif allow_cancel:
                 coord.cancel()
 
         btn_cancel.connect("clicked", _on_cancel_or_close)
@@ -1703,7 +1845,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         def _export(_b) -> None:
             out = self.session.data_dir / "prepare-failure.log"
             coord.export_failure_log(out, extra_secrets=self.session.collect_secret_values())
-            self._set_status(f"{self.ui["ui.prep.export_log"]}: {out.name}")
+            self._set_status(f"{self.ui['ui.prep.export_log']}: {out.name}")
 
         btn_export.connect("clicked", _export)
         btns.append(btn_export)
@@ -1721,7 +1863,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 bar.set_fraction(max(0.0, min(1.0, frac)))
                 if step:
                     step_lbl.set_label(step)
-                msg_lbl.set_label(msg)
+                if not allow_cancel and not msg:
+                    msg_lbl.set_label(self.ui["ui.prep.cannot_cancel"])
+                else:
+                    msg_lbl.set_label(msg)
                 return False
 
             GLib.idle_add(_ui)
@@ -1740,11 +1885,29 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 self._active_prep = None
                 if res.ok:
                     bar.set_fraction(1.0)
-                    self._prep_dialog = None
-                    dlg.close()
+                    comp = resolve_preparation_completion(res, self.manifest)
+                    if comp.validated_game_dir:
+                        self.session.set_game_dir(Path(comp.validated_game_dir))
+                    if comp.refresh_settings:
+                        self.session.reload_all_stores()
                     self._invalidate_edition_cache()
-                    self._set_status(self.ui["ui.home.status.ready"])
+                    status_text = (
+                        self.ui["ui.prep.invalid_game_dir"]
+                        if comp.invalid_game_dir
+                        else (comp.message or self.ui["ui.home.status.ready"])
+                    )
+                    self._set_status(status_text)
                     self._refresh_all()
+                    if comp.message or comp.invalid_game_dir:
+                        step_lbl.set_label(self.ui["ui.prep.complete"])
+                        msg_lbl.set_label(status_text)
+                        btn_hide.set_visible(False)
+                        btn_cancel.set_label(self.ui["ui.prep.close"])
+                        btn_cancel.set_sensitive(True)
+                        dlg.set_visible(True)
+                    else:
+                        self._prep_dialog = None
+                        dlg.close()
                 elif res.canceled:
                     self._prep_dialog = None
                     dlg.close()
@@ -1752,8 +1915,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 else:
                     step_lbl.set_label(self.ui["ui.prep.failed"])
                     msg_lbl.set_label(res.error_message)
+                    btn_hide.set_visible(False)
                     btn_export.set_visible(True)
                     btn_cancel.set_label(self.ui["ui.prep.close"])
+                    btn_cancel.set_sensitive(True)
+                    dlg.set_visible(True)
                 return False
 
             GLib.idle_add(_finish)
@@ -1956,7 +2122,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             else:
                 self._start_game(launch_mode="multiplayer_join", invite=build_join_launch_invite(invite))
 
-        configured = discover_psynet_server(self.session.manifest.capabilities, data_dir=self.session.data_dir)
+        configured = discover_psynet_server(
+            self.session.manifest.capabilities,
+            data_dir=self.session.data_dir,
+            server_override=self.session.get_psynet_server_override(),
+        )
         if invite_uses_custom_server(invite, configured):
             dlg = Gtk.Window(
                 title=self.session.manifest.product_name,
@@ -2037,6 +2207,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         caps = self.session.manifest.capabilities
         data_dir = self.session.data_dir
         game_dir = self.session.game_dir
+        server_override = self.session.get_psynet_server_override()
         runner = self.runner
 
         def _worker() -> None:
@@ -2055,7 +2226,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 except Exception:
                     local_rooms = []
 
-            ep = discover_psynet_server(caps, data_dir=data_dir)
+            ep = discover_psynet_server(caps, data_dir=data_dir, server_override=server_override)
             if ep is None:
                 def _clear() -> bool:
                     self._psynet_poll_in_flight = False

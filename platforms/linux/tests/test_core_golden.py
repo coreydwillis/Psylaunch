@@ -1569,6 +1569,174 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 sess.assemble_launch_plan(GameAdapterRunner([sys.executable, str(leak_env)], root))
 
+    def test_join_browser_and_prep_completion(self) -> None:
+        import json
+        import shutil
+        import sys
+        import threading
+        import time
+        from psylaunch_core import (
+            GameAdapterRunner,
+            PreparationCoordinator,
+            PreparationResult,
+            PsyNetLobby,
+            RuntimeSession,
+            build_ui_tree,
+            discover_psynet_server,
+            filter_browser_lobbies,
+            load_manifest,
+            resolve_preparation_completion,
+            sample_browser_lobbies,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            game_dir = root / "game"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            (game_dir / "skyline_data.pak").write_bytes(b"ok")
+
+            caps = {
+                "multiplayer": {
+                    "enabled": True,
+                    "serverEnvVar": "TEST_PSYNET_ENV",
+                    "serverListUrl": "https://example.invalid/psynet.txt",
+                    "defaultServer": "127.0.0.1:27779",
+                }
+            }
+            (data_dir / "psynet.txt").write_text("203.0.113.10:27781\n", encoding="utf-8")
+            ep_env = discover_psynet_server(
+                caps,
+                data_dir=data_dir,
+                env={"TEST_PSYNET_ENV": "198.51.100.1:27780"},
+                fetch_url=lambda _u: "203.0.113.20:27782",
+                server_override="198.51.100.2:27783",
+            )
+            self.assertEqual((ep_env.host, ep_env.port, ep_env.source), ("198.51.100.1", 27780, "env"))
+            ep_ov = discover_psynet_server(
+                caps,
+                data_dir=data_dir,
+                env={},
+                fetch_url=lambda _u: "203.0.113.20:27782",
+                server_override="198.51.100.2:27783",
+            )
+            self.assertEqual((ep_ov.host, ep_ov.port, ep_ov.source, ep_ov.is_custom), ("198.51.100.2", 27783, "override", True))
+            ep_file = discover_psynet_server(
+                caps,
+                data_dir=data_dir,
+                env={},
+                fetch_url=lambda _u: "203.0.113.20:27782",
+                server_override="bad server",
+            )
+            self.assertEqual((ep_file.host, ep_file.port, ep_file.source), ("203.0.113.10", 27781, "file"))
+            (data_dir / "psynet.txt").unlink()
+            ep_url = discover_psynet_server(caps, data_dir=data_dir, env={}, fetch_url=lambda _u: "203.0.113.20:27782")
+            self.assertEqual((ep_url.host, ep_url.port, ep_url.source), ("203.0.113.20", 27782, "url"))
+            ep_def = discover_psynet_server(caps, data_dir=data_dir, env={}, fetch_url=lambda _u: None)
+            self.assertEqual((ep_def.host, ep_def.port, ep_def.source), ("127.0.0.1", 27779, "default"))
+
+            manifest = load_manifest(DEMO_DIR, platform="linux", environment="native")
+            sess = RuntimeSession(manifest, data_dir, game_dir)
+            self.assertEqual(sess.get_psynet_server_override(), "")
+            self.assertTrue(sess.set_psynet_server_override("198.51.100.7:27780", save=True))
+            self.assertEqual(sess.get_psynet_server_override(), "198.51.100.7:27780")
+            self.assertFalse(sess.set_psynet_server_override("bad server", save=True))
+            self.assertEqual(sess.get_psynet_server_override(), "198.51.100.7:27780")
+            reloaded = RuntimeSession(manifest, data_dir, game_dir)
+            self.assertEqual(reloaded.get_psynet_server_override(), "198.51.100.7:27780")
+            sess_payload = reloaded.build_launch_session_payload("multiplayer_host")
+            self.assertIsNotNone(sess_payload)
+            self.assertEqual(sess_payload["server"], {"host": "198.51.100.7", "port": 27780})
+            self.assertTrue(reloaded.set_psynet_server_override("[::1]:27779", save=True))
+            self.assertEqual(reloaded.get_psynet_server_override(), "[::1]:27779")
+            self.assertTrue(reloaded.set_psynet_server_override("", save=True))
+            self.assertEqual(reloaded.get_psynet_server_override(), "")
+
+            samples = sample_browser_lobbies(1)
+            self.assertEqual(len(samples), 2)
+            self.assertEqual(len([l for l in samples if not l.is_lan]), 1)
+            self.assertEqual(len([l for l in samples if l.is_lan]), 1)
+            self.assertEqual(len(filter_browser_lobbies(samples, "all")), 2)
+            self.assertEqual([l.is_lan for l in filter_browser_lobbies(samples, "online")], [False])
+            self.assertEqual([l.is_lan for l in filter_browser_lobbies(samples, "local")], [True])
+
+            mock_dcote_dir = ROOT / "tests" / "fixtures" / "mock-dcote"
+            dc_manifest = load_manifest(mock_dcote_dir, platform="linux", environment="native")
+            dc_sess = RuntimeSession(dc_manifest, root / "dc_data", root / "dc_game")
+            (root / "dc_data").mkdir()
+            (root / "dc_game").mkdir()
+            dc_sess.set_psynet_server_override("198.51.100.9:27788", save=True)
+            tree = build_ui_tree(dc_sess)
+            join_page = next(p for p in tree["tabs"] if p["id"] == "multiplayer_join")
+            ctrls = {c["id"]: c for s in join_page["sections"] for c in s["controls"]}
+            self.assertEqual(ctrls["browser_filter"]["type"], "segmented")
+            self.assertEqual([c["value"] for c in ctrls["browser_filter"]["choices"]], ["all", "online", "local"])
+            self.assertEqual(ctrls["browser_server"]["type"], "text")
+            self.assertEqual(ctrls["browser_server"]["value"], "198.51.100.9:27788")
+
+            self.assertTrue(manifest.preparation_supports_cancel())
+            self.assertTrue(manifest.preparation_supports_hide())
+            custom_dir = root / "custom_manifest"
+            shutil.copytree(DEMO_DIR, custom_dir)
+            m_doc = json.loads((custom_dir / "launcher.json").read_text(encoding="utf-8"))
+            m_doc.setdefault("capabilities", {})["installer"] = {"enabled": True, "supportsCancel": False, "supportsHide": False}
+            m_doc["capabilities"]["recomp"] = {"enabled": True, "supportsCancel": True, "supportsHide": False}
+            (custom_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            cm = load_manifest(custom_dir, platform="linux", environment="native")
+            self.assertFalse(cm.preparation_supports_cancel("prepare_install"))
+            self.assertFalse(cm.preparation_supports_hide("prepare_install"))
+            self.assertTrue(cm.preparation_supports_cancel("prepare_recomp"))
+            self.assertFalse(cm.preparation_supports_hide("prepare_recomp"))
+
+            stub = root / "prep_nocancel.py"
+            stub.write_text(
+                "import json, sys, time\n"
+                "sys.stdin.read()\n"
+                "print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'message': 'half', 'step': 'Step'}), flush=True)\n"
+                "time.sleep(0.15)\n"
+                "print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'message': 'Done'}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            coord = PreparationCoordinator(data_dir, game_dir, allow_cancel=False)
+            timer = threading.Timer(0.05, coord.cancel)
+            timer.start()
+            prep_res = coord.run(GameAdapterRunner([sys.executable, str(stub)], root))
+            timer.join(timeout=2.0)
+            self.assertTrue(prep_res.ok)
+            self.assertFalse(prep_res.canceled)
+
+            valid_dir = root / "installed_valid"
+            valid_dir.mkdir()
+            (valid_dir / "skyline_data.pak").write_bytes(b"ok")
+            bad_dir = root / "installed_bad"
+            bad_dir.mkdir()
+            c_ok = resolve_preparation_completion(
+                PreparationResult(ok=True, result={"gameDir": str(valid_dir), "message": "  Ready!  ", "refreshSettings": True}),
+                manifest,
+            )
+            self.assertEqual(c_ok.validated_game_dir, str(valid_dir.resolve()))
+            self.assertFalse(c_ok.invalid_game_dir)
+            self.assertEqual(c_ok.message, "Ready!")
+            self.assertTrue(c_ok.refresh_settings)
+            c_fb = resolve_preparation_completion(
+                PreparationResult(ok=True, result={"installedGameDir": str(valid_dir)}),
+                manifest,
+            )
+            self.assertEqual(c_fb.validated_game_dir, str(valid_dir.resolve()))
+            c_bad = resolve_preparation_completion(
+                PreparationResult(ok=True, result={"gameDir": str(bad_dir)}),
+                manifest,
+            )
+            self.assertEqual(c_bad.validated_game_dir, "")
+            self.assertTrue(c_bad.invalid_game_dir)
+            c_ctrl = resolve_preparation_completion(
+                PreparationResult(ok=True, result={"gameDir": str(valid_dir) + "\n"}),
+                manifest,
+            )
+            self.assertEqual(c_ctrl.validated_game_dir, "")
+            self.assertTrue(c_ctrl.invalid_game_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

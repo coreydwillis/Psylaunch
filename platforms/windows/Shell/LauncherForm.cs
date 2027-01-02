@@ -53,6 +53,7 @@ namespace Psylaunch.Shell
         FluentButton _btnImportHosting;
         FluentButton _btnExportHosting;
         Panel _browserPage;
+        Panel _browserListHost;
         ListBox _browserList;
         InkLabel _browserTitleLbl;
         InkLabel _browserStatusLbl;
@@ -61,7 +62,21 @@ namespace Psylaunch.Shell
         FluentButton _btnBrowserJoin;
         FluentTextBox _browserDirectBox;
         FluentButton _btnBrowserDirectJoin;
+        FluentButton _btnBrowserFilterAll;
+        FluentButton _btnBrowserFilterOnline;
+        FluentButton _btnBrowserFilterLocal;
+        FluentButton _btnBrowserAdvanced;
+        Panel _browserServerCard;
+        InkLabel _browserServerLbl;
+        FluentTextBox _browserServerBox;
+        FluentButton _btnBrowserServerApply;
+        FluentButton _btnBrowserServerReset;
+        List<PsyNetLobby> _browserAllLobbies = new List<PsyNetLobby>();
         List<PsyNetLobby> _browserLobbies = new List<PsyNetLobby>();
+        string _browserFilterMode = "all";
+        string _browserLastStatus = "";
+        bool _browserAdvancedExpanded;
+        int _browserHoverIndex = -1;
         string _browserSelectedKey;
         System.Windows.Forms.Timer _psynetPollTimer;
         bool _psynetPollInFlight;
@@ -736,20 +751,96 @@ namespace Psylaunch.Shell
             _btnBrowserDirectJoin = new FluentButton { Text = Ui("ui.browser.direct_join"), AccessibleName = Ui("ui.browser.direct_join") };
             _btnBrowserDirectJoin.Click += (s, e) => OnBrowserDirectJoinClicked();
 
+            _btnBrowserFilterAll = new FluentButton { Text = Ui("ui.browser.filter_all"), AccessibleName = Ui("ui.browser.filter_all") };
+            _btnBrowserFilterAll.Click += (s, e) => SetBrowserFilter("all");
+            _btnBrowserFilterOnline = new FluentButton { Text = Ui("ui.browser.filter_online"), AccessibleName = Ui("ui.browser.filter_online") };
+            _btnBrowserFilterOnline.Click += (s, e) => SetBrowserFilter("online");
+            _btnBrowserFilterLocal = new FluentButton { Text = Ui("ui.browser.filter_local"), AccessibleName = Ui("ui.browser.filter_local") };
+            _btnBrowserFilterLocal.Click += (s, e) => SetBrowserFilter("local");
+            UpdateBrowserFilterButtons();
+
+            _btnBrowserAdvanced = new FluentButton { Text = Ui("ui.browser.advanced"), AccessibleName = Ui("ui.browser.advanced") };
+            _btnBrowserAdvanced.Click += (s, e) =>
+            {
+                _browserAdvancedExpanded = !_browserAdvancedExpanded;
+                UpdateBrowserAdvancedToggle();
+                LayoutBrowserPage();
+            };
+            UpdateBrowserAdvancedToggle();
+
+            _browserServerCard = new Panel { BackColor = Theme.Window, Visible = _browserAdvancedExpanded };
+            _browserServerCard.Paint += (s, e) =>
+            {
+                Theme.DrawSurface(e.Graphics, _browserServerCard.ClientRectangle, Theme.OverlayRadius, Theme.Card, Theme.CardStroke);
+            };
+            _browserServerCard.Resize += (s, e) => _browserServerCard.Invalidate();
+            _browserServerLbl = new InkLabel { Text = Ui("ui.browser.server_label"), Font = Theme.BodyStrong, Ink = Ink.Primary, AutoSize = false };
+            _browserServerBox = new FluentTextBox
+            {
+                Font = Theme.Body,
+                PlaceholderText = Ui("ui.browser.server_placeholder"),
+                AccessibleName = Ui("ui.browser.server_label"),
+                Text = _session.GetPsyNetServerOverride(),
+            };
+            _browserServerBox.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    ApplyBrowserServerOverride();
+                }
+            };
+            _btnBrowserServerApply = new FluentButton { Text = Ui("ui.browser.server_apply"), AccessibleName = Ui("ui.browser.server_apply"), Accent = true };
+            _btnBrowserServerApply.Click += (s, e) => ApplyBrowserServerOverride();
+            _btnBrowserServerReset = new FluentButton { Text = Ui("ui.browser.server_reset"), AccessibleName = Ui("ui.browser.server_reset") };
+            _btnBrowserServerReset.Click += (s, e) => ResetBrowserServerOverride();
+            _browserServerCard.Controls.Add(_browserServerLbl);
+            _browserServerCard.Controls.Add(_browserServerBox);
+            _browserServerCard.Controls.Add(_btnBrowserServerApply);
+            _browserServerCard.Controls.Add(_btnBrowserServerReset);
+
             _browserStatusLbl = new InkLabel { Text = Ui("ui.browser.empty"), Font = Theme.Caption, Ink = Ink.Secondary, AutoSize = false };
+            _browserListHost = new Panel { BackColor = Theme.Window };
+            _browserListHost.Paint += (s, e) =>
+            {
+                Theme.DrawSurface(e.Graphics, _browserListHost.ClientRectangle, Theme.OverlayRadius, Theme.Card, Theme.CardStroke);
+            };
+            _browserListHost.Resize += (s, e) => _browserListHost.Invalidate();
+
             _browserList = new ListBox
             {
                 BackColor = Theme.Card,
                 ForeColor = Theme.Text,
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
                 DrawMode = DrawMode.OwnerDrawFixed,
-                ItemHeight = Theme.S(52),
+                ItemHeight = Theme.S(60),
                 Font = Theme.Body,
                 IntegralHeight = false,
             };
             _browserList.DrawItem += OnBrowserListDrawItem;
             _browserList.SelectedIndexChanged += (s, e) => { UpdateBrowserJoinButton(); _browserList.Invalidate(); };
             _browserList.DoubleClick += (s, e) => OnBrowserJoinClicked();
+            _browserList.MouseMove += (s, e) =>
+            {
+                int idx = _browserList.IndexFromPoint(e.Location);
+                if (idx != _browserHoverIndex)
+                {
+                    int prev = _browserHoverIndex;
+                    _browserHoverIndex = idx;
+                    if (prev >= 0 && prev < _browserList.Items.Count) _browserList.Invalidate(_browserList.GetItemRectangle(prev));
+                    if (idx >= 0 && idx < _browserList.Items.Count) _browserList.Invalidate(_browserList.GetItemRectangle(idx));
+                }
+            };
+            _browserList.MouseLeave += (s, e) =>
+            {
+                if (_browserHoverIndex >= 0)
+                {
+                    int prev = _browserHoverIndex;
+                    _browserHoverIndex = -1;
+                    if (prev < _browserList.Items.Count) _browserList.Invalidate(_browserList.GetItemRectangle(prev));
+                }
+            };
+            _browserListHost.Controls.Add(_browserList);
 
             page.Controls.Add(_browserTitleLbl);
             page.Controls.Add(_btnBrowserRefresh);
@@ -757,8 +848,13 @@ namespace Psylaunch.Shell
             page.Controls.Add(_btnBrowserJoin);
             page.Controls.Add(_browserDirectBox);
             page.Controls.Add(_btnBrowserDirectJoin);
+            page.Controls.Add(_btnBrowserFilterAll);
+            page.Controls.Add(_btnBrowserFilterOnline);
+            page.Controls.Add(_btnBrowserFilterLocal);
+            page.Controls.Add(_btnBrowserAdvanced);
+            page.Controls.Add(_browserServerCard);
             page.Controls.Add(_browserStatusLbl);
-            page.Controls.Add(_browserList);
+            page.Controls.Add(_browserListHost);
 
             if (IsDemoOrSnapshot())
             {
@@ -772,22 +868,89 @@ namespace Psylaunch.Shell
             return page;
         }
 
+        void UpdateBrowserFilterButtons()
+        {
+            if (_btnBrowserFilterAll != null) _btnBrowserFilterAll.Accent = _browserFilterMode == "all";
+            if (_btnBrowserFilterOnline != null) _btnBrowserFilterOnline.Accent = _browserFilterMode == "online";
+            if (_btnBrowserFilterLocal != null) _btnBrowserFilterLocal.Accent = _browserFilterMode == "local";
+        }
+
+        void UpdateBrowserAdvancedToggle()
+        {
+            if (_btnBrowserAdvanced != null) _btnBrowserAdvanced.Accent = _browserAdvancedExpanded;
+            if (_browserServerCard != null) _browserServerCard.Visible = _browserAdvancedExpanded;
+        }
+
+        void SetBrowserFilter(string mode)
+        {
+            string norm = string.Equals(mode, "online", StringComparison.OrdinalIgnoreCase)
+                ? "online"
+                : (string.Equals(mode, "local", StringComparison.OrdinalIgnoreCase) ? "local" : "all");
+            if (_browserFilterMode == norm) return;
+            _browserFilterMode = norm;
+            UpdateBrowserFilterButtons();
+            RenderBrowserLobbies(_browserAllLobbies, _browserLastStatus);
+        }
+
+        void ApplyBrowserServerOverride()
+        {
+            if (_browserServerBox == null) return;
+            string raw = (_browserServerBox.Text ?? "").Trim();
+            bool ok = _session.SetPsyNetServerOverride(raw, true);
+            if (!ok)
+            {
+                if (_browserStatusLbl != null)
+                {
+                    _browserStatusLbl.Text = Ui("ui.browser.server_invalid");
+                    _browserStatusLbl.Visible = true;
+                }
+                LayoutBrowserPage();
+                return;
+            }
+            _browserServerBox.Text = _session.GetPsyNetServerOverride();
+            _browserLastStatus = "";
+            ManualBrowserRefresh();
+        }
+
+        void ResetBrowserServerOverride()
+        {
+            _session.SetPsyNetServerOverride("", true);
+            if (_browserServerBox != null) _browserServerBox.Text = "";
+            _browserLastStatus = "";
+            ManualBrowserRefresh();
+        }
+
         void OnBrowserListDrawItem(object sender, DrawItemEventArgs e)
         {
             if (e.Index < 0 || e.Index >= _browserLobbies.Count) return;
             var l = _browserLobbies[e.Index];
             bool selected = (e.State & DrawItemState.Selected) != 0;
-            Color bg = selected ? Theme.ControlHover : Theme.Card;
-            using (var bgBr = new SolidBrush(bg))
+            bool hovered = e.Index == _browserHoverIndex;
+
+            using (var bgBr = new SolidBrush(Theme.Card))
                 e.Graphics.FillRectangle(bgBr, e.Bounds);
 
+            var oldSmooth = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+            var innerRect = new RectangleF(
+                e.Bounds.X + Theme.S(6),
+                e.Bounds.Y + Theme.S(3),
+                Math.Max(20f, e.Bounds.Width - Theme.S(12)),
+                Math.Max(16f, e.Bounds.Height - Theme.S(6)));
             if (selected)
             {
+                Theme.DrawSurface(e.Graphics, innerRect, Theme.ControlRadius, Theme.Selection, Theme.CardStroke);
                 using (var accBr = new SolidBrush(Theme.Accent))
-                    e.Graphics.FillRectangle(accBr, e.Bounds.X, e.Bounds.Y + Theme.S(6), Theme.S(3), Math.Max(8, e.Bounds.Height - Theme.S(12)));
+                    e.Graphics.FillRectangle(accBr, innerRect.X + Theme.S(2), innerRect.Y + Theme.S(10), Theme.S(3), Math.Max(8f, innerRect.Height - Theme.S(20)));
+            }
+            else if (hovered)
+            {
+                Theme.DrawSurface(e.Graphics, innerRect, Theme.ControlRadius, Theme.ControlHover, null);
             }
 
             string title = !string.IsNullOrEmpty(l.HostName) ? l.HostName : (!string.IsNullOrEmpty(l.ServerName) ? l.ServerName : l.Code);
+            string badgeText = l.IsLan ? Ui("ui.browser.badge_local") : Ui("ui.browser.badge_online");
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(l.Mode)) parts.Add(l.Mode);
             if (!string.IsNullOrEmpty(l.Level)) parts.Add(l.Level);
@@ -798,12 +961,28 @@ namespace Psylaunch.Shell
             string meta = string.Join(" - ", parts.ToArray());
             string ping = (l.PingMs.HasValue && l.PingMs.Value >= 0) ? (l.PingMs.Value.ToString(CultureInfo.InvariantCulture) + " ms") : "";
 
-            int padX = Theme.S(14);
-            int pingW = string.IsNullOrEmpty(ping) ? 0 : Theme.S(64);
-            int textW = Math.Max(Theme.S(60), e.Bounds.Width - padX * 2 - pingW);
-            var titleRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + Theme.S(8), textW, Theme.S(20));
-            var metaRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + Theme.S(28), textW, Theme.S(16));
+            int padX = Theme.S(18);
+            int pingW = string.IsNullOrEmpty(ping) ? 0 : Theme.S(66);
+            int availW = Math.Max(Theme.S(80), e.Bounds.Width - padX * 2 - pingW);
+            Size badgeSz = TextRenderer.MeasureText(e.Graphics, badgeText, Theme.Caption, new Size(Theme.S(120), Theme.S(20)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            int badgeW = Math.Min(Math.Max(Theme.S(42), badgeSz.Width + Theme.S(14)), availW / 2);
+            int badgeH = Theme.S(19);
+            int titleAvailW = Math.Max(Theme.S(40), availW - badgeW - Theme.S(8));
+            Size titleMeasured = TextRenderer.MeasureText(e.Graphics, title, Theme.BodyStrong, new Size(titleAvailW, Theme.S(22)), TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            int titleDrawW = Math.Min(titleAvailW, titleMeasured.Width + Theme.S(4));
+
+            var titleRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + Theme.S(9), titleDrawW, Theme.S(22));
             TextRenderer.DrawText(e.Graphics, title, Theme.BodyStrong, titleRect, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            var badgeRect = new RectangleF(titleRect.Right + Theme.S(6), e.Bounds.Y + Theme.S(11), badgeW, badgeH);
+            Color badgeBase = l.IsLan ? Theme.Good : Theme.Accent;
+            Color badgeFill = Theme.Blend(badgeBase, Theme.Card, 0.16);
+            Color badgeStroke = Theme.Blend(badgeBase, Theme.Card, 0.36);
+            Color badgeFg = l.IsLan ? Theme.Good : Theme.AccentText;
+            Theme.DrawSurface(e.Graphics, badgeRect, badgeH / 2f, badgeFill, badgeStroke);
+            TextRenderer.DrawText(e.Graphics, badgeText, Theme.Caption, Rectangle.Round(badgeRect), badgeFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+            var metaRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + Theme.S(33), availW, Theme.S(18));
             TextRenderer.DrawText(e.Graphics, meta, Theme.Caption, metaRect, Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             if (pingW > 0)
             {
@@ -811,7 +990,8 @@ namespace Psylaunch.Shell
                 TextRenderer.DrawText(e.Graphics, ping, Theme.Caption, pingRect, Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             }
 
-            if (e.Index + 1 < _browserLobbies.Count)
+            e.Graphics.SmoothingMode = oldSmooth;
+            if (e.Index + 1 < _browserLobbies.Count && !selected && !hovered)
             {
                 using (var pen = new Pen(Theme.CardStroke, 1f))
                     e.Graphics.DrawLine(pen, e.Bounds.X + padX, e.Bounds.Bottom - 1, e.Bounds.Right - padX, e.Bounds.Bottom - 1);
@@ -857,7 +1037,7 @@ namespace Psylaunch.Shell
             else
             {
                 code = raw;
-                var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir);
+                var ep = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir, null, null, _session.GetPsyNetServerOverride());
                 if (ep != null)
                 {
                     host = ep.Host;
@@ -919,6 +1099,71 @@ namespace Psylaunch.Shell
                 y += dh + Theme.S(10);
             }
 
+            if (_btnBrowserFilterAll != null && _btnBrowserFilterOnline != null && _btnBrowserFilterLocal != null && _btnBrowserAdvanced != null)
+            {
+                int fh = Math.Max(Theme.S(28), _btnBrowserFilterAll.Height);
+                int gap = Theme.S(6);
+                int advGap = Theme.S(8);
+                int fAllW = _btnBrowserFilterAll.IdealWidth(52);
+                int fOnW = _btnBrowserFilterOnline.IdealWidth(68);
+                int fLocW = _btnBrowserFilterLocal.IdealWidth(86);
+                int advW = Math.Min(contentW, _btnBrowserAdvanced.IdealWidth(84));
+                _btnBrowserFilterAll.SetBounds(pad, y, fAllW, fh);
+                _btnBrowserFilterOnline.SetBounds(_btnBrowserFilterAll.Right + gap, y, fOnW, fh);
+                _btnBrowserFilterLocal.SetBounds(_btnBrowserFilterOnline.Right + gap, y, fLocW, fh);
+                if (_btnBrowserFilterLocal.Right + advGap + advW <= pad + contentW)
+                {
+                    _btnBrowserAdvanced.SetBounds(pad + contentW - advW, y, advW, fh);
+                    y += fh + Theme.S(10);
+                }
+                else
+                {
+                    _btnBrowserAdvanced.SetBounds(pad, y + fh + Theme.S(8), advW, fh);
+                    y += fh * 2 + Theme.S(18);
+                }
+            }
+
+            if (_browserServerCard != null && _browserAdvancedExpanded)
+            {
+                _browserServerCard.Visible = true;
+                int cPad = Theme.S(12);
+                int innerW = Math.Max(Theme.S(120), contentW - cPad * 2);
+                int lblW = Math.Min(innerW, Math.Max(Theme.S(96), TextRenderer.MeasureText(_browserServerLbl.Text, _browserServerLbl.Font).Width + Theme.S(8)));
+                int applyW = _btnBrowserServerApply.IdealWidth(68);
+                int resetW = _btnBrowserServerReset.IdealWidth(68);
+                int ctrlH = Theme.S(28);
+                int rowGap = Theme.S(8);
+                int minBoxW = Theme.S(130);
+                if (lblW + Theme.S(10) + minBoxW + Theme.S(8) + applyW + Theme.S(6) + resetW <= innerW)
+                {
+                    int cardH = cPad * 2 + ctrlH;
+                    _browserServerCard.SetBounds(pad, y, contentW, cardH);
+                    _browserServerLbl.SetBounds(cPad, cPad, lblW, ctrlH);
+                    _btnBrowserServerReset.SetBounds(contentW - cPad - resetW, cPad, resetW, ctrlH);
+                    _btnBrowserServerApply.SetBounds(_btnBrowserServerReset.Left - Theme.S(6) - applyW, cPad, applyW, ctrlH);
+                    int boxX = _browserServerLbl.Right + Theme.S(8);
+                    int boxW = Math.Max(Theme.S(80), _btnBrowserServerApply.Left - boxX - Theme.S(8));
+                    _browserServerBox.SetBounds(boxX, cPad, boxW, ctrlH);
+                    y += cardH + Theme.S(10);
+                }
+                else
+                {
+                    int cardH = cPad * 2 + ctrlH * 2 + rowGap;
+                    _browserServerCard.SetBounds(pad, y, contentW, cardH);
+                    _browserServerLbl.SetBounds(cPad, cPad, innerW, ctrlH);
+                    int ry = cPad + ctrlH + rowGap;
+                    _btnBrowserServerReset.SetBounds(contentW - cPad - resetW, ry, resetW, ctrlH);
+                    _btnBrowserServerApply.SetBounds(_btnBrowserServerReset.Left - Theme.S(6) - applyW, ry, applyW, ctrlH);
+                    int boxW = Math.Max(Theme.S(80), _btnBrowserServerApply.Left - cPad - Theme.S(8));
+                    _browserServerBox.SetBounds(cPad, ry, boxW, ctrlH);
+                    y += cardH + Theme.S(10);
+                }
+            }
+            else if (_browserServerCard != null)
+            {
+                _browserServerCard.Visible = false;
+            }
+
             if (_browserStatusLbl.Visible)
             {
                 _browserStatusLbl.SetBounds(pad, y, contentW, Theme.S(22));
@@ -926,7 +1171,9 @@ namespace Psylaunch.Shell
             }
 
             int listH = Math.Max(Theme.S(120), _browserPage.ClientSize.Height - y - pad);
-            _browserList.SetBounds(pad, y, contentW, listH);
+            int hostInset = Theme.S(4);
+            _browserListHost.SetBounds(pad, y, contentW, listH);
+            _browserList.SetBounds(hostInset, hostInset, Math.Max(Theme.S(40), contentW - hostInset * 2), Math.Max(Theme.S(40), listH - hostInset * 2));
         }
 
         static string LobbyKey(PsyNetLobby l)
@@ -954,7 +1201,9 @@ namespace Psylaunch.Shell
 
         void RenderBrowserLobbies(List<PsyNetLobby> lobbies, string statusText)
         {
-            _browserLobbies = lobbies ?? new List<PsyNetLobby>();
+            _browserAllLobbies = lobbies != null ? new List<PsyNetLobby>(lobbies) : new List<PsyNetLobby>();
+            _browserLastStatus = statusText ?? "";
+            _browserLobbies = HostingIO.FilterBrowserLobbies(_browserAllLobbies, _browserFilterMode);
             if (_browserList == null) return;
             bool hadFocus = _browserList.Focused;
             string prevKey = _browserSelectedKey;
@@ -983,14 +1232,17 @@ namespace Psylaunch.Shell
             if (hadFocus) _browserList.Focus();
             UpdateBrowserJoinButton();
 
-            if (!string.IsNullOrEmpty(statusText))
+            if (!string.IsNullOrEmpty(_browserLastStatus))
             {
-                _browserStatusLbl.Text = statusText;
+                _browserStatusLbl.Text = _browserLastStatus;
                 _browserStatusLbl.Visible = true;
             }
             else if (_browserLobbies.Count == 0)
             {
-                _browserStatusLbl.Text = Ui("ui.browser.empty");
+                string emptyKey = _browserFilterMode == "local"
+                    ? "ui.browser.empty_local"
+                    : (_browserFilterMode == "online" ? "ui.browser.empty_online" : "ui.browser.empty");
+                _browserStatusLbl.Text = Ui(emptyKey);
                 _browserStatusLbl.Visible = true;
             }
             else
@@ -1453,6 +1705,11 @@ namespace Psylaunch.Shell
         void RunAdapterAction(string actionId)
         {
             if (string.IsNullOrEmpty(actionId) || _runner == null) return;
+            if (actionId == "prepare_install" || actionId == "prepare_recomp")
+            {
+                StartPreparation(actionId);
+                return;
+            }
             var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", actionId } };
             var res = _runner.Invoke("run_action", EffectiveGameDir(), _session.DataDir, _session.AllSettingsSnapshot(false), payload, _session.CollectSecretValues(), null);
             if (res.Ok && res.Result != null)
@@ -1488,7 +1745,7 @@ namespace Psylaunch.Shell
                         Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
                 }
             }
-            else if ((binding.ActionId == "prepare_install" || binding.ActionId == "prepare_recomp") && _runner != null) StartPreparation();
+            else if ((binding.ActionId == "prepare_install" || binding.ActionId == "prepare_recomp") && _runner != null) StartPreparation(binding.ActionId);
             else if (!string.IsNullOrEmpty(binding.ActionId) && _runner != null)
             {
                 var payload = new Dictionary<string, object>(StringComparer.Ordinal) { { "actionId", binding.ActionId } };
@@ -1641,7 +1898,7 @@ namespace Psylaunch.Shell
                 Process.Start(new ProcessStartInfo(upd.HtmlUrl) { UseShellExecute = true });
         }
 
-        void StartPreparation()
+        void StartPreparation(string actionId = null)
         {
             if (_runner == null) return;
             if (_activePrepDialog != null && !_activePrepDialog.IsDisposed)
@@ -1651,14 +1908,35 @@ namespace Psylaunch.Shell
                 _activePrepDialog.Activate();
                 return;
             }
+            bool allowCancel = _manifest.PreparationSupportsCancel(actionId);
+            bool allowHide = _manifest.PreparationSupportsHide(actionId);
             object prObj;
             var prCap = _manifest.Capabilities != null && _manifest.Capabilities.TryGetValue("problemReport", out prObj) ? prObj as IDictionary<string, object> : null;
             var patterns = new List<string>();
             object pObj;
             if (prCap != null && prCap.TryGetValue("redactPatterns", out pObj) && pObj is IList<object>)
                 foreach (var p in (IList<object>)pObj) if (p is string) patterns.Add((string)p);
-            var coord = new PreparationCoordinator(_session.DataDir, EffectiveGameDir(), null, patterns);
-            var dlg = new PrepProgressDialog(coord, _runner, _session.DataDir, _session.AllSettingsSnapshot(false), _session.CollectSecretValues(), _manifest.UiStrings, SetStatus);
+            var coord = new PreparationCoordinator(_session.DataDir, EffectiveGameDir(), null, patterns, allowCancel);
+            var dlg = new PrepProgressDialog(
+                coord,
+                _runner,
+                _session.DataDir,
+                _session.AllSettingsSnapshot(false),
+                _session.CollectSecretValues(),
+                _manifest.UiStrings,
+                SetStatus,
+                _manifest,
+                allowCancel,
+                allowHide,
+                comp =>
+                {
+                    if (!string.IsNullOrEmpty(comp.ValidatedGameDir))
+                        _session.SetGameDir(comp.ValidatedGameDir);
+                    if (comp.RefreshSettings)
+                        _session.ReloadAllStores();
+                    InvalidateEditionCache();
+                    RefreshAll();
+                });
             _activePrepDialog = dlg;
             dlg.FormClosed += (s, e) =>
             {
@@ -1690,6 +1968,10 @@ namespace Psylaunch.Shell
             if (_hintsBar != null) _hintsBar.BackColor = Theme.Card;
             if (_contentHost != null) _contentHost.BackColor = Theme.Window;
             if (_hostingPage != null) _hostingPage.BackColor = Theme.Window;
+            if (_browserPage != null) _browserPage.BackColor = Theme.Window;
+            if (_browserServerCard != null) { _browserServerCard.BackColor = Theme.Window; _browserServerCard.Invalidate(); }
+            if (_browserListHost != null) { _browserListHost.BackColor = Theme.Window; _browserListHost.Invalidate(); }
+            if (_browserList != null) { _browserList.BackColor = Theme.Card; _browserList.ForeColor = Theme.Text; _browserList.Invalidate(); }
             if (_homePanel != null) _homePanel.BackColor = Theme.Window;
             foreach (var p in _tabPages.Values)
             {
@@ -2342,7 +2624,7 @@ namespace Psylaunch.Shell
             if (_browserList != null)
             {
                 _browserList.Font = Theme.Body;
-                _browserList.ItemHeight = Theme.S(52);
+                _browserList.ItemHeight = Theme.S(60);
             }
             foreach (var nav in _navItems.Values)
             {
@@ -2403,7 +2685,7 @@ namespace Psylaunch.Shell
             object enObj;
             if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return;
 
-            var configured = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir);
+            var configured = PsyNetClient.DiscoverServer(_manifest.Capabilities, _session.DataDir, null, null, _session.GetPsyNetServerOverride());
             if (JoinIpc.InviteUsesCustomServer(invite, configured))
             {
                 string msg = ManifestLoader.UiText(_manifest.UiStrings, "ui.psynet.server_changed", new KeyValuePair<string, string>("server", invite.Server));
@@ -2496,6 +2778,7 @@ namespace Psylaunch.Shell
             var caps = _manifest.Capabilities;
             string dataDir = _session.DataDir;
             string gameDir = _session.GameDir;
+            string serverOverride = _session.GetPsyNetServerOverride();
             var runner = _runner;
             var t = new System.Threading.Thread(() =>
             {
@@ -2517,7 +2800,7 @@ namespace Psylaunch.Shell
                     catch (Exception) { localRooms = new List<PsyNetLobby>(); }
                 }
 
-                var ep = PsyNetClient.DiscoverServer(caps, dataDir);
+                var ep = PsyNetClient.DiscoverServer(caps, dataDir, null, null, serverOverride);
                 if (ep == null)
                 {
                     try

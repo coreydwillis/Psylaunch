@@ -590,10 +590,52 @@ namespace Psylaunch
                             });
                             tabOrder++;
                         }
+                        string filterAll = ManifestLoader.UiText(manifest.UiStrings, "ui.browser.filter_all");
+                        string browserTitle = ManifestLoader.UiText(manifest.UiStrings, "ui.browser.title");
+                        var filterChoices = new List<object>
+                        {
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "value", "all" }, { "label", filterAll } },
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "value", "online" }, { "label", ManifestLoader.UiText(manifest.UiStrings, "ui.browser.filter_online") } },
+                            new Dictionary<string, object>(StringComparer.Ordinal) { { "value", "local" }, { "label", ManifestLoader.UiText(manifest.UiStrings, "ui.browser.filter_local") } },
+                        };
+                        ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "id", "browser_filter" },
+                            { "type", "segmented" },
+                            { "title", browserTitle },
+                            { "subtitle", "" },
+                            { "visible", true },
+                            { "enabled", true },
+                            { "value", "all" },
+                            { "formattedValue", filterAll },
+                            { "choices", filterChoices },
+                            { "tabOrder", tabOrder },
+                            { "accessibleLabel", browserTitle },
+                            { "accessibleDescription", filterAll },
+                        });
+                        tabOrder++;
+                        string serverLabel = ManifestLoader.UiText(manifest.UiStrings, "ui.browser.server_label");
+                        string serverVal = session.GetPsyNetServerOverride();
+                        ctrlsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "id", "browser_server" },
+                            { "type", "text" },
+                            { "title", serverLabel },
+                            { "subtitle", "" },
+                            { "visible", true },
+                            { "enabled", true },
+                            { "value", serverVal },
+                            { "formattedValue", serverVal },
+                            { "choices", new List<object>() },
+                            { "tabOrder", tabOrder },
+                            { "accessibleLabel", serverLabel },
+                            { "accessibleDescription", serverLabel },
+                        });
+                        tabOrder++;
                         sectionsOut.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                         {
                             { "id", "browser" },
-                            { "title", UiStr(manifest, "ui.browser.title", "Public Games") },
+                            { "title", browserTitle },
                             { "subtitle", "" },
                             { "visible", true },
                             { "controls", ctrlsOut },

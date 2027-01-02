@@ -527,9 +527,48 @@ public enum UITreeBuilder {
                         ])
                         tabOrder += 1
                     }
+                    let browserTitle = ManifestLoader.uiText(ui, "ui.browser.title")
+                    let filterAll = ManifestLoader.uiText(ui, "ui.browser.filter_all")
+                    let filterChoices: [[String: Any]] = [
+                        ["value": "all", "label": filterAll],
+                        ["value": "online", "label": ManifestLoader.uiText(ui, "ui.browser.filter_online")],
+                        ["value": "local", "label": ManifestLoader.uiText(ui, "ui.browser.filter_local")],
+                    ]
+                    ctrlsOut.append([
+                        "id": "browser_filter",
+                        "type": "segmented",
+                        "title": browserTitle,
+                        "subtitle": "",
+                        "visible": true,
+                        "enabled": true,
+                        "value": "all",
+                        "formattedValue": filterAll,
+                        "choices": filterChoices,
+                        "tabOrder": tabOrder,
+                        "accessibleLabel": browserTitle,
+                        "accessibleDescription": filterAll,
+                    ])
+                    tabOrder += 1
+                    let serverLabel = ManifestLoader.uiText(ui, "ui.browser.server_label")
+                    let serverVal = session.getPsyNetServerOverride()
+                    ctrlsOut.append([
+                        "id": "browser_server",
+                        "type": "text",
+                        "title": serverLabel,
+                        "subtitle": "",
+                        "visible": true,
+                        "enabled": true,
+                        "value": serverVal,
+                        "formattedValue": serverVal,
+                        "choices": [],
+                        "tabOrder": tabOrder,
+                        "accessibleLabel": serverLabel,
+                        "accessibleDescription": serverLabel,
+                    ])
+                    tabOrder += 1
                     sectionsOut.append([
                         "id": "browser",
-                        "title": ManifestLoader.uiText(ui, "ui.browser.title"),
+                        "title": browserTitle,
                         "subtitle": "",
                         "visible": true,
                         "controls": ctrlsOut,

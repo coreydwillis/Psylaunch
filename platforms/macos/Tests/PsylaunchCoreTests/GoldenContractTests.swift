@@ -1628,4 +1628,176 @@ final class GoldenContractTests: XCTestCase {
             XCTAssertThrowsError(try sess.assembleLaunchPlan(adapterRunner: leakRunner))
         }
     }
+
+    func testJoinBrowserAndPrepCompletion() throws {
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            try Data([1]).write(to: gameDir.appendingPathComponent("skyline_data.pak"))
+
+            let caps: [String: Any] = [
+                "multiplayer": [
+                    "enabled": true,
+                    "serverEnvVar": "TEST_PSYNET_ENV",
+                    "serverListUrl": "https://example.invalid/psynet.txt",
+                    "defaultServer": "127.0.0.1:27779"
+                ]
+            ]
+            let psynetFile = dataDir.appendingPathComponent("psynet.txt")
+            try "203.0.113.10:27781\n".write(to: psynetFile, atomically: true, encoding: .utf8)
+            let epEnv = PsyNetClient.discoverServer(
+                capabilities: caps,
+                dataDir: dataDir,
+                env: ["TEST_PSYNET_ENV": "198.51.100.1:27780"],
+                fetchUrl: { _ in "203.0.113.20:27782" },
+                serverOverride: "198.51.100.2:27783"
+            )
+            XCTAssertEqual(epEnv?.host, "198.51.100.1")
+            XCTAssertEqual(epEnv?.port, 27780)
+            XCTAssertEqual(epEnv?.source, "env")
+            let epOv = PsyNetClient.discoverServer(
+                capabilities: caps,
+                dataDir: dataDir,
+                env: [:],
+                fetchUrl: { _ in "203.0.113.20:27782" },
+                serverOverride: "198.51.100.2:27783"
+            )
+            XCTAssertEqual(epOv?.host, "198.51.100.2")
+            XCTAssertEqual(epOv?.port, 27783)
+            XCTAssertEqual(epOv?.source, "override")
+            XCTAssertEqual(epOv?.isCustom, true)
+            let epFile = PsyNetClient.discoverServer(
+                capabilities: caps,
+                dataDir: dataDir,
+                env: [:],
+                fetchUrl: { _ in "203.0.113.20:27782" },
+                serverOverride: "bad server"
+            )
+            XCTAssertEqual(epFile?.host, "203.0.113.10")
+            XCTAssertEqual(epFile?.port, 27781)
+            XCTAssertEqual(epFile?.source, "file")
+            try FileManager.default.removeItem(at: psynetFile)
+            let epUrl = PsyNetClient.discoverServer(capabilities: caps, dataDir: dataDir, env: [:], fetchUrl: { _ in "203.0.113.20:27782" })
+            XCTAssertEqual(epUrl?.host, "203.0.113.20")
+            XCTAssertEqual(epUrl?.source, "url")
+            let epDef = PsyNetClient.discoverServer(capabilities: caps, dataDir: dataDir, env: [:], fetchUrl: { _ in nil })
+            XCTAssertEqual(epDef?.host, "127.0.0.1")
+            XCTAssertEqual(epDef?.source, "default")
+
+            let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let sess = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            XCTAssertEqual(sess.getPsyNetServerOverride(), "")
+            XCTAssertTrue(try sess.setPsyNetServerOverride("198.51.100.7:27780", save: true))
+            XCTAssertEqual(sess.getPsyNetServerOverride(), "198.51.100.7:27780")
+            XCTAssertFalse(try sess.setPsyNetServerOverride("bad server", save: true))
+            XCTAssertEqual(sess.getPsyNetServerOverride(), "198.51.100.7:27780")
+            let reloaded = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            XCTAssertEqual(reloaded.getPsyNetServerOverride(), "198.51.100.7:27780")
+            let sessPayload = reloaded.buildLaunchSessionPayload(launchMode: "multiplayer_host")
+            let srvDict = sessPayload?["server"] as? [String: Any]
+            XCTAssertEqual(srvDict?["host"] as? String, "198.51.100.7")
+            XCTAssertEqual(JsonValues.asInt(srvDict?["port"]), 27780)
+            XCTAssertTrue(try reloaded.setPsyNetServerOverride("[::1]:27779", save: true))
+            XCTAssertEqual(reloaded.getPsyNetServerOverride(), "[::1]:27779")
+            XCTAssertTrue(try reloaded.setPsyNetServerOverride("", save: true))
+            XCTAssertEqual(reloaded.getPsyNetServerOverride(), "")
+
+            let samples = HostingIO.sampleBrowserLobbies(protocolVersion: 1)
+            XCTAssertEqual(samples.count, 2)
+            XCTAssertEqual(HostingIO.filterBrowserLobbies(samples, mode: "all").count, 2)
+            let onlineOnly = HostingIO.filterBrowserLobbies(samples, mode: "online")
+            XCTAssertEqual(onlineOnly.count, 1)
+            XCTAssertEqual(onlineOnly.first?.isLan, false)
+            let localOnly = HostingIO.filterBrowserLobbies(samples, mode: "local")
+            XCTAssertEqual(localOnly.count, 1)
+            XCTAssertEqual(localOnly.first?.isLan, true)
+
+            let mockDcoteDir = repoRoot.appendingPathComponent("tests/fixtures/mock-dcote")
+            let dcManifest = try ManifestLoader.load(manifestDir: mockDcoteDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            let dcData = td.appendingPathComponent("dc_data")
+            let dcGame = td.appendingPathComponent("dc_game")
+            try FileManager.default.createDirectory(at: dcData, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dcGame, withIntermediateDirectories: true)
+            let dcSess = try RuntimeSession(manifest: dcManifest, dataDir: dcData, gameDir: dcGame)
+            _ = try dcSess.setPsyNetServerOverride("198.51.100.9:27788", save: true)
+            let tree = UITreeBuilder.buildUITree(session: dcSess)
+            let pages = (tree["tabs"] as? [[String: Any]]) ?? []
+            let joinPage = try XCTUnwrap(pages.first(where: { ($0["id"] as? String) == "multiplayer_join" }))
+            var ctrls: [String: [String: Any]] = [:]
+            for sec in (joinPage["sections"] as? [[String: Any]]) ?? [] {
+                for c in (sec["controls"] as? [[String: Any]]) ?? [] {
+                    if let cid = c["id"] as? String { ctrls[cid] = c }
+                }
+            }
+            XCTAssertEqual(ctrls["browser_filter"]?["type"] as? String, "segmented")
+            XCTAssertEqual((ctrls["browser_filter"]?["choices"] as? [[String: Any]])?.count, 3)
+            XCTAssertEqual(ctrls["browser_server"]?["type"] as? String, "text")
+            XCTAssertEqual(ctrls["browser_server"]?["value"] as? String, "198.51.100.9:27788")
+
+            XCTAssertTrue(manifest.preparationSupportsCancel())
+            XCTAssertTrue(manifest.preparationSupportsHide())
+            let customDir = td.appendingPathComponent("custom_manifest")
+            try FileManager.default.copyItem(at: demoDir, to: customDir)
+            let lp = customDir.appendingPathComponent("launcher.json")
+            var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: lp)) as! [String: Any]
+            var mCaps = doc["capabilities"] as! [String: Any]
+            mCaps["installer"] = ["enabled": true, "supportsCancel": false, "supportsHide": false]
+            mCaps["recomp"] = ["enabled": true, "supportsCancel": true, "supportsHide": false]
+            doc["capabilities"] = mCaps
+            try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted]).write(to: lp)
+            let cm = try ManifestLoader.load(manifestDir: customDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+            XCTAssertFalse(cm.preparationSupportsCancel(actionId: "prepare_install"))
+            XCTAssertFalse(cm.preparationSupportsHide(actionId: "prepare_install"))
+            XCTAssertTrue(cm.preparationSupportsCancel(actionId: "prepare_recomp"))
+            XCTAssertFalse(cm.preparationSupportsHide(actionId: "prepare_recomp"))
+
+            let stub = td.appendingPathComponent("prep_nocancel.py")
+            try """
+            import json, sys, time
+            sys.stdin.read()
+            print(json.dumps({'protocolVersion': 1, 'event': 'progress', 'fraction': 0.5, 'message': 'half', 'step': 'Step'}), flush=True)
+            time.sleep(0.15)
+            print(json.dumps({'protocolVersion': 1, 'event': 'done', 'ok': True, 'result': {'message': 'Done'}}), flush=True)
+            """.write(to: stub, atomically: true, encoding: .utf8)
+            let coord = PreparationCoordinator(dataDir: dataDir, gameDir: gameDir, allowCancel: false)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { coord.cancel() }
+            let runner = try GameAdapterRunner(command: ["python3", stub.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 10000)
+            let prepRes = coord.run(runner: runner)
+            XCTAssertTrue(prepRes.ok)
+            XCTAssertFalse(prepRes.canceled)
+
+            let validDir = td.appendingPathComponent("installed_valid")
+            try FileManager.default.createDirectory(at: validDir, withIntermediateDirectories: true)
+            try Data([1]).write(to: validDir.appendingPathComponent("skyline_data.pak"))
+            let badDir = td.appendingPathComponent("installed_bad")
+            try FileManager.default.createDirectory(at: badDir, withIntermediateDirectories: true)
+            let cOk = PreparationCoordinator.resolveCompletion(
+                PreparationResult(ok: true, canceled: false, errorMessage: "", result: ["gameDir": validDir.path, "message": "  Ready!  ", "refreshSettings": true], logText: ""),
+                manifest: manifest
+            )
+            XCTAssertNotNil(cOk.validatedGameDir)
+            XCTAssertFalse(cOk.invalidGameDir)
+            XCTAssertEqual(cOk.message, "Ready!")
+            XCTAssertTrue(cOk.refreshSettings)
+            let cFb = PreparationCoordinator.resolveCompletion(
+                PreparationResult(ok: true, canceled: false, errorMessage: "", result: ["installedGameDir": validDir.path], logText: ""),
+                manifest: manifest
+            )
+            XCTAssertNotNil(cFb.validatedGameDir)
+            let cBad = PreparationCoordinator.resolveCompletion(
+                PreparationResult(ok: true, canceled: false, errorMessage: "", result: ["gameDir": badDir.path], logText: ""),
+                manifest: manifest
+            )
+            XCTAssertNil(cBad.validatedGameDir)
+            XCTAssertTrue(cBad.invalidGameDir)
+            let cCtrl = PreparationCoordinator.resolveCompletion(
+                PreparationResult(ok: true, canceled: false, errorMessage: "", result: ["gameDir": validDir.path + "\n"], logText: ""),
+                manifest: manifest
+            )
+            XCTAssertNil(cCtrl.validatedGameDir)
+            XCTAssertTrue(cCtrl.invalidGameDir)
+        }
+    }
 }

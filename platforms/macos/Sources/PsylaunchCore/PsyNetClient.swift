@@ -330,7 +330,8 @@ public enum PsyNetClient {
         capabilities: [String: Any]?,
         dataDir: URL? = nil,
         env: [String: String]? = nil,
-        fetchUrl: ((String) -> String?)? = nil
+        fetchUrl: ((String) -> String?)? = nil,
+        serverOverride: String? = nil
     ) -> PsyNetEndpoint? {
         guard let mp = capabilities?["multiplayer"] as? [String: Any],
               (mp["enabled"] as? Bool) == true else {
@@ -346,6 +347,12 @@ public enum PsyNetClient {
                 let isCustom = defaultParsed == nil || parsed.0 != defaultParsed!.0 || parsed.1 != defaultParsed!.1
                 return PsyNetEndpoint(host: parsed.0, port: parsed.1, source: "env", isCustom: isCustom)
             }
+        }
+
+        let overrideRaw = (serverOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !overrideRaw.isEmpty, let parsed = parseHostPort(overrideRaw) {
+            let isCustom = defaultParsed == nil || parsed.0 != defaultParsed!.0 || parsed.1 != defaultParsed!.1
+            return PsyNetEndpoint(host: parsed.0, port: parsed.1, source: "override", isCustom: isCustom)
         }
 
         if let dir = dataDir {

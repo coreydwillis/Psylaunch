@@ -1470,6 +1470,28 @@ public final class RuntimeSession {
         ]
     }
 
+    public func getPsyNetServerOverride() -> String {
+        guard let val = jsonStore.get("psynet.listingServer", fallback: "") as? String else { return "" }
+        return val.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @discardableResult
+    public func setPsyNetServerOverride(_ raw: String, save: Bool = true) throws -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            jsonStore.set("psynet.listingServer", value: "")
+            if save { try jsonStore.save() }
+            return true
+        }
+        guard let parsed = PsyNetClient.parseHostPort(text) else {
+            return false
+        }
+        let formatted = parsed.0.contains(":") ? "[\(parsed.0)]:\(parsed.1)" : "\(parsed.0):\(parsed.1)"
+        jsonStore.set("psynet.listingServer", value: formatted)
+        if save { try jsonStore.save() }
+        return true
+    }
+
     public func buildLaunchSessionPayload(
         launchMode: String = "default",
         invite: [String: Any]? = nil,
@@ -1503,7 +1525,11 @@ public final class RuntimeSession {
             "ttlSeconds": Int(PsyNetFiles.sessionTtlSeconds)
         ]
         if role != "menu" {
-            let ep = endpoint ?? PsyNetClient.discoverServer(capabilities: manifest.capabilities, dataDir: dataDir)
+            let ep = endpoint ?? PsyNetClient.discoverServer(
+                capabilities: manifest.capabilities,
+                dataDir: dataDir,
+                serverOverride: getPsyNetServerOverride()
+            )
             var host = ""
             var port = 0
             if role == "join", let inv = invite,

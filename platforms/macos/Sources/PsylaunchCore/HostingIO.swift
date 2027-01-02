@@ -312,19 +312,30 @@ public enum HostingIO {
         return merged
     }
 
+    public static func filterBrowserLobbies(_ lobbies: [PsyNetLobby], mode: String = "all") -> [PsyNetLobby] {
+        let norm = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if norm == "online" {
+            return lobbies.filter { !$0.isLan }
+        }
+        if norm == "local" {
+            return lobbies.filter { $0.isLan }
+        }
+        return lobbies
+    }
+
     public static func sampleBrowserLobbies(protocolVersion: Int = 1) -> [PsyNetLobby] {
         return [
             PsyNetLobby(
                 code: "DEMO1", hostIp: "198.51.100.10", port: 27777,
                 players: 2, maxPlayers: 4, mode: "coop", level: "harbor",
                 hostName: "Sample Host", hasPassword: false, serverName: "Demo Relay",
-                version: protocolVersion, pingMs: 28, isCompatible: true
+                version: protocolVersion, pingMs: 28, isCompatible: true, isLan: false
             ),
             PsyNetLobby(
                 code: "DEMO2", hostIp: "198.51.100.11", port: 27778,
                 players: 4, maxPlayers: 4, mode: "versus", level: "citadel",
-                hostName: "Locked Room", hasPassword: true, serverName: "Demo Relay",
-                version: protocolVersion, pingMs: 42, isCompatible: true
+                hostName: "Locked Room", hasPassword: true, serverName: "LAN",
+                version: protocolVersion, pingMs: 2, isCompatible: true, isLan: true
             )
         ]
     }

@@ -41,7 +41,8 @@ Formal schemas live in [schemas/game-adapter.schema.json](../schemas/game-adapte
 - Invoked directly as `[*command, "--json", hook]` with **no shell interpolation** (`shell=False` / argv execution).
 - Exactly one UTF-8 JSON request object is sent on `stdin` (matching `$defs/request`).
 - Non-streaming hooks write exactly one UTF-8 JSON response object to `stdout` (matching `$defs/response`).
-- `prepare_install` writes newline-delimited JSON (NDJSON) events to `stdout`: zero or more `progress` events (`fraction` in `0.0..1.0`, `message`, optional `step`) followed by one terminal `done` event.
+- `prepare_install` writes newline-delimited JSON (NDJSON) events to `stdout`: zero or more `progress` events (`fraction` in `0.0..1.0`, `message`, optional `step`) followed by one terminal `done` event. The `done` event's `result` object may include `gameDir` (or `installedGameDir`, validated against manifest `fileMarkers` before auto-selection), `message` (displayed until closed), and `refreshSettings` (`true` to reload stores).
+- When `capabilities.installer.supportsCancel` or `supportsHide` is `false`, the preparation dialog disables mid-run cancellation or hides the *Hide* button while still allowing failure log export once finished.
 - Diagnostic text goes to `stderr` and is scrubbed for secrets and local paths before appearing in problem reports.
 - Process exit code `0` means a valid JSON envelope was written (even if `"ok": false` carries a structured recoverable error); non-zero exit codes indicate an unexpected adapter crash.
 - Default timeout is `15000` ms (`prepare_install` uses a longer user-cancelable timeout).

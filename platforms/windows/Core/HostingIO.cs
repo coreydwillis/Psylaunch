@@ -422,6 +422,21 @@ namespace Psylaunch
             return merged;
         }
 
+        public static List<PsyNetLobby> FilterBrowserLobbies(IList<PsyNetLobby> lobbies, string mode = "all")
+        {
+            var outList = new List<PsyNetLobby>();
+            if (lobbies == null) return outList;
+            string norm = (mode ?? "all").Trim().ToLowerInvariant();
+            foreach (var l in lobbies)
+            {
+                if (l == null) continue;
+                if (norm == "online" && l.IsLan) continue;
+                if (norm == "local" && !l.IsLan) continue;
+                outList.Add(l);
+            }
+            return outList;
+        }
+
         public static List<PsyNetLobby> SampleBrowserLobbies(int protocolVersion = 1)
         {
             return new List<PsyNetLobby>
@@ -431,14 +446,14 @@ namespace Psylaunch
                     Code = "DEMO1", HostIp = "198.51.100.10", Port = 27777,
                     Players = 2, MaxPlayers = 4, Mode = "coop", Level = "harbor",
                     HostName = "Sample Host", HasPassword = false, ServerName = "Demo Relay",
-                    Version = protocolVersion, PingMs = 28, IsCompatible = true,
+                    Version = protocolVersion, PingMs = 28, IsCompatible = true, IsLan = false,
                 },
                 new PsyNetLobby
                 {
                     Code = "DEMO2", HostIp = "198.51.100.11", Port = 27778,
                     Players = 4, MaxPlayers = 4, Mode = "versus", Level = "citadel",
-                    HostName = "Locked Room", HasPassword = true, ServerName = "Demo Relay",
-                    Version = protocolVersion, PingMs = 42, IsCompatible = true,
+                    HostName = "Locked Room", HasPassword = true, ServerName = "LAN",
+                    Version = protocolVersion, PingMs = 2, IsCompatible = true, IsLan = true,
                 },
             };
         }

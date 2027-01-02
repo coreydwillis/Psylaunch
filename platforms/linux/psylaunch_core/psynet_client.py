@@ -209,8 +209,9 @@ def discover_psynet_server(
     data_dir: Path | str | None = None,
     env: Mapping[str, str] | None = None,
     fetch_url: Callable[[str], str | None] | None = None,
+    server_override: str | None = None,
 ) -> PsyNetEndpoint | None:
-    """Resolve relay server: env var -> local psynet.txt -> serverListUrl -> defaultServer."""
+    """Resolve relay server: env var -> override -> local psynet.txt -> serverListUrl -> defaultServer."""
     mp = (capabilities or {}).get("multiplayer")
     if not isinstance(mp, Mapping) or mp.get("enabled") is not True:
         return None
@@ -227,6 +228,13 @@ def discover_psynet_server(
             if parsed is not None:
                 is_custom = default_parsed is None or parsed != default_parsed
                 return PsyNetEndpoint(host=parsed[0], port=parsed[1], source="env", is_custom=is_custom)
+
+    override_raw = (server_override or "").strip()
+    if override_raw:
+        parsed = parse_host_port(override_raw)
+        if parsed is not None:
+            is_custom = default_parsed is None or parsed != default_parsed
+            return PsyNetEndpoint(host=parsed[0], port=parsed[1], source="override", is_custom=is_custom)
 
     if data_dir is not None:
         psynet_path = Path(data_dir) / PSYNET_SERVER_FILE

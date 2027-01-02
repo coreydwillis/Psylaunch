@@ -1883,6 +1883,29 @@ namespace Psylaunch.Shell
             if (pageId == "home") _homePanel.LayoutChildren();
         }
 
+        public void ShowHostingPage()
+        {
+            foreach (var tab in _manifest.Tabs)
+            {
+                if (tab.Kind == "hosting")
+                {
+                    ShowPage(tab.Id);
+                    return;
+                }
+            }
+            foreach (var tab in _manifest.Tabs)
+            {
+                if (tab.Kind == "multiplayer")
+                {
+                    ShowPage(tab.Id);
+                    SetMultiplayerSubView("host");
+                    return;
+                }
+            }
+            if (_tabPages.ContainsKey("hosting"))
+                ShowPage("hosting");
+        }
+
         void UpdateControllerHints()
         {
             if (_hintsBar == null || _hintsLabel == null) return;

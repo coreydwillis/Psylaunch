@@ -445,7 +445,7 @@ class JsonSchemaTests(unittest.TestCase):
             "$ref": "#/$defs/probeHostResult",
         }
         p_val = Draft202012Validator(probe_schema)
-        p_val.validate({"reachable": True, "statusCode": "ok", "latencyMs": 12, "detail": ""})
+        p_val.validate({"reachable": True, "statusCode": "ok", "latencyMs": 12, "message": ""})
         p_val.validate({"reachable": False, "statusCode": "not_found"})
         self.assertFalse(p_val.is_valid({"reachable": True, "statusCode": "bogus"}))
         self.assertFalse(p_val.is_valid({"reachable": True}))

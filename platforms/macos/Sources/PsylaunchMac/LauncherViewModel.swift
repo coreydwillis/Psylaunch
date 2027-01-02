@@ -2002,6 +2002,19 @@ final class LauncherViewModel: ObservableObject {
         pollPsyNetOnce()
     }
 
+    func showHostingPage() {
+        if let hostingTab = manifest.tabs.first(where: { $0.kind == "hosting" }) {
+            showPage(hostingTab.id)
+            return
+        }
+        if let mpTab = manifest.tabs.first(where: { $0.kind == "multiplayer" }) {
+            showPage(mpTab.id)
+            multiplayerSubView = "host"
+            return
+        }
+        showPage("hosting")
+    }
+
     func hostFromBrowser() {
         if let activeTab, activeTab.kind == "multiplayer", manifest.hosting != nil {
             multiplayerSubView = "host"

@@ -1154,6 +1154,10 @@ class LinuxShellTests(unittest.TestCase):
                     self.assertIn("hosting_lan_ip", win._hosting_controls)
                     win._multiplayer_view_btns["join"].set_active(True)
                     self.assertEqual(win._multiplayer_stack.get_visible_child_name(), "join")
+                    win.show_page("home")
+                    win.show_hosting_page()
+                    self.assertEqual(win.stack.get_visible_child_name(), mp_tab.id)
+                    self.assertEqual(win._multiplayer_stack.get_visible_child_name(), "host")
 
                     # Modal gamepad nav blocks page_prev/page_next/launch and back closes modal
                     modal = Gtk.Window(transient_for=win, modal=True)

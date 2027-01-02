@@ -1515,6 +1515,19 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             self.nav_list.select_row(nav_row)
         self._update_controller_hints()
 
+    def show_hosting_page(self) -> None:
+        hosting_tab = next((t for t in self.manifest.tabs if t.kind == "hosting"), None)
+        if hosting_tab is not None:
+            self.show_page(hosting_tab.id)
+            return
+        mp_tab = next((t for t in self.manifest.tabs if t.kind == "multiplayer"), None)
+        if mp_tab is not None:
+            self.show_page(mp_tab.id)
+            self._set_multiplayer_sub_view("host")
+            return
+        if self.stack.get_child_by_name("hosting") is not None:
+            self.show_page("hosting")
+
     def _update_controller_hints(self) -> None:
         if self._controller_hints_label is None:
             return
@@ -4012,7 +4025,7 @@ class PsylaunchApp(Adw.Application):
         if self._main_window is not None:
             self._main_window.present()
             if want_host:
-                self._main_window.show_page("hosting")
+                self._main_window.show_hosting_page()
             elif invite is not None:
                 self._main_window.handle_incoming_invite(invite)
             return 0
@@ -4080,7 +4093,7 @@ class PsylaunchApp(Adw.Application):
             win.start_psynet_polling_if_needed()
             if self._open_hosting:
                 self._open_hosting = False
-                GLib.idle_add(win.show_page, "hosting")
+                GLib.idle_add(win.show_hosting_page)
             elif self._pending_invite is not None:
                 inv = self._pending_invite
                 self._pending_invite = None

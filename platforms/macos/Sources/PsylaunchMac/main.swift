@@ -577,7 +577,7 @@ func runCLI() -> Int32 {
                 vm.startPsyNetPollingIfNeeded()
                 if opts.hostMode || effectiveLaunchMode == "multiplayer_host" {
                     DispatchQueue.main.async {
-                        vm.showPage("hosting")
+                        vm.showHostingPage()
                     }
                 } else if let inv = cliInvite {
                     DispatchQueue.main.async {

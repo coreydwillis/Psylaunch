@@ -3946,6 +3946,29 @@ namespace PsylaunchTests
                 var recPrep = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
                 Assert(recPrep != null && recPrep.RecoveredCount == 0 && !Directory.Exists(prepDir) && !File.Exists(jpath) && File.ReadAllText(destIni, System.Text.Encoding.UTF8) == "orig=1\n", "phase=preparing cleans orphan without touching game_dir");
 
+                Assert(StagedAddonInstaller.IsUnsafeRelativePath("config.ini:payload"), "NTFS ADS colon rejected in root segment");
+                Assert(StagedAddonInstaller.IsUnsafeRelativePath("sub/data.txt:stream"), "NTFS ADS colon rejected in nested segment");
+
+                StagedAddonInstaller.InstallStagedAddon("addon-commit", "1.0", src1, gameDir, dataDir, false, 10000000);
+                string commitDir = Path.Combine(dataDir, "addons", "installed", "addon-commit");
+                var commitDoc = (IDictionary<string, object>)MiniJson.Parse(File.ReadAllText(Path.Combine(commitDir, "manifest.json"), System.Text.Encoding.UTF8));
+                commitDoc["phase"] = "committed";
+                File.WriteAllText(jpath, MiniJson.Write(commitDoc, true), System.Text.Encoding.UTF8);
+                var recC = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
+                Assert(recC != null && recC.RecoveredCount == 0 && Directory.Exists(commitDir) && !File.Exists(jpath) && File.ReadAllText(destIni, System.Text.Encoding.UTF8) == "modded=2\n", "phase=committed keeps addonDir and clears journal");
+
+                commitDoc["phase"] = "installing";
+                File.WriteAllText(jpath, MiniJson.Write(commitDoc, true), System.Text.Encoding.UTF8);
+                var recI = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
+                Assert(recI != null && recI.RecoveredCount == 0 && Directory.Exists(commitDir) && !File.Exists(jpath) && File.ReadAllText(destIni, System.Text.Encoding.UTF8) == "modded=2\n", "phase=installing with manifest keeps addonDir and clears journal");
+
+                string badInstData = Path.Combine(td, "bad_inst_data");
+                Directory.CreateDirectory(Path.Combine(badInstData, "addons"));
+                File.WriteAllText(Path.Combine(badInstData, "addons", "installed"), "not-a-dir", System.Text.Encoding.UTF8);
+                bool listFailedClosed = false;
+                try { StagedAddonInstaller.ListInstalledAddons(badInstData); } catch (ManifestException) { listFailedClosed = true; }
+                Assert(listFailedClosed, "ListInstalledAddons fails closed when installed path cannot be enumerated");
+
                 byte[] bigPayload = new byte[160 * 1024];
                 uint rng = 0x12345678u;
                 for (int bi = 0; bi < bigPayload.Length; bi++)

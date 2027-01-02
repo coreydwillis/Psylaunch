@@ -3186,6 +3186,37 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: jpath.path))
         XCTAssertEqual(try String(contentsOf: destIni, encoding: .utf8), "orig=1\n")
 
+        // Colon rejected in every segment (cross-OS parity with NTFS ADS rejection)
+        XCTAssertTrue(StagedAddonInstaller.isUnsafeRelativePath("config.ini:payload"))
+        XCTAssertTrue(StagedAddonInstaller.isUnsafeRelativePath("sub/data.txt:stream"))
+
+        // phase="committed" and phase="installing" with valid manifest keep addonDir and gameDir intact
+        _ = try StagedAddonInstaller.installStagedAddon(addonId: "addon-commit", version: "1.0", sourceDir: src1, gameDir: gameDir, dataDir: dataDir, availableBytesOverride: 10_000_000)
+        let commitDir = dataDir.appendingPathComponent("addons/installed/addon-commit", isDirectory: true)
+        let commitData = try Data(contentsOf: commitDir.appendingPathComponent("manifest.json"))
+        var commitJdoc = (try JSONSerialization.jsonObject(with: commitData)) as! [String: Any]
+        commitJdoc["phase"] = "committed"
+        try JSONSerialization.data(withJSONObject: commitJdoc).write(to: jpath)
+        let recC = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dataDir, gameDir: gameDir)
+        XCTAssertEqual(recC?.recoveredCount, 0)
+        XCTAssertTrue(fm.fileExists(atPath: commitDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: jpath.path))
+        XCTAssertEqual(try String(contentsOf: destIni, encoding: .utf8), "modded=2\n")
+
+        commitJdoc["phase"] = "installing"
+        try JSONSerialization.data(withJSONObject: commitJdoc).write(to: jpath)
+        let recI = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dataDir, gameDir: gameDir)
+        XCTAssertEqual(recI?.recoveredCount, 0)
+        XCTAssertTrue(fm.fileExists(atPath: commitDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: jpath.path))
+        XCTAssertEqual(try String(contentsOf: destIni, encoding: .utf8), "modded=2\n")
+
+        // listInstalledAddons fails closed when addons/installed cannot be enumerated
+        let badInstData = tmp.appendingPathComponent("bad_inst_data", isDirectory: true)
+        try fm.createDirectory(at: badInstData.appendingPathComponent("addons", isDirectory: true), withIntermediateDirectories: true)
+        try Data("not-a-dir".utf8).write(to: badInstData.appendingPathComponent("addons/installed"))
+        XCTAssertThrowsError(try StagedAddonInstaller.listInstalledAddons(dataDir: badInstData))
+
         // Multi-chunk (>150 KiB) pseudo-random compressed entry exercises streaming decode
         var bigBytes = [UInt8](repeating: 0, count: 160 * 1024)
         var rng: UInt32 = 0x12345678

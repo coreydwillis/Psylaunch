@@ -147,6 +147,7 @@ namespace Psylaunch
             {
                 string seg = parts[i];
                 if (seg.Length == 0 || seg == "." || seg == "..") return true;
+                if (seg.IndexOf(':') >= 0) return true;
                 int dot = seg.IndexOf('.');
                 string stem = (dot >= 0 ? seg.Substring(0, dot) : seg).Trim();
                 if (ReservedDeviceNames.Contains(stem)) return true;
@@ -432,10 +433,15 @@ namespace Psylaunch
         {
             var found = new List<StagedAddonRecord>();
             string inst = InstalledRoot(dataDir);
-            if (!Directory.Exists(inst)) return found;
+            if (!Directory.Exists(inst))
+            {
+                if (File.Exists(inst) || IsReparseOrUnreadable(inst))
+                    throw new ManifestException("Installed add-on directory is invalid, a reparse point, or unreadable.");
+                return found;
+            }
             string[] dirs;
             try { dirs = Directory.GetDirectories(inst); }
-            catch { return found; }
+            catch (Exception ex) { throw new ManifestException("Failed to read installed add-on directory: " + ex.Message); }
             Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < dirs.Length; i++)
             {
@@ -549,6 +555,39 @@ namespace Psylaunch
             EnsureNoReparseChain(AddonsRoot(dataDir), addonDir, false);
             object phaseObj;
             string phase = doc.TryGetValue("phase", out phaseObj) ? phaseObj as string : null;
+            if (string.Equals(phase, "committed", StringComparison.Ordinal))
+            {
+                if (File.Exists(jpath)) File.Delete(jpath);
+                return new AddonInstallResult
+                {
+                    Id = rec.Id,
+                    FileCount = rec.FileCount,
+                    TotalBytes = rec.TotalBytes,
+                    RecoveredCount = 0,
+                };
+            }
+            if (string.Equals(phase, "installing", StringComparison.Ordinal))
+            {
+                string meta = Path.Combine(addonDir, "manifest.json");
+                if (File.Exists(meta) || Directory.Exists(meta) || IsReparseOrUnreadable(meta))
+                {
+                    if (IsReparseOrUnreadable(meta) || !File.Exists(meta))
+                        throw new ManifestException("Refusing reparse point or invalid add-on manifest during recovery.");
+                    IDictionary<string, object> mdoc;
+                    try { mdoc = MiniJson.Parse(File.ReadAllText(meta, Encoding.UTF8)) as IDictionary<string, object>; }
+                    catch (Exception ex) { throw new ManifestException("Corrupt add-on manifest during recovery for '" + rec.Id + "': " + ex.Message); }
+                    if (ParseRecord(mdoc, rec.Id, true) == null)
+                        throw new ManifestException("Corrupt or incomplete add-on manifest during recovery for '" + rec.Id + "'.");
+                    if (File.Exists(jpath)) File.Delete(jpath);
+                    return new AddonInstallResult
+                    {
+                        Id = rec.Id,
+                        FileCount = rec.FileCount,
+                        TotalBytes = rec.TotalBytes,
+                        RecoveredCount = 0,
+                    };
+                }
+            }
             bool skipRestore = string.Equals(phase, "restored", StringComparison.Ordinal) || string.Equals(phase, "preparing", StringComparison.Ordinal);
             int restored = 0;
             if (!skipRestore)
@@ -735,6 +774,7 @@ namespace Psylaunch
                 throw;
             }
 
+            bool committed = false;
             try
             {
                 for (int i = 0; i < payload.Count; i++)
@@ -747,21 +787,28 @@ namespace Psylaunch
                     if (!string.Equals(Sha256File(dest), entries[i].InstalledSha256, StringComparison.Ordinal))
                         throw new ManifestException("Installed checksum verification failed for " + rel + ".");
                 }
-                doc.Remove("phase");
-                AtomicWriteJson(Path.Combine(addonDir, "manifest.json"), doc);
+                var manifestDoc = new Dictionary<string, object>(doc);
+                manifestDoc.Remove("phase");
+                AtomicWriteJson(Path.Combine(addonDir, "manifest.json"), manifestDoc);
+                committed = true;
+                doc["phase"] = "committed";
+                AtomicWriteJson(jpath, doc);
                 if (File.Exists(jpath)) File.Delete(jpath);
             }
             catch
             {
-                try
+                if (!committed)
                 {
-                    RestoreEntries(entries, backupDir, gd);
-                    doc["phase"] = "restored";
-                    AtomicWriteJson(jpath, doc);
-                    if (Directory.Exists(addonDir)) Directory.Delete(addonDir, true);
-                    if (File.Exists(jpath)) File.Delete(jpath);
+                    try
+                    {
+                        RestoreEntries(entries, backupDir, gd);
+                        doc["phase"] = "restored";
+                        AtomicWriteJson(jpath, doc);
+                        if (Directory.Exists(addonDir) && !IsReparseOrUnreadable(addonDir)) Directory.Delete(addonDir, true);
+                        if (File.Exists(jpath)) File.Delete(jpath);
+                    }
+                    catch { }
                 }
-                catch { }
                 throw;
             }
             return new AddonInstallResult { Id = aid, FileCount = entries.Count, TotalBytes = payloadBytes };

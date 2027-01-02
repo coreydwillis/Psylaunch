@@ -120,6 +120,8 @@ def is_unsafe_relative_path(rel: str) -> bool:
     for seg in parts:
         if not seg or seg == "." or seg == "..":
             return True
+        if ":" in seg:
+            return True
         if _is_reserved_name(seg):
             return True
         if seg.endswith(" ") or seg.endswith("."):
@@ -927,12 +929,14 @@ def list_installed_addons(data_dir: Path) -> list[StagedAddonRecord]:
     """List installed staged add-ons from <data_dir>/addons/installed."""
     inst = _addons_installed_root(data_dir)
     if not inst.exists():
+        if _is_symlink_or_unreadable(inst):
+            raise ManifestError("Installed add-on directory is symlinked or unreadable.")
         return []
     found: list[StagedAddonRecord] = []
     try:
         children = sorted(inst.iterdir(), key=lambda p: p.name.lower())
-    except OSError:
-        return []
+    except OSError as exc:
+        raise ManifestError(f"Failed to read installed add-on directory: {exc}") from exc
     for child in children:
         if child.name.startswith(".") or _is_symlink_or_unreadable(child) or not child.is_dir():
             continue
@@ -1026,6 +1030,22 @@ def recover_interrupted_addon(data_dir: Path, game_dir: Path) -> AddonInstallRes
     backup_dir = addon_dir / "backups"
     _ensure_no_symlink_chain(addons_root(data_dir), addon_dir, allow_root_equal=False)
     phase = doc.get("phase")
+    if phase == "committed":
+        jpath.unlink(missing_ok=True)
+        return AddonInstallResult(id=rec.id, file_count=rec.file_count, total_bytes=rec.total_bytes, recovered_count=0)
+    if phase == "installing":
+        meta = addon_dir / "manifest.json"
+        if meta.exists() or _is_symlink_or_unreadable(meta):
+            if _is_symlink_or_unreadable(meta) or not meta.is_file():
+                raise ManifestError("Refusing symlinked or invalid add-on manifest during recovery.")
+            try:
+                mdoc = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise ManifestError(f"Corrupt add-on manifest during recovery for '{rec.id}': {exc}") from exc
+            if not isinstance(mdoc, dict) or _parse_addon_record(mdoc, expected_id=rec.id, strict=True) is None:
+                raise ManifestError(f"Corrupt or incomplete add-on manifest during recovery for '{rec.id}'.")
+            jpath.unlink(missing_ok=True)
+            return AddonInstallResult(id=rec.id, file_count=rec.file_count, total_bytes=rec.total_bytes, recovered_count=0)
     if phase in ("restored", "preparing"):
         restored = 0
     else:
@@ -1186,7 +1206,8 @@ def install_staged_addon(
                 pass
         raise
 
-    # Journal is durable; any failure from here onward rolls back game_dir.
+    # Journal is durable; any failure before manifest commit rolls back game_dir.
+    committed = False
     try:
         for (rel, src_file, _), entry in zip(payload, entries):
             dest = gd_lex / Path(rel)
@@ -1196,17 +1217,23 @@ def install_staged_addon(
                 raise ManifestError(f"Installed checksum verification failed for {rel}.")
         manifest_doc = {k: v for k, v in doc.items() if k != "phase"}
         _atomic_write_json(addon_dir / "manifest.json", manifest_doc)
+        committed = True
+        cdoc = dict(doc)
+        cdoc["phase"] = "committed"
+        _atomic_write_json(jpath, cdoc)
         jpath.unlink(missing_ok=True)
     except Exception:
-        try:
-            _restore_addon_entries(entries, backup_dir, gd_lex)
-            rdoc = dict(doc)
-            rdoc["phase"] = "restored"
-            _atomic_write_json(jpath, rdoc)
-            shutil.rmtree(addon_dir, ignore_errors=True)
-            jpath.unlink(missing_ok=True)
-        except Exception:
-            pass
+        if not committed:
+            try:
+                _restore_addon_entries(entries, backup_dir, gd_lex)
+                rdoc = dict(doc)
+                rdoc["phase"] = "restored"
+                _atomic_write_json(jpath, rdoc)
+                if addon_dir.exists() and not _is_symlink_or_unreadable(addon_dir):
+                    shutil.rmtree(addon_dir)
+                jpath.unlink(missing_ok=True)
+            except Exception:
+                pass
         raise
 
     return AddonInstallResult(id=aid, file_count=len(entries), total_bytes=payload_bytes, recovered_count=0)

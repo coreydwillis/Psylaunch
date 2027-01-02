@@ -1618,10 +1618,16 @@ namespace Psylaunch.Shell
                         PopulateDetailsPanel(detailsPanel, items, selectedId[0], conflicts, binding, ui, session, gameDirFn);
                         int dh = LayoutDetailsPanel(detailsPanel, detailsPanel.Width);
                         detailsPanel.Height = dh;
-                        var card = subPanel.Parent as RowCard;
-                        if (card != null && card.Width > 0) card.LayoutCard(card.Width);
                         var form = owner as LauncherForm;
-                        if (form != null) form.RelayoutActivePage();
+                        if (form != null)
+                        {
+                            form.RelayoutActivePage();
+                        }
+                        else
+                        {
+                            var card = subPanel.Parent as RowCard;
+                            if (card != null && card.Width > 0) card.LayoutAtWidth(card.Width);
+                        }
                         detailsPanel.Invalidate();
                     };
                     row.Click += onSelect;

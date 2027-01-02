@@ -129,6 +129,7 @@ public enum StagedAddonInstaller {
         for segSub in norm.split(separator: "/", omittingEmptySubsequences: false) {
             let seg = String(segSub)
             if seg.isEmpty || seg == "." || seg == ".." { return true }
+            if seg.contains(":") { return true }
             let stem = (seg.split(separator: ".", maxSplits: 1).first.map(String.init) ?? seg)
                 .trimmingCharacters(in: .whitespaces)
                 .lowercased()
@@ -389,9 +390,17 @@ public enum StagedAddonInstaller {
     public static func listInstalledAddons(dataDir: URL) throws -> [StagedAddonRecord] {
         let fm = FileManager.default
         let inst = try installedRoot(dataDir: dataDir)
-        if !fm.fileExists(atPath: inst.path) { return [] }
-        guard let children = try? fm.contentsOfDirectory(at: inst, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+        if !fm.fileExists(atPath: inst.path) {
+            if isSymlinkOrUnreadable(inst) {
+                throw ManifestError("Installed add-on directory is symlinked or unreadable.")
+            }
             return []
+        }
+        let children: [URL]
+        do {
+            children = try fm.contentsOfDirectory(at: inst, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        } catch {
+            throw ManifestError("Failed to read installed add-on directory: \(error.localizedDescription)")
         }
         var found: [StagedAddonRecord] = []
         for child in children.sorted(by: { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }) {
@@ -494,6 +503,35 @@ public enum StagedAddonInstaller {
         let addonDir = try installedRoot(dataDir: dataDir).appendingPathComponent(rec.id, isDirectory: true)
         try ensureNoSymlinkChain(root: try addonsRoot(dataDir: dataDir), candidate: addonDir)
         let phase = doc["phase"] as? String
+        if phase == "committed" {
+            if fm.fileExists(atPath: jpath.path) {
+                try fm.removeItem(at: jpath)
+            }
+            return AddonInstallResult(id: rec.id, fileCount: rec.fileCount, totalBytes: rec.totalBytes, recoveredCount: 0)
+        }
+        if phase == "installing" {
+            let meta = addonDir.appendingPathComponent("manifest.json")
+            if fm.fileExists(atPath: meta.path) || isSymlinkOrUnreadable(meta) {
+                var metaIsDir: ObjCBool = false
+                guard !isSymlinkOrUnreadable(meta), fm.fileExists(atPath: meta.path, isDirectory: &metaIsDir), !metaIsDir.boolValue else {
+                    throw ManifestError("Refusing symlinked or invalid add-on manifest during recovery.")
+                }
+                let mdata: Data
+                do {
+                    mdata = try Data(contentsOf: meta)
+                } catch {
+                    throw ManifestError("Corrupt add-on manifest during recovery for '\(rec.id)': \(error.localizedDescription)")
+                }
+                guard let mdoc = (try? JSONSerialization.jsonObject(with: mdata)) as? [String: Any],
+                      parseRecord(mdoc, expectedId: rec.id, strict: true) != nil else {
+                    throw ManifestError("Corrupt or incomplete add-on manifest during recovery for '\(rec.id)'.")
+                }
+                if fm.fileExists(atPath: jpath.path) {
+                    try fm.removeItem(at: jpath)
+                }
+                return AddonInstallResult(id: rec.id, fileCount: rec.fileCount, totalBytes: rec.totalBytes, recoveredCount: 0)
+            }
+        }
         let restored: Int
         if phase == "restored" || phase == "preparing" {
             restored = 0
@@ -664,6 +702,7 @@ public enum StagedAddonInstaller {
             throw error
         }
 
+        var committed = false
         do {
             for (idx, item) in payload.enumerated() {
                 let (rel, srcFile) = item
@@ -674,17 +713,29 @@ public enum StagedAddonInstaller {
                     throw ManifestError("Installed checksum verification failed for \(rel).")
                 }
             }
-            doc.removeValue(forKey: "phase")
-            try atomicWriteJson(to: addonDir.appendingPathComponent("manifest.json"), obj: doc)
+            var manifestDoc = doc
+            manifestDoc.removeValue(forKey: "phase")
+            try atomicWriteJson(to: addonDir.appendingPathComponent("manifest.json"), obj: manifestDoc)
+            committed = true
+            doc["phase"] = "committed"
+            try atomicWriteJson(to: jpath, obj: doc)
             if fm.fileExists(atPath: jpath.path) {
                 try fm.removeItem(at: jpath)
             }
         } catch {
-            if (try? restoreEntries(entries, backupDir: backupDir, gameDir: gd)) != nil {
-                doc["phase"] = "restored"
-                try? atomicWriteJson(to: jpath, obj: doc)
-                try? fm.removeItem(at: addonDir)
-                try? fm.removeItem(at: jpath)
+            if !committed, (try? restoreEntries(entries, backupDir: backupDir, gameDir: gd)) != nil {
+                do {
+                    doc["phase"] = "restored"
+                    try atomicWriteJson(to: jpath, obj: doc)
+                    if fm.fileExists(atPath: addonDir.path) && !isSymlinkOrUnreadable(addonDir) {
+                        try fm.removeItem(at: addonDir)
+                    }
+                    if fm.fileExists(atPath: jpath.path) {
+                        try fm.removeItem(at: jpath)
+                    }
+                } catch {
+                    // Retain journal (and addonDir if phase write failed) for startup recovery.
+                }
             }
             throw error
         }

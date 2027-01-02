@@ -2504,6 +2504,7 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             install_staged_addon,
             is_multiplayer_launch_mode,
             is_safe_mod_thumbnail,
+            is_unsafe_relative_path,
             list_installed_addons,
             merge_discovered_mods,
             recover_interrupted_addon,
@@ -2870,6 +2871,41 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertFalse(prep_dir.exists())
             self.assertFalse(jpath.exists())
             self.assertEqual(dest_ini.read_text(encoding="utf-8"), "orig=1\n")
+
+            # NTFS alternate data stream colon rejected in every segment
+            self.assertTrue(is_unsafe_relative_path("config.ini:payload"))
+            self.assertTrue(is_unsafe_relative_path("sub/data.txt:stream"))
+
+            # phase="committed" and phase="installing" with valid manifest keep addon_dir and game_dir intact
+            install_staged_addon("addon-commit", "1.0", src1, game_dir, data_dir, available_bytes_override=10_000_000)
+            commit_dir = data_dir / "addons" / "installed" / "addon-commit"
+            commit_meta = json.loads((commit_dir / "manifest.json").read_text(encoding="utf-8"))
+            commit_jdoc = dict(commit_meta)
+            commit_jdoc["phase"] = "committed"
+            jpath.write_text(json.dumps(commit_jdoc), encoding="utf-8")
+            rec_c = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_c)
+            self.assertEqual(rec_c.recovered_count, 0)
+            self.assertTrue(commit_dir.is_dir())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "modded=2\n")
+
+            inst_jdoc = dict(commit_meta)
+            inst_jdoc["phase"] = "installing"
+            jpath.write_text(json.dumps(inst_jdoc), encoding="utf-8")
+            rec_i = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_i)
+            self.assertEqual(rec_i.recovered_count, 0)
+            self.assertTrue(commit_dir.is_dir())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "modded=2\n")
+
+            # list_installed_addons fails closed if addons/installed cannot be enumerated
+            bad_data = base / "bad_inst_data"
+            (bad_data / "addons").mkdir(parents=True)
+            (bad_data / "addons" / "installed").write_text("not-a-dir", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                list_installed_addons(bad_data)
 
 
 if __name__ == "__main__":

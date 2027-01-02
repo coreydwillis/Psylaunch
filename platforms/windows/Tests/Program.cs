@@ -3000,6 +3000,7 @@ namespace PsylaunchTests
                 TestLoggingPrereleaseAndGitHubAuth(root, demoDir, stdPath);
                 TestStreamingUpdaterAndMultiFormatWindows();
                 TestWave3BLifecycleAndSetup(root, demoDir, stdPath);
+                TestGyroImuRadialAndModalCancel(demoDir, stdPath);
                 Console.WriteLine("ALL C# CORE GOLDEN TESTS PASSED");
                 return 0;
             }
@@ -3008,6 +3009,145 @@ namespace PsylaunchTests
                 Console.Error.WriteLine(ex.ToString());
                 return 1;
             }
+        }
+
+        static void PackInt16Triplet(byte[] buf, int off, short x, short y, short z)
+        {
+            short[] vals = { x, y, z };
+            for (int i = 0; i < 3; i++)
+            {
+                ushort u = (ushort)vals[i];
+                buf[off + i * 2] = (byte)(u & 0xFF);
+                buf[off + i * 2 + 1] = (byte)((u >> 8) & 0xFF);
+            }
+        }
+
+        static void TestGyroImuRadialAndModalCancel(string demoDir, string stdPath)
+        {
+            // 1. Gyro resting-bias re-learning and deadzone
+            var gyro = new GyroMotionProcessor();
+            for (int i = 0; i < 4; i++)
+                gyro.Update(18.0 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            Assert(!gyro.BiasReady, "gyro should ignore startup turning");
+
+            gyro.Update(5.4 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            gyro.Update(5.4 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            Assert(gyro.BiasReady && Math.Abs(gyro.BiasDps[0] - 5.4) < 0.001, "gyro initial bias");
+
+            for (int i = 0; i < 10; i++)
+                gyro.Update(-3.2 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            Assert(gyro.BiasDps[0] < 0.0 && gyro.BiasDps[0] > -3.5, "gyro re-learns resting offset");
+
+            gyro.Reset();
+            for (int i = 0; i < 3; i++)
+                gyro.Update(0.0, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            double dummyY, dummyP;
+            gyro.TakeAimDelta(out dummyY, out dummyP);
+            for (int i = 0; i < 20; i++)
+                gyro.Update(10.0 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            Assert(Math.Abs(gyro.BiasDps[0]) < 0.001, "gyro should not absorb sustained turn");
+
+            gyro.Reset();
+            for (int i = 0; i < 3; i++)
+                gyro.Update(0.0, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            gyro.TakeAimDelta(out dummyY, out dummyP);
+            for (int i = 0; i < 5; i++)
+                gyro.Update(0.65 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            double yaw, pitch;
+            gyro.TakeAimDelta(out yaw, out pitch);
+            Assert(yaw == 0.0 && pitch == 0.0, "gyro deadzones 0.65 dps");
+            for (int i = 0; i < 5; i++)
+                gyro.Update(1.5 * GyroMotionProcessor.CountsPerDps, 0.0, 0.0, 0.0, 0.0, 4096.0, 0.02);
+            gyro.TakeAimDelta(out yaw, out pitch);
+            Assert(yaw == 0.0 && pitch > 0.12, "gyro integrates 1.5 dps");
+
+            // 2. Sony & Switch Pro IMU parsers
+            int[] g, a;
+            var ds4Usb = new byte[64];
+            ds4Usb[0] = 0x01;
+            PackInt16Triplet(ds4Usb, 13, 10, -20, 30);
+            PackInt16Triplet(ds4Usb, 19, 100, -200, 300);
+            Assert(ControllerHid.TryParseSonyImu(ds4Usb, ds4Usb.Length, false, false, out g, out a), "ds4 usb ok");
+            Assert(g[0] == 10 && g[1] == -20 && g[2] == 30 && a[0] == 100 && a[1] == -200 && a[2] == 300, "ds4 usb vals");
+
+            var ds4Bt = new byte[78];
+            ds4Bt[0] = 0x11;
+            PackInt16Triplet(ds4Bt, 15, 11, -21, 31);
+            PackInt16Triplet(ds4Bt, 21, 101, -201, 301);
+            Assert(ControllerHid.TryParseSonyImu(ds4Bt, ds4Bt.Length, false, true, out g, out a), "ds4 bt ok");
+            Assert(g[0] == 11 && a[2] == 301, "ds4 bt vals");
+
+            var dsUsb = new byte[64];
+            dsUsb[0] = 0x01;
+            PackInt16Triplet(dsUsb, 16, 12, -22, 32);
+            PackInt16Triplet(dsUsb, 22, 102, -202, 302);
+            Assert(ControllerHid.TryParseSonyImu(dsUsb, dsUsb.Length, true, false, out g, out a), "ds usb ok");
+            Assert(g[1] == -22 && a[1] == -202, "ds usb vals");
+
+            var dsBt = new byte[78];
+            dsBt[0] = 0x31;
+            PackInt16Triplet(dsBt, 17, 13, -23, 33);
+            PackInt16Triplet(dsBt, 23, 103, -203, 303);
+            Assert(ControllerHid.TryParseSonyImu(dsBt, dsBt.Length, true, true, out g, out a), "ds bt ok");
+            Assert(g[2] == 33 && a[0] == 103, "ds bt vals");
+
+            var sw30 = new byte[49];
+            sw30[0] = 0x30;
+            PackInt16Triplet(sw30, 13, 200, -300, 400);
+            PackInt16Triplet(sw30, 19, -14, 24, -34);
+            Assert(ControllerHid.TryParseNintendoImu(sw30, sw30.Length, out g, out a), "switch 0x30 ok");
+            Assert(g[0] == -14 && g[1] == 24 && g[2] == -34 && a[0] == 200 && a[1] == -300 && a[2] == 400, "switch 0x30 vals");
+
+            // 3. select->back, IsCancelInput, SyncHeldButtons
+            var nav = new ControllerNavProcessor();
+            var stSel = new ControllerState { Connected = true, Buttons = new HashSet<string> { "select" }, Style = "xbox" };
+            var acts = nav.Poll(stSel, 100);
+            Assert(acts.Count == 1 && acts[0] == "back", "select emits back");
+            Assert(ControllerNavProcessor.IsCancelInput("GamepadEast", "xbox"), "xbox B cancels");
+            Assert(ControllerNavProcessor.IsCancelInput("GamepadSelect", "playstation"), "ps Share cancels");
+            Assert(!ControllerNavProcessor.IsCancelInput("GamepadSouth", "xbox"), "xbox A does not cancel");
+            Assert(ControllerNavProcessor.IsCancelInput("GamepadSouth", "nintendo", true), "nintendo east-confirm B cancels");
+            Assert(!ControllerNavProcessor.IsCancelInput("GamepadEast", "nintendo", true), "nintendo east-confirm A does not cancel");
+            Assert(ControllerNavProcessor.IsCancelInput("GamepadEast", "nintendo", false), "nintendo south-confirm A cancels");
+
+            nav.Reset();
+            var heldB = new ControllerState { Connected = true, Buttons = new HashSet<string> { "b" }, Style = "xbox" };
+            nav.SyncHeldButtons(heldB);
+            Assert(nav.Poll(heldB, 200).Count == 0, "sync suppresses held button");
+            Assert(nav.Poll(new ControllerState { Connected = true, Style = "xbox" }, 250).Count == 0, "release emits nothing");
+            acts = nav.Poll(heldB, 300);
+            Assert(acts.Count == 1 && acts[0] == "back", "re-press emits back");
+
+            // 4. RadialWheelSelector
+            var wheel = new RadialWheelSelector(8, 0.5);
+            Assert(RadialWheelSelector.SlotForStick(0.2, 0.2) == -1, "wheel deadzone");
+            double[] dxs = { 0, 1, 1, 1, 0, -1, -1, -1 };
+            double[] dys = { 1, 1, 0, -1, -1, -1, 0, 1 };
+            for (int i = 0; i < 8; i++)
+                Assert(RadialWheelSelector.SlotForStick(dxs[i], dys[i]) == i, "wheel slot " + i);
+            Assert(wheel.Update(true, 0.0, 0.0) == -1, "wheel open deadzone");
+            Assert(wheel.Update(true, 1.0, 1.0) == -1, "wheel aim slot 1");
+            Assert(wheel.Update(false, 0.0, 0.0) == 1, "wheel release returns slot 1");
+            Assert(wheel.Update(false, 0.0, 0.0) == -1, "wheel idle returns -1");
+
+            // 5. Custom radialWheel tokens loaded from theme_tokens.json
+            string td = Path.Combine(Path.GetTempPath(), "psylaunch-rw-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string customGame = Path.Combine(td, "demo");
+                CopyDirectory(demoDir, customGame);
+                File.WriteAllText(
+                    Path.Combine(customGame, "theme_tokens.json"),
+                    "{\"radialWheel\":{\"slotCount\":6,\"selectedBorder\":\"#4da3ff\",\"deadzone\":0.4}}",
+                    System.Text.Encoding.UTF8);
+                var cm = ManifestLoader.Load(customGame, "windows", "native", stdPath);
+                Assert(cm.RadialWheelTheme.SlotCount == 6, "custom radialWheel slotCount");
+                Assert(cm.RadialWheelTheme.SelectedBorder == "#4DA3FF", "custom radialWheel selectedBorder");
+                Assert(Math.Abs(cm.RadialWheelTheme.Deadzone - 0.4) < 0.001, "custom radialWheel deadzone");
+                var tw = new RadialWheelSelector(cm.RadialWheelTheme);
+                Assert(tw.SlotCount == 6 && Math.Abs(tw.Deadzone - 0.4) < 0.001, "RadialWheelSelector theme ctor");
+            }
+            finally { try { Directory.Delete(td, true); } catch { } }
         }
     }
 }

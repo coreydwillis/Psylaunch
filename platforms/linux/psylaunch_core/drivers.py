@@ -1537,7 +1537,7 @@ class RuntimeSession:
             for ctrl in sec.controls:
                 if ctrl.default is None and ctrl.type not in ("text", "secret", "ordered_list", "rebind_table", "controller_diagram"):
                     continue
-                if ctrl.type in ("action_row", "info_row", "subtitle_preview"):
+                if ctrl.type in ("action_row", "info_row", "subtitle_preview", "radial_wheel_preview"):
                     continue
                 def_val = ctrl.default
                 if ctrl.type == "rebind_table" and ctrl.actions:
@@ -1620,7 +1620,7 @@ class RuntimeSession:
         for cid, ctrl in self.manifest.controls_by_id.items():
             if ctrl.type == "secret" and not include_secrets:
                 continue
-            if ctrl.type in ("action_row", "info_row", "subtitle_preview"):
+            if ctrl.type in ("action_row", "info_row", "subtitle_preview", "radial_wheel_preview"):
                 continue
             snap[cid] = self.get_value(cid)
         return snap

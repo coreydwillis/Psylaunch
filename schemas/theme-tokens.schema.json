@@ -74,6 +74,44 @@
         "width": { "type": "integer", "minimum": 1 },
         "offset": { "type": "integer", "minimum": 0 }
       }
+    },
+    "radialWheel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sectorBackground",
+        "sectorAlpha",
+        "selectedBackground",
+        "selectedAlpha",
+        "border",
+        "selectedBorder",
+        "selectedBorderWidth",
+        "icon",
+        "selectedIcon",
+        "diameterViewportRatio",
+        "minDiameter",
+        "maxDiameter",
+        "innerRadiusRatio",
+        "slotCount",
+        "deadzone"
+      ],
+      "properties": {
+        "sectorBackground": { "$ref": "#/$defs/hexColor" },
+        "sectorAlpha": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "selectedBackground": { "$ref": "#/$defs/hexColor" },
+        "selectedAlpha": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "border": { "$ref": "#/$defs/hexColor" },
+        "selectedBorder": { "$ref": "#/$defs/hexColor" },
+        "selectedBorderWidth": { "type": "integer", "minimum": 1 },
+        "icon": { "$ref": "#/$defs/hexColor" },
+        "selectedIcon": { "$ref": "#/$defs/hexColor" },
+        "diameterViewportRatio": { "type": "number", "minimum": 0.2, "maximum": 0.95 },
+        "minDiameter": { "type": "integer", "minimum": 100 },
+        "maxDiameter": { "type": "integer", "minimum": 200 },
+        "innerRadiusRatio": { "type": "number", "minimum": 0.1, "maximum": 0.8 },
+        "slotCount": { "type": "integer", "minimum": 2, "maximum": 16 },
+        "deadzone": { "type": "number", "minimum": 0.05, "maximum": 0.95 }
+      }
     }
   },
   "$defs": {

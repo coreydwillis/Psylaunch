@@ -1235,7 +1235,8 @@
             "controller_diagram",
             "number",
             "info_row",
-            "subtitle_preview"
+            "subtitle_preview",
+            "radial_wheel_preview"
           ]
         },
         "titleKey": {
@@ -1692,6 +1693,14 @@
         },
         "visibleWhen": {
           "$ref": "#/$defs/predicate"
+        },
+        "collapsible": {
+          "type": "boolean",
+          "default": false
+        },
+        "defaultCollapsed": {
+          "type": "boolean",
+          "default": false
         },
         "controls": {
           "type": "array",

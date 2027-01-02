@@ -1441,7 +1441,7 @@ public final class RuntimeSession {
         for sec in tab.sections {
             for ctrl in sec.controls {
                 if !ctrl.hasDefault && ctrl.type != "text" && ctrl.type != "secret" && ctrl.type != "ordered_list" && ctrl.type != "rebind_table" && ctrl.type != "controller_diagram" { continue }
-                if ctrl.type == "action_row" || ctrl.type == "info_row" || ctrl.type == "subtitle_preview" { continue }
+                if ctrl.type == "action_row" || ctrl.type == "info_row" || ctrl.type == "subtitle_preview" || ctrl.type == "radial_wheel_preview" { continue }
                 let defVal: Any? = (ctrl.type == "rebind_table" && !ctrl.actions.isEmpty) ? InputNames.defaultBindingsMap(ctrl.actions) : ctrl.defaultValue
                 guard let bind = ctrl.bind else {
                     if ctrl.id == "appearance" {
@@ -1539,7 +1539,7 @@ public final class RuntimeSession {
         var snap: [String: Any] = [:]
         for (cid, ctrl) in manifest.controlsById {
             if ctrl.type == "secret" && !includeSecrets { continue }
-            if ctrl.type == "action_row" || ctrl.type == "info_row" || ctrl.type == "subtitle_preview" { continue }
+            if ctrl.type == "action_row" || ctrl.type == "info_row" || ctrl.type == "subtitle_preview" || ctrl.type == "radial_wheel_preview" { continue }
             if let v = getValue(cid) { snap[cid] = v }
         }
         return snap

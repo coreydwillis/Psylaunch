@@ -248,6 +248,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self._nav_rows: dict[str, Gtk.ListBoxRow] = {}
         self._rendered_controls: dict[str, RenderedControl] = {}
         self._tab_pages: dict[str, tuple[Gtk.Widget, list[tuple[Gtk.Widget, Any]], list[RenderedControl]]] = {}
+        self._section_expanders: dict[str, Adw.ExpanderRow] = {}
         self._hosting_dynamic_group: Adw.PreferencesGroup | None = None
         self._hosting_controls: dict[str, RenderedControl] = {}
         self._hosting_built_mode: str | None = None
@@ -588,7 +589,21 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         rendered_in_tab: list[RenderedControl] = []
 
         for sec in tab.sections:
-            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(sec.title or ""), description=GLib.markup_escape_text(sec.subtitle or ""))
+            if sec.collapsible:
+                group = Adw.PreferencesGroup()
+                exp = Adw.ExpanderRow(
+                    title=sec.title or "",
+                    subtitle=sec.subtitle or "",
+                    title_lines=0,
+                    subtitle_lines=0,
+                    use_markup=False,
+                )
+                exp.set_expanded(not sec.default_collapsed)
+                container = exp
+                self._section_expanders[f"{tab.id}:{sec.id}"] = exp
+            else:
+                group = Adw.PreferencesGroup(title=GLib.markup_escape_text(sec.title or ""), description=GLib.markup_escape_text(sec.subtitle or ""))
+                container = group
             for ctrl in sec.controls:
                 binding = ControlBinding(
                     id=ctrl.id,
@@ -609,6 +624,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     presets=ctrl.presets,
                     callouts=ctrl.callouts,
                     link_key=ctrl.link_key,
+                    binding_control_id=ctrl.binding_control_id,
                     subtitle_preview=ctrl.subtitle_preview,
                     supported_types=self.session.resolve_diagram_supported_types(ctrl) if ctrl.type == "controller_diagram" else (),
                     diagram_layout_fn=(lambda c=ctrl: self.session.resolve_diagram_layout(c)) if ctrl.type == "controller_diagram" else None,
@@ -634,9 +650,14 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     on_action=self._on_control_action,
                     game_ready_fn=self._game_ready,
                 )
-                group.add(rc.widget)
+                if sec.collapsible:
+                    container.add_row(rc.widget)
+                else:
+                    container.add(rc.widget)
                 self._rendered_controls[ctrl.id] = rc
                 rendered_in_tab.append(rc)
+            if sec.collapsible:
+                group.add(container)
             page.add(group)
             sec_widgets.append((group, sec.visible_when))
 
@@ -1240,6 +1261,10 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         self.inject_controller_state(st)
         return True
 
+    def sync_controller_after_capture(self) -> None:
+        st = self._pad_poller.poll()
+        self._pad_nav.sync_held_buttons(st)
+
     def inject_controller_state(
         self,
         state: ControllerState,
@@ -1349,9 +1374,16 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 focused.set_active(not focused.get_active())
                 return
             if isinstance(focused, (Gtk.Button, Gtk.ToggleButton, Gtk.DropDown, Gtk.ListBoxRow)):
+                if isinstance(focused, Adw.ExpanderRow):
+                    focused.set_expanded(not focused.get_expanded())
+                    return
                 focused.activate()
                 return
+            exp = self._find_ancestor_of_type(focused, Adw.ExpanderRow)
             arow = self._find_ancestor_of_type(focused, Adw.ActionRow)
+            if exp is not None and (arow is None or arow is exp):
+                exp.set_expanded(not exp.get_expanded())
+                return
             if arow is not None:
                 arow.activate()
             return
@@ -1419,13 +1451,17 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 r = Gtk.ListBoxRow()
                 btn = Gtk.Button(label=hit.title)
                 btn.add_css_class("flat")
-                btn.connect("clicked", lambda _b, h=hit: self._jump_to_hit(h.tab_id, h.control_id))
+                btn.connect("clicked", lambda _b, h=hit: self._jump_to_hit(h.tab_id, h.control_id, h.section_id))
                 r.set_child(btn)
                 self.search_results_list.append(r)
         self.search_results_list.set_visible(True)
 
-    def _jump_to_hit(self, tab_id: str, control_id: str) -> None:
+    def _jump_to_hit(self, tab_id: str, control_id: str, section_id: str = "") -> None:
         self.search_results_list.set_visible(False)
+        if section_id:
+            exp = self._section_expanders.get(f"{tab_id}:{section_id}")
+            if exp is not None:
+                exp.set_expanded(True)
         self.show_page(tab_id)
         rc = self._rendered_controls.get(control_id)
         if rc is not None:
@@ -2828,28 +2864,35 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 r["tabOrder"] = home_order.get(id(pair[0]), -1) if pair[0].get_visible() else -1
         tree["home"]["gameCopyFooter"]["tabOrder"] = home_order.get(id(self.btn_choose_game), -1)
 
-        for tab in tree["tabs"]:
-            tab_root = self.stack.get_child_by_name(tab["id"])
-            tab_vis = bool(tab["visible"])
-            tab_targets: list[Gtk.Widget] = []
-            for sec in tab["sections"]:
-                sec_vis = tab_vis and bool(sec["visible"])
-                for ctrl in sec["controls"]:
-                    rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
-                    if rc is not None and sec_vis and bool(ctrl["visible"]) and self._is_visible_within(rc.widget, tab_root):
-                        tab_targets.append(rc.focus_widget)
-            tab_order = self._observe_gtk_focus_order(tab_root, tab_targets)
-            for sec in tab["sections"]:
-                sec_vis = tab_vis and bool(sec["visible"])
-                for ctrl in sec["controls"]:
-                    rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
-                    if rc is not None:
-                        eff_vis = sec_vis and bool(ctrl["visible"]) and self._is_visible_within(rc.widget, tab_root)
-                        ctrl["visible"] = eff_vis
-                        ctrl["enabled"] = bool(rc.widget.get_sensitive())
-                        ctrl["tabOrder"] = tab_order.get(id(rc.focus_widget), -1) if eff_vis else -1
-                        ctrl["accessibleLabel"] = rc.accessible_label
-                        ctrl["accessibleDescription"] = rc.accessible_description
+        saved_expanded = {k: exp.get_expanded() for k, exp in self._section_expanders.items()}
+        try:
+            for exp in self._section_expanders.values():
+                exp.set_expanded(True)
+            for tab in tree["tabs"]:
+                tab_root = self.stack.get_child_by_name(tab["id"])
+                tab_vis = bool(tab["visible"])
+                tab_targets: list[Gtk.Widget] = []
+                for sec in tab["sections"]:
+                    sec_vis = tab_vis and bool(sec["visible"])
+                    for ctrl in sec["controls"]:
+                        rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
+                        if rc is not None and sec_vis and bool(ctrl["visible"]) and self._is_visible_within(rc.widget, tab_root):
+                            tab_targets.append(rc.focus_widget)
+                tab_order = self._observe_gtk_focus_order(tab_root, tab_targets)
+                for sec in tab["sections"]:
+                    sec_vis = tab_vis and bool(sec["visible"])
+                    for ctrl in sec["controls"]:
+                        rc = self._rendered_controls.get(ctrl["id"]) or self._hosting_controls.get(ctrl["id"])
+                        if rc is not None:
+                            eff_vis = sec_vis and bool(ctrl["visible"]) and self._is_visible_within(rc.widget, tab_root)
+                            ctrl["visible"] = eff_vis
+                            ctrl["enabled"] = bool(rc.widget.get_sensitive())
+                            ctrl["tabOrder"] = tab_order.get(id(rc.focus_widget), -1) if eff_vis else -1
+                            ctrl["accessibleLabel"] = rc.accessible_label
+                            ctrl["accessibleDescription"] = rc.accessible_description
+        finally:
+            for k, was_exp in saved_expanded.items():
+                self._section_expanders[k].set_expanded(was_exp)
         return tree
 
     def _walk_layout_problems(self, root: Gtk.Widget, page_id: str) -> list[str]:

@@ -105,7 +105,7 @@ namespace Psylaunch
                 return 0L;
             }
             if (type == "text" || type == "info_row") return raw == null ? "" : Convert.ToString(raw, CultureInfo.InvariantCulture) ?? "";
-            if (type == "subtitle_preview") return "";
+            if (type == "subtitle_preview" || type == "radial_wheel_preview") return "";
             if (type == "rebind_table")
             {
                 if (raw is IDictionary<string, object> || raw is IList<object>) return MiniJson.DeepClone(raw);
@@ -161,7 +161,7 @@ namespace Psylaunch
                 return numStr + " " + unit;
             }
             if (type == "text" || type == "info_row") return value == null ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
-            if (type == "subtitle_preview") return "";
+            if (type == "subtitle_preview" || type == "radial_wheel_preview") return "";
             if (type == "secret")
             {
                 var s = value as string;
@@ -551,6 +551,8 @@ namespace Psylaunch
                             { "title", sec.Title },
                             { "subtitle", sec.Subtitle },
                             { "visible", tabVis && sec.Visible },
+                            { "collapsible", false },
+                            { "defaultCollapsed", false },
                             { "controls", ctrlsOut },
                         });
                     }
@@ -638,6 +640,8 @@ namespace Psylaunch
                             { "title", browserTitle },
                             { "subtitle", "" },
                             { "visible", true },
+                            { "collapsible", false },
+                            { "defaultCollapsed", false },
                             { "controls", ctrlsOut },
                         });
                     }
@@ -678,6 +682,8 @@ namespace Psylaunch
                             { "title", sec.Title },
                             { "subtitle", sec.Subtitle },
                             { "visible", secVis },
+                            { "collapsible", sec.Collapsible },
+                            { "defaultCollapsed", sec.DefaultCollapsed },
                             { "controls", ctrlsOut },
                         });
                     }

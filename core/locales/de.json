@@ -181,6 +181,9 @@
     "ui.browser.empty_online": "Keine Onlinespiele gefunden.",
     "ui.browser.empty_local": "Keine lokalen Netzwerkspiele gefunden.",
     "ui.subtitle_preview.off": "Untertitel sind ausgeschaltet",
+    "ui.section.expand": "{title} ausklappen",
+    "ui.section.collapse": "{title} einklappen",
+    "ui.radial_preview.off": "Waffenrad ist ausgeschaltet",
     "std.display.resolution.title": {
       "text": "Auflösung",
       "keywords": ["bildschirm", "größe", "breite", "höhe"]
@@ -326,9 +329,9 @@
       "keywords": ["gyro", "bewegung", "lehnen", "zielen", "dualsense", "dualshock", "switch"]
     },
     "std.controls.controller_gyro_mode.off": "Aus",
-    "std.controls.controller_gyro_mode.lean": "Lehnen",
-    "std.controls.controller_gyro_mode.aim": "Zielen",
-    "std.controls.controller_gyro_mode.aim_trigger": "Zielen beim Halten des Triggers",
+    "std.controls.controller_gyro_mode.lean": "Gyro-Lehnen",
+    "std.controls.controller_gyro_mode.aim": "Gyro-Zielen",
+    "std.controls.controller_gyro_mode.aim_trigger": "Gyro-Zielen (LT/L2 halten)",
     "std.controls.controller_gyro_sensitivity.title": {
       "text": "Gyro-Empfindlichkeit",
       "keywords": ["gyro", "bewegung", "empfindlichkeit", "zielen"]
@@ -336,6 +339,19 @@
     "std.controls.controller_gyro_invert.title": {
       "text": "Gyro invertieren",
       "keywords": ["gyro", "bewegung", "invertieren", "umkehren"]
+    },
+    "std.controls.section_gyro.title": "Gyro-Einstellungen",
+    "std.controls.section_gyro.subtitle": "Bewegungszielen und Lehnen für DualSense, DualShock 4 und Switch Pro Controller.",
+    "std.controls.section_gamepad_bindings.title": "Gamepad-Belegung",
+    "std.controls.section_gamepad_bindings.subtitle": "Eigene Tastenaktionen, Touchpad-Zonen und radiales Waffenrad.",
+    "std.controls.controller_weapon_wheel.title": {
+      "text": "Waffenrad-Taste",
+      "keywords": ["radial", "waffenrad", "schnellwahl", "ring", "gamepad"]
+    },
+    "std.controls.controller_weapon_wheel.subtitle": "Diese Taste halten und den rechten Stick neigen, um einen Platz im Waffenrad zu wählen.",
+    "std.controls.radial_wheel_preview.title": {
+      "text": "Waffenrad-Vorschau",
+      "keywords": ["radial", "waffenrad", "vorschau"]
     },
     "std.controls.controller_touchpad_mode.title": {
       "text": "Touchpad-Modus",

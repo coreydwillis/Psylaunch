@@ -102,6 +102,49 @@ def validate_tokens(tokens_path: pathlib.Path = TOKENS_PATH) -> list[str]:
             ratio = contrast_ratio(fg, bg)
             if ratio < 3.0:
                 errors.append(f"{mode}: {fg_k} ({fg}) on {bg_k} ({bg}) UI contrast {ratio:.2f}:1 < 3.00:1")
+
+    radial = doc.get("radialWheel")
+    if isinstance(radial, dict):
+        def _composite_hex(fg_hex: str, bg_hex: str, alpha: float) -> str:
+            a = max(0.0, min(1.0, float(alpha)))
+            fr, fg_c, fb = (int(fg_hex[i:i + 2], 16) for i in (1, 3, 5))
+            br, bg_c, bb = (int(bg_hex[i:i + 2], 16) for i in (1, 3, 5))
+            rr = int(round(fr * a + br * (1.0 - a)))
+            rg = int(round(fg_c * a + bg_c * (1.0 - a)))
+            rb = int(round(fb * a + bb * (1.0 - a)))
+            return f"#{rr:02X}{rg:02X}{rb:02X}"
+
+        sec_bg = radial.get("sectorBackground")
+        sel_bg = radial.get("selectedBackground")
+        icon = radial.get("icon")
+        sel_icon = radial.get("selectedIcon")
+        sel_border = radial.get("selectedBorder")
+        sec_alpha = radial.get("sectorAlpha", 1.0)
+        sel_alpha = radial.get("selectedAlpha", 1.0)
+        for req_k, req_v in (
+            ("sectorBackground", sec_bg),
+            ("selectedBackground", sel_bg),
+            ("icon", icon),
+            ("selectedIcon", sel_icon),
+            ("selectedBorder", sel_border),
+        ):
+            if not req_v:
+                errors.append(f"radialWheel: missing color key {req_k}")
+        if sec_bg and sel_bg and icon and sel_icon and sel_border:
+            for backdrop_name, backdrop_hex in (("dark", "#000000"), ("light", "#FFFFFF")):
+                comp_sec = _composite_hex(str(sec_bg), backdrop_hex, float(sec_alpha))
+                comp_sel = _composite_hex(str(sel_bg), comp_sec, float(sel_alpha))
+                for fg_k, fg_hex, bg_k, bg_hex, min_ratio in (
+                    ("icon", str(icon), "sectorBackground", comp_sec, 7.0),
+                    ("selectedIcon", str(sel_icon), "selectedBackground", comp_sel, 7.0),
+                    ("selectedBorder", str(sel_border), "selectedBackground", comp_sel, 4.5),
+                ):
+                    ratio = contrast_ratio(fg_hex, bg_hex)
+                    if ratio < min_ratio:
+                        errors.append(
+                            f"radialWheel ({backdrop_name} backdrop): {fg_k} ({fg_hex}) on composited {bg_k} ({bg_hex}) "
+                            f"contrast {ratio:.2f}:1 < {min_ratio:.1f}:1"
+                        )
     return errors
 
 

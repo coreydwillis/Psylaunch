@@ -65,7 +65,7 @@ def normalize_control_value(
         return raw
     if ctrl_type in ("text", "info_row"):
         return "" if raw is None else str(raw)
-    if ctrl_type == "subtitle_preview":
+    if ctrl_type in ("subtitle_preview", "radial_wheel_preview"):
         return ""
     if ctrl_type == "rebind_table":
         return {} if raw is None else raw
@@ -106,7 +106,7 @@ def format_control_value(
         return f"{num_str} {unit}"
     if ctrl_type in ("text", "info_row"):
         return "" if value is None else str(value)
-    if ctrl_type == "subtitle_preview":
+    if ctrl_type in ("subtitle_preview", "radial_wheel_preview"):
         return ""
     if ctrl_type == "secret":
         return "********" if isinstance(value, str) and value else ""
@@ -494,6 +494,8 @@ def build_ui_tree(
                         "title": sec["title"],
                         "subtitle": sec["subtitle"],
                         "visible": bool(tab_vis and sec["visible"]),
+                        "collapsible": False,
+                        "defaultCollapsed": False,
                         "controls": ctrls_out,
                     }
                 )
@@ -571,6 +573,8 @@ def build_ui_tree(
                         "title": ui["ui.browser.title"],
                         "subtitle": "",
                         "visible": True,
+                        "collapsible": False,
+                        "defaultCollapsed": False,
                         "controls": ctrls_out,
                     }
                 )
@@ -622,6 +626,8 @@ def build_ui_tree(
                         "title": sec.title,
                         "subtitle": sec.subtitle,
                         "visible": sec_vis,
+                        "collapsible": bool(sec.collapsible),
+                        "defaultCollapsed": bool(sec.default_collapsed),
                         "controls": ctrls_out,
                     }
                 )

@@ -230,6 +230,7 @@ struct MainLauncherView: View {
                     ForEach(hits, id: \.controlId) { hit in
                         Button {
                             vm.searchQuery = ""
+                            vm.setSectionExpanded(tabId: hit.tabId, sectionId: hit.sectionId, expanded: true)
                             vm.showPage(hit.tabId)
                         } label: {
                             HStack {
@@ -615,47 +616,76 @@ struct MainLauncherView: View {
         .accessibilityIdentifier("home_launch")
     }
 
+    @ViewBuilder
+    private func settingsSectionControls(_ tab: TabSpec, _ sec: SectionSpec) -> some View {
+        ForEach(sec.controls.filter { vm.session.isVisible($0.visibleWhen) && !vm.session.isControlHiddenBySimpleMode($0.id) }, id: \.id) { ctrl in
+            let desc = GenericControlDescriptor(
+                id: ctrl.id,
+                type: ctrl.type,
+                title: ctrl.title,
+                subtitle: ctrl.subtitle,
+                choices: vm.session.resolveChoices(ctrl),
+                unit: ctrl.unit,
+                buttonLabel: ctrl.buttonLabel,
+                placeholder: ctrl.placeholder,
+                pickerMode: ctrl.pickerMode,
+                minValue: ctrl.minValue,
+                maxValue: ctrl.maxValue,
+                step: ctrl.step,
+                builtinAction: ctrl.builtinAction,
+                actionId: ctrl.actionId,
+                visible: true,
+                enabled: vm.session.isControlEnabled(ctrl),
+                getValue: { vm.session.getValue(ctrl.id) },
+                setValue: { vm.setControlValue(ctrl.id, value: $0) },
+                actions: ctrl.actions,
+                presets: ctrl.presets,
+                callouts: ctrl.callouts,
+                linkKey: ctrl.linkKey,
+                bindingControlId: ctrl.bindingControlId,
+                subtitlePreview: ctrl.subtitlePreview,
+                supportedTypes: ctrl.type == "controller_diagram" ? vm.session.resolveDiagramSupportedTypes(ctrl) : [],
+                diagramLayout: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramLayout(ctrl) } : nil,
+                diagramCallouts: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramCallouts(ctrl) } : nil,
+                diagramExtraHints: ctrl.type == "controller_diagram" ? { lay in vm.session.resolveDiagramExtraHints(ctrl, layout: lay) } : nil,
+                nintendoConfirmEast: vm.manifest.nintendoConfirmEast
+            )
+            GenericControlRow(desc: desc, vm: vm)
+        }
+    }
+
     private func settingsTabView(_ tab: TabSpec) -> some View {
         Form {
             ForEach(tab.sections.filter { vm.session.isVisible($0.visibleWhen) }, id: \.id) { sec in
-                Section {
-                    ForEach(sec.controls.filter { vm.session.isVisible($0.visibleWhen) && !vm.session.isControlHiddenBySimpleMode($0.id) }, id: \.id) { ctrl in
-                        let desc = GenericControlDescriptor(
-                            id: ctrl.id,
-                            type: ctrl.type,
-                            title: ctrl.title,
-                            subtitle: ctrl.subtitle,
-                            choices: vm.session.resolveChoices(ctrl),
-                            unit: ctrl.unit,
-                            buttonLabel: ctrl.buttonLabel,
-                            placeholder: ctrl.placeholder,
-                            pickerMode: ctrl.pickerMode,
-                            minValue: ctrl.minValue,
-                            maxValue: ctrl.maxValue,
-                            step: ctrl.step,
-                            builtinAction: ctrl.builtinAction,
-                            actionId: ctrl.actionId,
-                            visible: true,
-                            enabled: vm.session.isControlEnabled(ctrl),
-                            getValue: { vm.session.getValue(ctrl.id) },
-                            setValue: { vm.setControlValue(ctrl.id, value: $0) },
-                            actions: ctrl.actions,
-                            presets: ctrl.presets,
-                            callouts: ctrl.callouts,
-                            linkKey: ctrl.linkKey,
-                            subtitlePreview: ctrl.subtitlePreview,
-                            supportedTypes: ctrl.type == "controller_diagram" ? vm.session.resolveDiagramSupportedTypes(ctrl) : [],
-                            diagramLayout: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramLayout(ctrl) } : nil,
-                            diagramCallouts: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramCallouts(ctrl) } : nil,
-                            diagramExtraHints: ctrl.type == "controller_diagram" ? { lay in vm.session.resolveDiagramExtraHints(ctrl, layout: lay) } : nil,
-                            nintendoConfirmEast: vm.manifest.nintendoConfirmEast
-                        )
-                        GenericControlRow(desc: desc, vm: vm)
+                if sec.collapsible {
+                    Section {
+                        DisclosureGroup(
+                            isExpanded: Binding(
+                                get: { vm.isSectionExpanded(tabId: tab.id, section: sec) },
+                                set: { vm.setSectionExpanded(tabId: tab.id, sectionId: sec.id, expanded: $0) }
+                            )
+                        ) {
+                            settingsSectionControls(tab, sec)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sec.title).font(.headline)
+                                if !sec.subtitle.isEmpty {
+                                    Text(sec.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
                     }
-                } header: {
-                    Text(sec.title)
-                } footer: {
-                    if !sec.subtitle.isEmpty { Text(sec.subtitle) }
+                } else {
+                    Section {
+                        settingsSectionControls(tab, sec)
+                    } header: {
+                        Text(sec.title)
+                    } footer: {
+                        if !sec.subtitle.isEmpty { Text(sec.subtitle) }
+                    }
                 }
             }
         }

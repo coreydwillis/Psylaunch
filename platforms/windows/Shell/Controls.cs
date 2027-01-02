@@ -34,6 +34,7 @@ namespace Psylaunch.Shell
         public List<RebindPresetSpec> Presets { get; set; }
         public Dictionary<string, string> Callouts { get; set; }
         public string LinkKey { get; set; }
+        public string BindingControlId { get; set; }
         public SubtitlePreviewSpec SubtitlePreview { get; set; }
         public List<string> SupportedTypes { get; set; }
         public Func<string> DiagramLayoutFn { get; set; }
@@ -242,7 +243,9 @@ namespace Psylaunch.Shell
             if (SubPanel != null)
             {
                 int subTop = topBlockBottom + Theme.S(8);
-                int subPanelH = SubPanel is SubtitlePreviewControl ? Theme.S(104) : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW);
+                int subPanelH = SubPanel is SubtitlePreviewControl
+                    ? Theme.S(104)
+                    : (SubPanel is RadialWheelPreviewControl ? Theme.S(210) : ControlsFactory.LayoutOrderedSubPanel(SubPanel, innerW));
                 SubPanel.SetBounds(padX, subTop, innerW, subPanelH);
                 totalH = SubPanel.Bottom + padY;
             }
@@ -447,6 +450,351 @@ namespace Psylaunch.Shell
         }
     }
 
+    internal sealed class CollapsibleSectionHeader : Control
+    {
+        bool _expanded = true;
+        bool _collapsible;
+        bool _hover;
+
+        public string Subtitle { get; set; }
+        public string ExpandLabel { get; set; }
+        public string CollapseLabel { get; set; }
+        public event EventHandler Toggled;
+
+        public bool Collapsible
+        {
+            get { return _collapsible; }
+            set
+            {
+                _collapsible = value;
+                TabStop = value;
+                Cursor = value ? Cursors.Hand : Cursors.Default;
+                UpdateAccessibleDescription();
+                Invalidate();
+            }
+        }
+
+        public bool Expanded
+        {
+            get { return _expanded; }
+            set
+            {
+                if (_expanded == value) return;
+                _expanded = value;
+                UpdateAccessibleDescription();
+                Invalidate();
+            }
+        }
+
+        public CollapsibleSectionHeader()
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable,
+                true);
+            Subtitle = "";
+            ExpandLabel = "";
+            CollapseLabel = "";
+            TabStop = false;
+            AccessibleRole = AccessibleRole.PushButton;
+        }
+
+        void UpdateAccessibleDescription()
+        {
+            if (!_collapsible) { AccessibleDescription = Subtitle ?? ""; return; }
+            string state = _expanded ? (CollapseLabel ?? "") : (ExpandLabel ?? "");
+            AccessibleDescription = string.IsNullOrEmpty(Subtitle) ? state : (Subtitle + " " + state).Trim();
+        }
+
+        public void Toggle()
+        {
+            if (!_collapsible) return;
+            _expanded = !_expanded;
+            UpdateAccessibleDescription();
+            Invalidate();
+            var handler = Toggled;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            base.OnClick(e);
+            if (_collapsible)
+            {
+                Focus();
+                Toggle();
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (_collapsible && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+            {
+                Toggle();
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; if (_collapsible) Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; if (_collapsible) Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        public int IdealHeight(int width)
+        {
+            int textW = Math.Max(Theme.S(80), width - (_collapsible ? Theme.S(32) : Theme.S(4)));
+            int titleH = RowCard.MeasureTextHeight(Text ?? "", Theme.BodyStrong, textW);
+            int subH = string.IsNullOrEmpty(Subtitle) ? 0 : RowCard.MeasureTextHeight(Subtitle, Theme.Caption, textW) + Theme.S(2);
+            int pad = _collapsible ? Theme.S(12) : Theme.S(4);
+            return Math.Max(Theme.S(_collapsible ? 36 : 24), titleH + subH + pad);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.Window);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            if (_collapsible && (_hover || Focused))
+            {
+                Color bg = Focused ? Theme.CardLit : Theme.Card;
+                Color border = Focused ? Theme.Accent : Theme.CardStroke;
+                Theme.DrawSurface(g, ClientRectangle, Theme.OverlayRadius, bg, border);
+            }
+            int x = _collapsible ? Theme.S(10) : 0;
+            if (_collapsible)
+            {
+                float cx = Theme.S(12);
+                float cy = ClientSize.Height * 0.5f;
+                float r = Theme.S(4);
+                PointF[] tri = _expanded
+                    ? new[] { new PointF(cx - r, cy - r * 0.5f), new PointF(cx + r, cy - r * 0.5f), new PointF(cx, cy + r * 0.7f) }
+                    : new[] { new PointF(cx - r * 0.5f, cy - r), new PointF(cx + r * 0.7f, cy), new PointF(cx - r * 0.5f, cy + r) };
+                using (var br = new SolidBrush(Theme.TextSecondary))
+                    g.FillPolygon(br, tri);
+                x = Theme.S(26);
+            }
+            int textW = Math.Max(Theme.S(60), ClientSize.Width - x - Theme.S(6));
+            int y = _collapsible ? Theme.S(6) : Theme.S(2);
+            int titleH = RowCard.MeasureTextHeight(Text ?? "", Theme.BodyStrong, textW);
+            TextRenderer.DrawText(
+                g,
+                Text ?? "",
+                Theme.BodyStrong,
+                new Rectangle(x, y, textW, Math.Max(Theme.S(18), titleH)),
+                Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            if (!string.IsNullOrEmpty(Subtitle))
+            {
+                int sy = y + titleH + Theme.S(2);
+                int subH = Math.Max(Theme.S(14), ClientSize.Height - sy - Theme.S(2));
+                TextRenderer.DrawText(
+                    g,
+                    Subtitle,
+                    Theme.Caption,
+                    new Rectangle(x, sy, textW, subH),
+                    Theme.TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    internal sealed class RadialWheelPreviewControl : Panel
+    {
+        readonly RuntimeSession _session;
+        readonly string _linkKey;
+        readonly Dictionary<string, string> _ui;
+
+        public RadialWheelPreviewControl(RuntimeSession session, string linkKey, Dictionary<string, string> ui)
+        {
+            _session = session;
+            _linkKey = linkKey ?? "";
+            _ui = ui ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            DoubleBuffered = true;
+            TabStop = true;
+            BackColor = Theme.Card;
+        }
+
+        bool WheelEnabled()
+        {
+            if (string.IsNullOrEmpty(_linkKey)) return true;
+            string raw = (Convert.ToString(_session.GetValue(_linkKey), CultureInfo.InvariantCulture) ?? "").Trim().ToLowerInvariant();
+            return raw != "" && raw != "none" && raw != "off";
+        }
+
+        static void AddRoundRect(System.Drawing.Drawing2D.GraphicsPath path, RectangleF r, float radius)
+        {
+            float d = Math.Min(Math.Min(r.Width, r.Height), radius * 2f);
+            path.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+        }
+
+        static void DrawWeaponIcon(Graphics g, int idx, float cx, float cy, float s, Color color)
+        {
+            using (var pen = new Pen(color, 1.8f * Math.Max(1f, Theme.Scale * 0.85f)))
+            {
+                pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                if (idx == 0)
+                {
+                    g.DrawLine(pen, cx - s * 0.65f, cy + s * 0.65f, cx + s * 0.65f, cy - s * 0.65f);
+                    g.DrawLine(pen, cx - s * 0.45f, cy + s * 0.15f, cx - s * 0.15f, cy + s * 0.45f);
+                }
+                else if (idx == 1)
+                {
+                    g.DrawPolygon(pen, new[]
+                    {
+                        new PointF(cx - s * 0.65f, cy - s * 0.1f),
+                        new PointF(cx + s * 0.55f, cy - s * 0.1f),
+                        new PointF(cx + s * 0.55f, cy + s * 0.18f),
+                        new PointF(cx - s * 0.2f, cy + s * 0.18f),
+                        new PointF(cx - s * 0.35f, cy + s * 0.65f),
+                        new PointF(cx - s * 0.6f, cy + s * 0.65f),
+                    });
+                }
+                else if (idx == 2)
+                {
+                    float rr = s * 0.28f;
+                    g.DrawEllipse(pen, cx - s * 0.05f - rr, cy - s * 0.05f - rr, rr * 2f, rr * 2f);
+                    g.DrawLine(pen, cx + s * 0.23f, cy - s * 0.12f, cx + s * 0.72f, cy - s * 0.12f);
+                    g.DrawLine(pen, cx - s * 0.33f, cy + s * 0.05f, cx - s * 0.58f, cy + s * 0.6f);
+                }
+                else if (idx == 3)
+                {
+                    g.DrawLine(pen, cx - s * 0.78f, cy + s * 0.12f, cx + s * 0.75f, cy - s * 0.18f);
+                    g.DrawLine(pen, cx - s * 0.75f, cy + s * 0.3f, cx - s * 0.25f, cy + s * 0.2f);
+                    g.DrawLine(pen, cx + s * 0.1f, cy + s * 0.06f, cx + s * 0.45f, cy - s * 0.01f);
+                }
+                else if (idx == 4)
+                {
+                    g.DrawLine(pen, cx - s * 0.78f, cy + s * 0.2f, cx + s * 0.78f, cy - s * 0.2f);
+                    g.DrawLine(pen, cx - s * 0.1f, cy + s * 0.03f, cx + s * 0.02f, cy + s * 0.52f);
+                    g.DrawLine(pen, cx - s * 0.35f, cy + s * 0.1f, cx - s * 0.48f, cy + s * 0.48f);
+                }
+                else if (idx == 5)
+                {
+                    g.DrawRectangle(pen, cx - s * 0.55f, cy - s * 0.22f, s * 1.1f, s * 0.34f);
+                    g.DrawLine(pen, cx - s * 0.2f, cy + s * 0.12f, cx - s * 0.2f, cy + s * 0.62f);
+                    g.DrawLine(pen, cx + s * 0.25f, cy + s * 0.12f, cx + s * 0.35f, cy + s * 0.55f);
+                }
+                else if (idx == 6)
+                {
+                    g.DrawRectangle(pen, cx - s * 0.72f, cy - s * 0.22f, s * 1.44f, s * 0.44f);
+                    g.DrawLine(pen, cx - s * 0.15f, cy + s * 0.22f, cx - s * 0.22f, cy + s * 0.62f);
+                    g.DrawLine(pen, cx + s * 0.25f, cy + s * 0.22f, cx + s * 0.25f, cy + s * 0.55f);
+                }
+                else
+                {
+                    float rr = s * 0.42f;
+                    g.DrawEllipse(pen, cx - rr, cy + s * 0.12f - rr, rr * 2f, rr * 2f);
+                    g.DrawPolygon(pen, new[]
+                    {
+                        new PointF(cx - s * 0.2f, cy - s * 0.32f),
+                        new PointF(cx + s * 0.2f, cy - s * 0.32f),
+                        new PointF(cx + s * 0.15f, cy - s * 0.58f),
+                        new PointF(cx - s * 0.15f, cy - s * 0.58f),
+                    });
+                }
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Theme.Card);
+
+            var rw = (_session != null && _session.Manifest != null && _session.Manifest.RadialWheelTheme != null)
+                ? _session.Manifest.RadialWheelTheme
+                : new RadialWheelTheme();
+            Color secBase = ControlsFactory.ParseHexColor(rw.SectorBackground);
+            Color selBase = ControlsFactory.ParseHexColor(rw.SelectedBackground);
+            Color borderBase = ControlsFactory.ParseHexColor(rw.Border);
+            Color selBorderBase = ControlsFactory.ParseHexColor(rw.SelectedBorder);
+            Color iconBase = ControlsFactory.ParseHexColor(rw.Icon);
+            Color selIconBase = ControlsFactory.ParseHexColor(rw.SelectedIcon);
+            int cardAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * Math.Max(0.94, rw.SectorAlpha))));
+            int secAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * rw.SectorAlpha)));
+            int selAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * rw.SelectedAlpha)));
+
+            var rect = new RectangleF(0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f);
+            using (var bgPath = new System.Drawing.Drawing2D.GraphicsPath())
+            using (var bgBrush = new SolidBrush(Color.FromArgb(cardAlpha, secBase.R, secBase.G, secBase.B)))
+            {
+                AddRoundRect(bgPath, rect, Theme.S(8));
+                g.FillPath(bgBrush, bgPath);
+            }
+
+            if (!WheelEnabled())
+            {
+                string offText = ManifestLoader.UiText(_ui, "ui.radial_preview.off");
+                using (var font = new Font(FontFamily.GenericSansSerif, 12f * Theme.Scale, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var fg = new SolidBrush(Color.FromArgb(199, iconBase.R, iconBase.G, iconBase.B)))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString(offText, font, fg, new RectangleF(Theme.S(16), 0, Math.Max(Theme.S(60), ClientSize.Width - Theme.S(32)), ClientSize.Height), sf);
+                }
+                return;
+            }
+
+            float w = ClientSize.Width;
+            float h = ClientSize.Height;
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            double minDim = Math.Min(w, h);
+            double scale = minDim / 300.0;
+            double rawDiam = minDim * (rw.DiameterViewportRatio / 0.58) * 0.88;
+            double diam = Math.Max(rw.MinDiameter * scale, Math.Min(rw.MaxDiameter * scale, rawDiam));
+            float outerR = Math.Max(Theme.S(44), Math.Min((float)(minDim * 0.46), (float)(diam * 0.5)));
+            float innerR = (float)(outerR * rw.InnerRadiusRatio);
+            int slotCount = Math.Max(2, Math.Min(16, rw.SlotCount));
+            int lit = Math.Min(1, slotCount - 1);
+            double step = (2.0 * Math.PI) / slotCount;
+            double gap = 0.04;
+            for (int i = 0; i < slotCount; i++)
+            {
+                double centerAng = -Math.PI * 0.5 + i * step;
+                float a0Deg = (float)((centerAng - step * 0.5 + gap) * 180.0 / Math.PI);
+                float sweepDeg = (float)((step - 2.0 * gap) * 180.0 / Math.PI);
+                using (var seg = new System.Drawing.Drawing2D.GraphicsPath())
+                {
+                    seg.AddArc(cx - outerR, cy - outerR, outerR * 2f, outerR * 2f, a0Deg, sweepDeg);
+                    seg.AddArc(cx - innerR, cy - innerR, innerR * 2f, innerR * 2f, a0Deg + sweepDeg, -sweepDeg);
+                    seg.CloseFigure();
+                    Color fill = i == lit
+                        ? Color.FromArgb(selAlpha, selBase.R, selBase.G, selBase.B)
+                        : Color.FromArgb(secAlpha, secBase.R, secBase.G, secBase.B);
+                    Color border = i == lit
+                        ? Color.FromArgb(255, selBorderBase.R, selBorderBase.G, selBorderBase.B)
+                        : Color.FromArgb(230, borderBase.R, borderBase.G, borderBase.B);
+                    float penW = i == lit ? (float)rw.SelectedBorderWidth : 1f;
+                    using (var br = new SolidBrush(fill))
+                    using (var pen = new Pen(border, penW))
+                    {
+                        g.FillPath(br, seg);
+                        g.DrawPath(pen, seg);
+                    }
+                }
+                float midR = (outerR + innerR) * 0.5f;
+                float ix = cx + (float)Math.Cos(centerAng) * midR;
+                float iy = cy + (float)Math.Sin(centerAng) * midR;
+                Color iconColor = i == lit
+                    ? Color.FromArgb(255, selIconBase.R, selIconBase.G, selIconBase.B)
+                    : Color.FromArgb(235, iconBase.R, iconBase.G, iconBase.B);
+                DrawWeaponIcon(g, i % 8, ix, iy, Math.Min(Theme.S(14), (outerR - innerR) * 0.24f), iconColor);
+            }
+        }
+    }
+
     static class ControlsFactory
     {
         static string Ui(Dictionary<string, string> ui, string key)
@@ -514,11 +862,11 @@ namespace Psylaunch.Shell
                 foreach (var opt in binding.Choices)
                 {
                     combo.Items.Add(opt.Label);
-                    int w = TextRenderer.MeasureText(opt.Label, Theme.Body, new Size(int.MaxValue, Theme.S(28)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(38);
+                    int w = TextRenderer.MeasureText(opt.Label, Theme.Body, new Size(int.MaxValue, Theme.S(28)), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(46);
                     if (w > maxW) maxW = w;
                 }
-                combo.Width = Math.Min(Theme.S(280), maxW);
-                combo.DropDownWidth = maxW;
+                combo.Width = Math.Min(Theme.S(420), maxW);
+                combo.DropDownWidth = Math.Max(combo.Width, maxW);
                 combo.SelectedIndexChanged += (s, e) =>
                 {
                     int idx = combo.SelectedIndex;
@@ -809,6 +1157,12 @@ namespace Psylaunch.Shell
             if (type == "subtitle_preview")
             {
                 var preview = new SubtitlePreviewControl(session, binding.SubtitlePreview, ui);
+                return new RowCard(binding, preview, new List<Control>(), preview, _ => preview.Invalidate(), ui, session.DataDir, gameDirFn, gameReadyFn);
+            }
+
+            if (type == "radial_wheel_preview")
+            {
+                var preview = new RadialWheelPreviewControl(session, binding.BindingControlId ?? binding.LinkKey, ui);
                 return new RowCard(binding, preview, new List<Control>(), preview, _ => preview.Invalidate(), ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
@@ -1279,7 +1633,7 @@ namespace Psylaunch.Shell
             {
                 Text = binding.Title,
                 StartPosition = FormStartPosition.CenterParent,
-                Size = new Size(Theme.S(580), Theme.S(440)),
+                Size = new Size(Theme.S(620), Theme.S(460)),
                 BackColor = Theme.Window,
                 MinimizeBox = false,
                 MaximizeBox = false,
@@ -1293,15 +1647,38 @@ namespace Psylaunch.Shell
                 var presets = binding.Presets ?? new List<RebindPresetSpec>();
                 var working = InputNames.NormalizeBindingsMap(binding.Getter(), actions);
 
-                var statusLabel = new InkLabel
+                var statusHost = new Panel
                 {
                     Dock = DockStyle.Top,
-                    Height = Theme.S(24),
-                    Font = Theme.Caption,
-                    Ink = Ink.Secondary,
-                    Padding = new Padding(Theme.S(14), Theme.S(4), Theme.S(14), 0),
+                    Height = 0,
+                    BackColor = Theme.Window,
                     Visible = false,
                 };
+                var statusLabel = new InkLabel
+                {
+                    Font = Theme.Caption,
+                    Ink = Ink.Secondary,
+                    AutoSize = false,
+                };
+                statusHost.Controls.Add(statusLabel);
+
+                Action<string> setStatus = msg =>
+                {
+                    if (string.IsNullOrEmpty(msg))
+                    {
+                        statusLabel.Text = "";
+                        statusHost.Visible = false;
+                        statusHost.Height = 0;
+                        return;
+                    }
+                    int sw = Math.Max(Theme.S(120), dlg.ClientSize.Width - Theme.S(28));
+                    int sh = Math.Max(Theme.S(18), RowCard.MeasureTextHeight(msg, Theme.Caption, sw));
+                    statusLabel.Text = msg;
+                    statusLabel.SetBounds(Theme.S(14), Theme.S(6), sw, sh);
+                    statusHost.Height = sh + Theme.S(12);
+                    statusHost.Visible = true;
+                };
+                dlg.Resize += (s, e) => { if (statusHost.Visible) setStatus(statusLabel.Text); };
 
                 FlowLayoutPanel presetBar = null;
                 if (presets.Count > 0)
@@ -1327,23 +1704,28 @@ namespace Psylaunch.Shell
                 var btnReset = new FluentButton
                 {
                     Text = Ui(ui, "ui.rebind.reset"),
-                    Location = new Point(Theme.S(350), Theme.S(8)),
                     Width = Theme.S(96),
                 };
                 var btnClose = new FluentButton
                 {
                     Text = Ui(ui, "ui.rebind.close"),
-                    Location = new Point(Theme.S(456), Theme.S(8)),
                     Width = Theme.S(96),
                 };
+                Action layoutFooter = () =>
+                {
+                    btnClose.Location = new Point(Math.Max(Theme.S(120), footerBar.ClientSize.Width - btnClose.Width - Theme.S(14)), Theme.S(8));
+                    btnReset.Location = new Point(Math.Max(Theme.S(12), btnClose.Left - btnReset.Width - Theme.S(10)), Theme.S(8));
+                };
+                footerBar.Resize += (s, e) => layoutFooter();
                 btnClose.Click += (s, e) => dlg.Close();
                 footerBar.Controls.Add(btnReset);
                 footerBar.Controls.Add(btnClose);
+                layoutFooter();
 
                 var rowButtons = new Dictionary<string, FluentButton>(StringComparer.Ordinal);
                 string capturingAct = null;
                 string capturingSlot = null;
-                var initialPadPressed = new HashSet<string>(StringComparer.Ordinal);
+                var heldPadPressed = new HashSet<string>(StringComparer.Ordinal);
                 Func<string> activeStyle = () => styleFn != null ? (styleFn() ?? "") : "";
 
                 Func<string, string, string> slotText = (aid, slot) =>
@@ -1368,7 +1750,7 @@ namespace Psylaunch.Shell
 
                 Action stopCapture = () =>
                 {
-                    GamepadPoller.IsCapturingRebind = false;
+                    bool wasCapturing = GamepadPoller.IsCapturingRebind;
                     padTimer.Stop();
                     if (capturingAct != null && capturingSlot != null)
                     {
@@ -1378,7 +1760,13 @@ namespace Psylaunch.Shell
                         capturingAct = null;
                         capturingSlot = null;
                     }
-                    initialPadPressed.Clear();
+                    heldPadPressed.Clear();
+                    if (wasCapturing)
+                    {
+                        var lf = owner as LauncherForm;
+                        if (lf != null) lf.SyncControllerAfterCapture();
+                    }
+                    GamepadPoller.IsCapturingRebind = false;
                 };
 
                 Action refreshButtons = () =>
@@ -1400,10 +1788,9 @@ namespace Psylaunch.Shell
                     {
                         string actLabel = act;
                         foreach (var a in actions) if (a.Id == act) { actLabel = a.Label; break; }
-                        statusLabel.Text = Ui(ui, "ui.rebind.disallowed_device")
+                        setStatus(Ui(ui, "ui.rebind.disallowed_device")
                             .Replace("{input}", InputNames.DisplayLabel(canonical, padStyle))
-                            .Replace("{action}", actLabel);
-                        statusLabel.Visible = true;
+                            .Replace("{action}", actLabel));
                         stopCapture();
                         return;
                     }
@@ -1414,14 +1801,13 @@ namespace Psylaunch.Shell
                     {
                         string otherLabel = swappedWith;
                         foreach (var a in actions) if (a.Id == swappedWith) { otherLabel = a.Label; break; }
-                        statusLabel.Text = Ui(ui, "ui.rebind.swapped")
+                        setStatus(Ui(ui, "ui.rebind.swapped")
                             .Replace("{input}", InputNames.DisplayLabel(canonical, padStyle))
-                            .Replace("{action}", otherLabel);
-                        statusLabel.Visible = true;
+                            .Replace("{action}", otherLabel));
                     }
                     else
                     {
-                        statusLabel.Visible = false;
+                        setStatus("");
                     }
                     refreshButtons();
                     onChanged();
@@ -1462,19 +1848,28 @@ namespace Psylaunch.Shell
                         foreach (var actSpec in items)
                         {
                             var act = actSpec;
-                            var row = new Panel { Width = Theme.S(536), Height = Theme.S(40), BackColor = Theme.Card, Margin = new Padding(0, 0, 0, Theme.S(6)) };
-                            var lbl = new InkLabel { Text = act.Label, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), Theme.S(10)), Size = new Size(Theme.S(160), Theme.S(22)) };
+                            bool hasKbm = act.AllowedDevices == null || act.AllowedDevices.Count == 0 || act.AllowedDevices.Contains("keyboard") || act.AllowedDevices.Contains("mouse") || act.AllowedDevices.Contains("wheel");
+                            bool hasPad = act.AllowedDevices != null && act.AllowedDevices.Contains("gamepad");
+                            int btnsW = 0;
+                            if (hasKbm) btnsW += Theme.S(114) + (act.AllowEmpty ? Theme.S(64) : 0);
+                            if (hasPad) btnsW += Theme.S(114) + (act.AllowEmpty ? Theme.S(64) : 0);
+                            int rowW = Theme.S(568);
+                            int lblW = Math.Max(Theme.S(120), rowW - btnsW - Theme.S(24));
+                            int lblH = Math.Max(Theme.S(22), RowCard.MeasureTextHeight(act.Label ?? "", Theme.Body, lblW));
+                            int rowH = Math.Max(Theme.S(40), lblH + Theme.S(16));
+                            var row = new Panel { Width = rowW, Height = rowH, BackColor = Theme.Card, Margin = new Padding(0, 0, 0, Theme.S(6)) };
+                            var lbl = new InkLabel { Text = act.Label, Font = Theme.Body, Ink = Ink.Primary, Location = new Point(Theme.S(10), (rowH - lblH) / 2), Size = new Size(lblW, lblH), AutoSize = false };
                             row.Controls.Add(lbl);
 
-                            int rx = Theme.S(176);
-                            bool hasKbm = act.AllowedDevices == null || act.AllowedDevices.Count == 0 || act.AllowedDevices.Contains("keyboard") || act.AllowedDevices.Contains("mouse") || act.AllowedDevices.Contains("wheel");
+                            int rx = Theme.S(10) + lblW + Theme.S(10);
+                            int btnY = (rowH - Theme.S(32)) / 2;
                             if (hasKbm)
                             {
                                 var kbBtn = new FluentButton
                                 {
                                     Text = slotText(act.Id, "keyboard"),
                                     AccessibleName = act.Label + ": " + Ui(ui, "ui.rebind.keyboard_slot"),
-                                    Location = new Point(rx, Theme.S(4)),
+                                    Location = new Point(rx, btnY),
                                     Width = Theme.S(110),
                                 };
                                 rowButtons[act.Id + ":keyboard"] = kbBtn;
@@ -1485,10 +1880,9 @@ namespace Psylaunch.Shell
                                     capturingAct = act.Id;
                                     capturingSlot = "keyboard";
                                     kbBtn.Text = "...";
-                                    statusLabel.Text = Ui(ui, "ui.rebind.press_prompt");
-                                    statusLabel.Visible = true;
-                                    initialPadPressed.Clear();
-                                    foreach (var p in GamepadPoller.GetPressedButtons()) initialPadPressed.Add(p);
+                                    setStatus(Ui(ui, "ui.rebind.press_prompt"));
+                                    heldPadPressed.Clear();
+                                    foreach (var p in GamepadPoller.GetPressedButtons()) heldPadPressed.Add(p);
                                     padTimer.Start();
                                 };
                                 row.Controls.Add(kbBtn);
@@ -1499,7 +1893,7 @@ namespace Psylaunch.Shell
                                     {
                                         Text = Ui(ui, "ui.rebind.clear"),
                                         AccessibleName = Ui(ui, "ui.rebind.clear") + " (" + Ui(ui, "ui.rebind.keyboard_slot") + "): " + act.Label,
-                                        Location = new Point(rx, Theme.S(4)),
+                                        Location = new Point(rx, btnY),
                                         Width = Theme.S(58),
                                     };
                                     clrKb.Click += (s, e) =>
@@ -1514,13 +1908,13 @@ namespace Psylaunch.Shell
                                     rx += Theme.S(64);
                                 }
                             }
-                            if (act.AllowedDevices != null && act.AllowedDevices.Contains("gamepad"))
+                            if (hasPad)
                             {
                                 var padBtn = new FluentButton
                                 {
                                     Text = slotText(act.Id, "gamepad"),
                                     AccessibleName = act.Label + ": " + Ui(ui, "ui.rebind.gamepad_slot"),
-                                    Location = new Point(rx, Theme.S(4)),
+                                    Location = new Point(rx, btnY),
                                     Width = Theme.S(110),
                                 };
                                 rowButtons[act.Id + ":gamepad"] = padBtn;
@@ -1531,10 +1925,9 @@ namespace Psylaunch.Shell
                                     capturingAct = act.Id;
                                     capturingSlot = "gamepad";
                                     padBtn.Text = "...";
-                                    statusLabel.Text = Ui(ui, "ui.rebind.press_prompt");
-                                    statusLabel.Visible = true;
-                                    initialPadPressed.Clear();
-                                    foreach (var p in GamepadPoller.GetPressedButtons()) initialPadPressed.Add(p);
+                                    setStatus(Ui(ui, "ui.rebind.press_prompt"));
+                                    heldPadPressed.Clear();
+                                    foreach (var p in GamepadPoller.GetPressedButtons()) heldPadPressed.Add(p);
                                     padTimer.Start();
                                 };
                                 row.Controls.Add(padBtn);
@@ -1545,7 +1938,7 @@ namespace Psylaunch.Shell
                                     {
                                         Text = Ui(ui, "ui.rebind.clear"),
                                         AccessibleName = Ui(ui, "ui.rebind.clear") + " (" + Ui(ui, "ui.rebind.gamepad_slot") + "): " + act.Label,
-                                        Location = new Point(rx, Theme.S(4)),
+                                        Location = new Point(rx, btnY),
                                         Width = Theme.S(58),
                                     };
                                     clrPad.Click += (s, e) =>
@@ -1576,7 +1969,7 @@ namespace Psylaunch.Shell
                             stopCapture();
                             working = InputNames.ApplyPreset(actions, pre);
                             saveWorking();
-                            statusLabel.Visible = false;
+                            setStatus("");
                             onChanged();
                             rebuildRows();
                         };
@@ -1589,7 +1982,7 @@ namespace Psylaunch.Shell
                     stopCapture();
                     working = InputNames.DefaultBindingsMap(actions);
                     saveWorking();
-                    statusLabel.Visible = false;
+                    setStatus("");
                     onChanged();
                     rebuildRows();
                 };
@@ -1599,7 +1992,7 @@ namespace Psylaunch.Shell
                     if (capturingAct == null) return;
                     if (ke.KeyCode == Keys.Escape)
                     {
-                        statusLabel.Visible = false;
+                        setStatus("");
                         stopCapture();
                     }
                     else if (capturingSlot != "gamepad")
@@ -1622,16 +2015,28 @@ namespace Psylaunch.Shell
 
                 padTimer.Tick += (s, e) =>
                 {
-                    if (capturingAct == null || capturingSlot != "gamepad") { padTimer.Stop(); return; }
-                    foreach (var p in GamepadPoller.GetPressedButtons())
+                    if (capturingAct == null) { padTimer.Stop(); return; }
+                    var curPressed = new HashSet<string>(GamepadPoller.GetPressedButtons(), StringComparer.Ordinal);
+                    heldPadPressed.IntersectWith(curPressed);
+                    foreach (var p in curPressed)
                     {
-                        if (!initialPadPressed.Contains(p))
+                        if (heldPadPressed.Contains(p)) continue;
+                        string canon = InputNames.FromGamepadButton(p);
+                        if (string.IsNullOrEmpty(canon)) continue;
+                        heldPadPressed.Add(p);
+                        if (capturingSlot != "gamepad")
                         {
-                            string canon = InputNames.FromGamepadButton(p);
-                            if (string.IsNullOrEmpty(canon)) continue;
-                            commitBinding(capturingAct, canon);
+                            var lf = owner as LauncherForm;
+                            bool nintendoEast = lf == null || lf.NintendoConfirmEast;
+                            if (ControllerNavProcessor.IsCancelInput(canon, activeStyle(), nintendoEast))
+                            {
+                                setStatus("");
+                                stopCapture();
+                            }
                             break;
                         }
+                        commitBinding(capturingAct, canon);
+                        break;
                     }
                 };
 
@@ -1644,13 +2049,13 @@ namespace Psylaunch.Shell
                     Application.RemoveMessageFilter(scanFilter);
                     padTimer.Dispose();
                 };
-                dlg.Load += (s, e) => Theme.StyleFrame(dlg);
+                dlg.Load += (s, e) => { Theme.StyleFrame(dlg); layoutFooter(); };
                 dlg.FormClosed += (s, e) => cleanup();
                 dlg.Disposed += (s, e) => cleanup();
                 rebuildRows();
                 dlg.Controls.Add(panel);
                 if (presetBar != null) dlg.Controls.Add(presetBar);
-                dlg.Controls.Add(statusLabel);
+                dlg.Controls.Add(statusHost);
                 dlg.Controls.Add(footerBar);
                 return dlg;
             }

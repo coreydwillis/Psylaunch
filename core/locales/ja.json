@@ -181,6 +181,9 @@
     "ui.browser.empty_online": "オンラインゲームが見つかりません。",
     "ui.browser.empty_local": "ローカルネットワークのゲームが見つかりません。",
     "ui.subtitle_preview.off": "字幕はオフです",
+    "ui.section.expand": "{title} を展開",
+    "ui.section.collapse": "{title} を折りたたむ",
+    "ui.radial_preview.off": "武器ホイールはオフです",
     "std.display.resolution.title": {
       "text": "解像度",
       "keywords": ["画面", "サイズ", "解像度"]
@@ -326,9 +329,9 @@
       "keywords": ["ジャイロ", "モーション", "傾き", "エイム", "dualsense", "dualshock", "switch"]
     },
     "std.controls.controller_gyro_mode.off": "オフ",
-    "std.controls.controller_gyro_mode.lean": "リーン",
-    "std.controls.controller_gyro_mode.aim": "エイム",
-    "std.controls.controller_gyro_mode.aim_trigger": "トリガー保持中のみエイム",
+    "std.controls.controller_gyro_mode.lean": "ジャイロリーン",
+    "std.controls.controller_gyro_mode.aim": "ジャイロエイム",
+    "std.controls.controller_gyro_mode.aim_trigger": "ジャイロエイム (LT/L2 保持)",
     "std.controls.controller_gyro_sensitivity.title": {
       "text": "ジャイロ感度",
       "keywords": ["ジャイロ", "モーション", "感度", "エイム"]
@@ -336,6 +339,19 @@
     "std.controls.controller_gyro_invert.title": {
       "text": "ジャイロ反転",
       "keywords": ["ジャイロ", "モーション", "反転"]
+    },
+    "std.controls.section_gyro.title": "ジャイロ設定",
+    "std.controls.section_gyro.subtitle": "DualSense、DualShock 4、Switch Pro コントローラー用のモーションエイムとリーン。",
+    "std.controls.section_gamepad_bindings.title": "ゲームパッド割り当て",
+    "std.controls.section_gamepad_bindings.subtitle": "ボタン操作、タッチパッド領域、ラジアル武器ホイール。",
+    "std.controls.controller_weapon_wheel.title": {
+      "text": "武器ホイールボタン",
+      "keywords": ["ラジアル", "武器ホイール", "クイック選択", "リング", "ゲームパッド"]
+    },
+    "std.controls.controller_weapon_wheel.subtitle": "このボタンを保持して右スティックを倒すと、武器ホイールのスロットを選択できます。",
+    "std.controls.radial_wheel_preview.title": {
+      "text": "武器ホイールプレビュー",
+      "keywords": ["ラジアル", "武器ホイール", "プレビュー"]
     },
     "std.controls.controller_touchpad_mode.title": {
       "text": "タッチパッドモード",

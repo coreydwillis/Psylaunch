@@ -98,5 +98,22 @@
   "focusRing": {
     "width": 2,
     "offset": 2
+  },
+  "radialWheel": {
+    "sectorBackground": "#14161A",
+    "sectorAlpha": 0.88,
+    "selectedBackground": "#2A2E36",
+    "selectedAlpha": 0.94,
+    "border": "#3C4048",
+    "selectedBorder": "#FFFFFF",
+    "selectedBorderWidth": 2,
+    "icon": "#F2F2F5",
+    "selectedIcon": "#FFFFFF",
+    "diameterViewportRatio": 0.58,
+    "minDiameter": 280,
+    "maxDiameter": 720,
+    "innerRadiusRatio": 0.34,
+    "slotCount": 8,
+    "deadzone": 0.5
   }
 }

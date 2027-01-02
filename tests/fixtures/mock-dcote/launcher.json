@@ -915,6 +915,85 @@
               }
             }
           ]
+        },
+        {
+          "id": "controller_gyro",
+          "titleKey": "section.controller.gyro",
+          "subtitleKey": "section.controller.gyro.subtitle",
+          "collapsible": true,
+          "defaultCollapsed": true,
+          "controls": [
+            {
+              "id": "gyro_mode",
+              "use": "std.controls.controller_gyro_mode",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.gyroMode"
+              }
+            },
+            {
+              "id": "gyro_sensitivity",
+              "use": "std.controls.controller_gyro_sensitivity",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.gyroSensitivity"
+              }
+            },
+            {
+              "id": "gyro_invert",
+              "use": "std.controls.controller_gyro_invert",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.gyroInvert"
+              }
+            }
+          ]
+        },
+        {
+          "id": "controller_gamepad_bindings",
+          "titleKey": "section.controller.gamepad_bindings",
+          "subtitleKey": "section.controller.gamepad_bindings.subtitle",
+          "collapsible": true,
+          "defaultCollapsed": true,
+          "controls": [
+            {
+              "id": "touchpad_mode",
+              "use": "std.controls.controller_touchpad_mode",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.touchpadMode"
+              }
+            },
+            {
+              "id": "touchpad_left",
+              "use": "std.controls.controller_touchpad_left",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.touchpadLeft"
+              }
+            },
+            {
+              "id": "touchpad_right",
+              "use": "std.controls.controller_touchpad_right",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.touchpadRight"
+              }
+            },
+            {
+              "id": "weapon_wheel",
+              "use": "std.controls.controller_weapon_wheel",
+              "bind": {
+                "driver": "launcher_json",
+                "key": "controller.weaponWheel"
+              }
+            },
+            {
+              "id": "weapon_wheel_preview",
+              "use": "std.controls.radial_wheel_preview",
+              "bindingControlId": "weapon_wheel"
+            }
+          ]
         }
       ]
     },

@@ -97,6 +97,8 @@ namespace Psylaunch
         public string Subtitle { get; set; }
         public IDictionary<string, object> VisibleWhen { get; set; }
         public List<ControlSpec> Controls { get; set; }
+        public bool Collapsible { get; set; }
+        public bool DefaultCollapsed { get; set; }
     }
 
     public sealed class TabSpec
@@ -204,6 +206,119 @@ namespace Psylaunch
         public HostingSessionFields SessionFields { get; set; }
     }
 
+    public sealed class RadialWheelTheme
+    {
+        public string SectorBackground { get; set; }
+        public double SectorAlpha { get; set; }
+        public string SelectedBackground { get; set; }
+        public double SelectedAlpha { get; set; }
+        public string Border { get; set; }
+        public string SelectedBorder { get; set; }
+        public double SelectedBorderWidth { get; set; }
+        public string Icon { get; set; }
+        public string SelectedIcon { get; set; }
+        public double DiameterViewportRatio { get; set; }
+        public double MinDiameter { get; set; }
+        public double MaxDiameter { get; set; }
+        public double InnerRadiusRatio { get; set; }
+        public int SlotCount { get; set; }
+        public double Deadzone { get; set; }
+
+        public RadialWheelTheme()
+        {
+            SectorBackground = "#14161A";
+            SectorAlpha = 0.88;
+            SelectedBackground = "#2A2E36";
+            SelectedAlpha = 0.94;
+            Border = "#3C4048";
+            SelectedBorder = "#FFFFFF";
+            SelectedBorderWidth = 2.0;
+            Icon = "#F2F2F5";
+            SelectedIcon = "#FFFFFF";
+            DiameterViewportRatio = 0.58;
+            MinDiameter = 280.0;
+            MaxDiameter = 720.0;
+            InnerRadiusRatio = 0.34;
+            SlotCount = 8;
+            Deadzone = 0.5;
+        }
+
+        static string ValidHex(IDictionary<string, object> block, string key, string fallback)
+        {
+            object raw;
+            if (block == null || !block.TryGetValue(key, out raw) || !(raw is string)) return fallback;
+            string s = ((string)raw).Trim();
+            if (s.Length != 7 || s[0] != '#') return fallback;
+            for (int i = 1; i < 7; i++)
+            {
+                char c = s[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return fallback;
+            }
+            return s.ToUpperInvariant();
+        }
+
+        static double ClampedNum(IDictionary<string, object> block, string key, double fallback, double lo, double hi)
+        {
+            object raw;
+            if (block == null || !block.TryGetValue(key, out raw) || !MiniJson.IsNumber(raw)) return fallback;
+            double v = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
+            if (v < lo) return lo;
+            if (v > hi) return hi;
+            return v;
+        }
+
+        public static RadialWheelTheme Load(string manifestDir, string stdCatalogPath)
+        {
+            var candidates = new List<string>();
+            if (!string.IsNullOrEmpty(manifestDir))
+            {
+                candidates.Add(Path.Combine(manifestDir, "theme_tokens.json"));
+                candidates.Add(Path.Combine(manifestDir, "core", "theme_tokens.json"));
+            }
+            if (!string.IsNullOrEmpty(stdCatalogPath))
+            {
+                string stdDir = Path.GetDirectoryName(stdCatalogPath);
+                if (!string.IsNullOrEmpty(stdDir))
+                    candidates.Add(Path.Combine(stdDir, "theme_tokens.json"));
+            }
+            IDictionary<string, object> block = null;
+            foreach (var path in candidates)
+            {
+                if (!File.Exists(path)) continue;
+                try
+                {
+                    var doc = MiniJson.Parse(File.ReadAllText(path, System.Text.Encoding.UTF8)) as IDictionary<string, object>;
+                    object rwObj;
+                    if (doc != null && doc.TryGetValue("radialWheel", out rwObj) && rwObj is IDictionary<string, object>)
+                    {
+                        block = (IDictionary<string, object>)rwObj;
+                        break;
+                    }
+                }
+                catch { }
+            }
+            var t = new RadialWheelTheme();
+            if (block == null) return t;
+            t.SectorBackground = ValidHex(block, "sectorBackground", t.SectorBackground);
+            t.SectorAlpha = ClampedNum(block, "sectorAlpha", t.SectorAlpha, 0.0, 1.0);
+            t.SelectedBackground = ValidHex(block, "selectedBackground", t.SelectedBackground);
+            t.SelectedAlpha = ClampedNum(block, "selectedAlpha", t.SelectedAlpha, 0.0, 1.0);
+            t.Border = ValidHex(block, "border", t.Border);
+            t.SelectedBorder = ValidHex(block, "selectedBorder", t.SelectedBorder);
+            t.SelectedBorderWidth = ClampedNum(block, "selectedBorderWidth", t.SelectedBorderWidth, 1.0, 8.0);
+            t.Icon = ValidHex(block, "icon", t.Icon);
+            t.SelectedIcon = ValidHex(block, "selectedIcon", t.SelectedIcon);
+            t.DiameterViewportRatio = ClampedNum(block, "diameterViewportRatio", t.DiameterViewportRatio, 0.2, 0.95);
+            t.MinDiameter = ClampedNum(block, "minDiameter", t.MinDiameter, 120.0, 1200.0);
+            t.MaxDiameter = ClampedNum(block, "maxDiameter", t.MaxDiameter, t.MinDiameter, 2000.0);
+            t.InnerRadiusRatio = ClampedNum(block, "innerRadiusRatio", t.InnerRadiusRatio, 0.1, 0.75);
+            t.SlotCount = (int)Math.Round(ClampedNum(block, "slotCount", t.SlotCount, 2.0, 16.0));
+            t.Deadzone = ClampedNum(block, "deadzone", t.Deadzone, 0.1, 0.95);
+            return t;
+        }
+    }
+
     public sealed class ResolvedManifest
     {
         public string ManifestDir { get; set; }
@@ -232,6 +347,12 @@ namespace Psylaunch
         public List<string> SupportedControllerTypes { get; set; }
         public string ControllerDefaultLayout { get; set; }
         public bool NintendoConfirmEast { get; set; }
+        public RadialWheelTheme RadialWheelTheme { get; set; }
+
+        public ResolvedManifest()
+        {
+            RadialWheelTheme = new RadialWheelTheme();
+        }
 
         public bool CapabilityEnabled(string name)
         {
@@ -1176,6 +1297,9 @@ namespace Psylaunch
                             controlsById[spec.Id] = spec;
                         }
 
+                        object colRaw, defColRaw;
+                        bool isCollapsible = rawSec.TryGetValue("collapsible", out colRaw) && colRaw is bool && (bool)colRaw;
+                        bool isDefaultCollapsed = isCollapsible && rawSec.TryGetValue("defaultCollapsed", out defColRaw) && defColRaw is bool && (bool)defColRaw;
                         sections.Add(new SectionSpec
                         {
                             Id = GetString(rawSec, "id"),
@@ -1183,6 +1307,8 @@ namespace Psylaunch
                             Subtitle = secSub,
                             VisibleWhen = GetDict(rawSec, "visibleWhen"),
                             Controls = controls,
+                            Collapsible = isCollapsible,
+                            DefaultCollapsed = isDefaultCollapsed,
                         });
                     }
                 }
@@ -1281,6 +1407,7 @@ namespace Psylaunch
                 SupportedControllerTypes = supportedControllerTypes,
                 ControllerDefaultLayout = controllerDefaultLayout,
                 NintendoConfirmEast = nintendoConfirmEast,
+                RadialWheelTheme = RadialWheelTheme.Load(root, stdCatalogPath),
             };
         }
 

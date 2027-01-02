@@ -290,7 +290,7 @@ def diff_trees(
             if present_s != expected_s:
                 errors.append(f"Undeclared cross-OS presence drift for section {tid}/{sid}: got {sorted(present_s)}, expected {sorted(expected_s)}")
                 continue
-            for field in ("title", "subtitle", "visible"):
+            for field in ("title", "subtitle", "visible", "collapsible", "defaultCollapsed"):
                 vals = {p: secs_by_os[p][sid].get(field) for p in sorted(present_s)}
                 if not all(_json_eq(vals[p], next(iter(vals.values()))) for p in vals):
                     errors.append(f"tabs[{tid}].sections[{sid}].{field}: mismatch {vals}")

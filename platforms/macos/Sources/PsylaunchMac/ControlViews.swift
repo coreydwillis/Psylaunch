@@ -26,6 +26,7 @@ struct GenericControlDescriptor {
     var presets: [RebindPresetSpec] = []
     var callouts: [String: String] = [:]
     var linkKey: String? = nil
+    var bindingControlId: String? = nil
     var subtitlePreview: SubtitlePreviewSpec? = nil
     var supportedTypes: [String] = []
     var diagramLayout: (() -> String)? = nil
@@ -150,6 +151,144 @@ struct SubtitlePreviewRow: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 120)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct RadialWheelPreviewRow: View {
+    let title: String
+    let linkKey: String?
+    @ObservedObject var vm: LauncherViewModel
+
+    private var wheelEnabled: Bool {
+        guard let key = linkKey, !key.isEmpty else { return true }
+        let raw = (vm.session.getValue(key) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw != "" && raw != "none" && raw != "off"
+    }
+
+    private func drawWeaponIcon(ctx: inout GraphicsContext, idx: Int, cx: Double, cy: Double, r: Double, strokeColor: Color) {
+        var path = Path()
+        let s = r
+        switch idx {
+        case 0: // blade
+            path.move(to: CGPoint(x: cx - s * 0.65, y: cy + s * 0.65))
+            path.addLine(to: CGPoint(x: cx + s * 0.65, y: cy - s * 0.65))
+            path.move(to: CGPoint(x: cx - s * 0.45, y: cy + s * 0.15))
+            path.addLine(to: CGPoint(x: cx - s * 0.15, y: cy + s * 0.45))
+        case 1: // pistol
+            path.move(to: CGPoint(x: cx - s * 0.65, y: cy - s * 0.1))
+            path.addLine(to: CGPoint(x: cx + s * 0.55, y: cy - s * 0.1))
+            path.addLine(to: CGPoint(x: cx + s * 0.55, y: cy + s * 0.18))
+            path.addLine(to: CGPoint(x: cx - s * 0.2, y: cy + s * 0.18))
+            path.addLine(to: CGPoint(x: cx - s * 0.35, y: cy + s * 0.65))
+            path.addLine(to: CGPoint(x: cx - s * 0.6, y: cy + s * 0.65))
+            path.closeSubpath()
+        case 2: // revolver
+            let rr = s * 0.28
+            path.addEllipse(in: CGRect(x: cx - s * 0.05 - rr, y: cy - s * 0.05 - rr, width: rr * 2, height: rr * 2))
+            path.move(to: CGPoint(x: cx + s * 0.23, y: cy - s * 0.12))
+            path.addLine(to: CGPoint(x: cx + s * 0.72, y: cy - s * 0.12))
+            path.move(to: CGPoint(x: cx - s * 0.33, y: cy + s * 0.05))
+            path.addLine(to: CGPoint(x: cx - s * 0.58, y: cy + s * 0.6))
+        case 3: // shotgun
+            path.move(to: CGPoint(x: cx - s * 0.78, y: cy + s * 0.12))
+            path.addLine(to: CGPoint(x: cx + s * 0.75, y: cy - s * 0.18))
+            path.move(to: CGPoint(x: cx - s * 0.75, y: cy + s * 0.3))
+            path.addLine(to: CGPoint(x: cx - s * 0.25, y: cy + s * 0.2))
+            path.move(to: CGPoint(x: cx + s * 0.1, y: cy + s * 0.06))
+            path.addLine(to: CGPoint(x: cx + s * 0.45, y: cy - s * 0.01))
+        case 4: // rifle
+            path.move(to: CGPoint(x: cx - s * 0.78, y: cy + s * 0.2))
+            path.addLine(to: CGPoint(x: cx + s * 0.78, y: cy - s * 0.2))
+            path.move(to: CGPoint(x: cx - s * 0.1, y: cy + s * 0.03))
+            path.addLine(to: CGPoint(x: cx + s * 0.02, y: cy + s * 0.52))
+            path.move(to: CGPoint(x: cx - s * 0.35, y: cy + s * 0.1))
+            path.addLine(to: CGPoint(x: cx - s * 0.48, y: cy + s * 0.48))
+        case 5: // smg
+            path.addRect(CGRect(x: cx - s * 0.55, y: cy - s * 0.22, width: s * 1.1, height: s * 0.34))
+            path.move(to: CGPoint(x: cx - s * 0.2, y: cy + s * 0.12))
+            path.addLine(to: CGPoint(x: cx - s * 0.2, y: cy + s * 0.62))
+            path.move(to: CGPoint(x: cx + s * 0.25, y: cy + s * 0.12))
+            path.addLine(to: CGPoint(x: cx + s * 0.35, y: cy + s * 0.55))
+        case 6: // heavy tube
+            path.addRect(CGRect(x: cx - s * 0.72, y: cy - s * 0.22, width: s * 1.44, height: s * 0.44))
+            path.move(to: CGPoint(x: cx - s * 0.15, y: cy + s * 0.22))
+            path.addLine(to: CGPoint(x: cx - s * 0.22, y: cy + s * 0.62))
+            path.move(to: CGPoint(x: cx + s * 0.25, y: cy + s * 0.22))
+            path.addLine(to: CGPoint(x: cx + s * 0.25, y: cy + s * 0.55))
+        default: // lantern / grenade
+            let rr = s * 0.42
+            path.addEllipse(in: CGRect(x: cx - rr, y: cy + s * 0.12 - rr, width: rr * 2, height: rr * 2))
+            path.move(to: CGPoint(x: cx - s * 0.2, y: cy - s * 0.32))
+            path.addLine(to: CGPoint(x: cx + s * 0.2, y: cy - s * 0.32))
+            path.addLine(to: CGPoint(x: cx + s * 0.15, y: cy - s * 0.58))
+            path.addLine(to: CGPoint(x: cx - s * 0.15, y: cy - s * 0.58))
+            path.closeSubpath()
+        }
+        ctx.stroke(path, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+    }
+
+    var body: some View {
+        let _ = vm.revision
+        let enabled = wheelEnabled
+        let rw = vm.manifest.radialWheelTheme
+        let secBg = colorFromHex(rw.sectorBackground)
+        let selBg = colorFromHex(rw.selectedBackground)
+        let borderColor = colorFromHex(rw.border).opacity(0.9)
+        let selBorderColor = colorFromHex(rw.selectedBorder)
+        let iconColor = colorFromHex(rw.icon).opacity(0.92)
+        let selIconColor = colorFromHex(rw.selectedIcon)
+        VStack(alignment: .leading, spacing: 6) {
+            if !title.isEmpty {
+                Text(title).font(.headline)
+            }
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(secBg.opacity(max(0.94, rw.sectorAlpha)))
+                if !enabled {
+                    Text(vm.ui("ui.radial_preview.off"))
+                        .font(.callout)
+                        .foregroundStyle(colorFromHex(rw.icon).opacity(0.78))
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                } else {
+                    Canvas { ctx, size in
+                        let w = Double(size.width)
+                        let h = Double(size.height)
+                        let cx = w * 0.5
+                        let cy = h * 0.5
+                        let minDim = min(w, h)
+                        let scale = minDim / 300.0
+                        let rawDiam = minDim * (rw.diameterViewportRatio / 0.58) * 0.88
+                        let diam = max(rw.minDiameter * scale, min(rw.maxDiameter * scale, rawDiam))
+                        let outerR = max(44.0, min(minDim * 0.46, diam * 0.5))
+                        let innerR = outerR * rw.innerRadiusRatio
+                        let slotCount = max(2, min(16, rw.slotCount))
+                        let lit = min(1, slotCount - 1)
+                        let step = (2.0 * Double.pi) / Double(slotCount)
+                        let gap = 0.04
+                        let unselFill = secBg.opacity(rw.sectorAlpha)
+                        let selFill = selBg.opacity(rw.selectedAlpha)
+                        for i in 0..<slotCount {
+                            let centerAng = -Double.pi * 0.5 + Double(i) * step
+                            let a0 = centerAng - step * 0.5 + gap
+                            let a1 = centerAng + step * 0.5 - gap
+                            var seg = Path()
+                            seg.addArc(center: CGPoint(x: cx, y: cy), radius: outerR, startAngle: .radians(a0), endAngle: .radians(a1), clockwise: false)
+                            seg.addArc(center: CGPoint(x: cx, y: cy), radius: innerR, startAngle: .radians(a1), endAngle: .radians(a0), clockwise: true)
+                            seg.closeSubpath()
+                            ctx.fill(seg, with: .color(i == lit ? selFill : unselFill))
+                            ctx.stroke(seg, with: .color(i == lit ? selBorderColor : borderColor), lineWidth: i == lit ? rw.selectedBorderWidth : 1.0)
+                            let midR = (outerR + innerR) * 0.5
+                            let ix = cx + cos(centerAng) * midR
+                            let iy = cy + sin(centerAng) * midR
+                            drawWeaponIcon(ctx: &ctx, idx: i % 8, cx: ix, cy: iy, r: min(14.0, (outerR - innerR) * 0.24), strokeColor: i == lit ? selIconColor : iconColor)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 210, maxHeight: 210)
         }
         .padding(.vertical, 2)
     }
@@ -350,6 +489,8 @@ struct GenericControlRow: View {
             }
         case "subtitle_preview":
             SubtitlePreviewRow(title: desc.title, spec: desc.subtitlePreview, vm: vm)
+        case "radial_wheel_preview":
+            RadialWheelPreviewRow(title: desc.title, linkKey: desc.bindingControlId ?? desc.linkKey, vm: vm)
         case "action_row":
             LabeledContent {
                 Button(desc.buttonLabel.isEmpty ? desc.title : desc.buttonLabel) {
@@ -575,7 +716,13 @@ private final class RebindCaptureController: ObservableObject {
     private var keyMonitor: Any? = nil
     private var padTimer: Timer? = nil
 
-    func start(slot: String, onCapture: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+    func start(
+        slot: String,
+        style: String,
+        nintendoConfirmEast: Bool,
+        onCapture: @escaping (String) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
         stop()
         let isGamepad = (slot == "gamepad")
         let mask: NSEvent.EventTypeMask = isGamepad
@@ -625,15 +772,22 @@ private final class RebindCaptureController: ObservableObject {
             return event
         }
 
-        if isGamepad {
-            let initialPressed = Self.currentPressedPadButtons()
-            padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard self != nil else { return }
-                    let nowPressed = Self.currentPressedPadButtons()
-                    if let newlyPressed = nowPressed.first(where: { !initialPressed.contains($0) }) {
-                        onCapture(newlyPressed)
+        var held = Set(Self.currentPressedPadButtons())
+        padTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard self != nil else { return }
+                let nowPressed = Self.currentPressedPadButtons()
+                let nowSet = Set(nowPressed)
+                held.formIntersection(nowSet)
+                if let newlyPressed = nowPressed.first(where: { !held.contains($0) }) {
+                    held = nowSet
+                    if !isGamepad {
+                        if ControllerNavProcessor.isCancelInput(newlyPressed, style: style, nintendoConfirmEast: nintendoConfirmEast) {
+                            onCancel()
+                        }
+                        return
                     }
+                    onCapture(newlyPressed)
                 }
             }
         }
@@ -735,6 +889,8 @@ struct RebindSheetView: View {
         statusText = vm.ui("ui.rebind.press_prompt")
         captureController.start(
             slot: slot,
+            style: vm.session.activePromptStyle(),
+            nintendoConfirmEast: vm.manifest.nintendoConfirmEast,
             onCapture: { input in
                 commitBinding(action: action, input: input)
             },
@@ -746,9 +902,12 @@ struct RebindSheetView: View {
     }
 
     private func stopCapture() {
-        vm.isCapturingRebind = false
         captureController.stop()
         capturingKey = nil
+        if vm.isCapturingRebind {
+            vm.syncControllerAfterCapture()
+        }
+        vm.isCapturingRebind = false
     }
 
     var body: some View {
@@ -764,6 +923,8 @@ struct RebindSheetView: View {
                 Text(statusText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !desc.presets.isEmpty {
                 HStack(spacing: 8) {
@@ -787,6 +948,8 @@ struct RebindSheetView: View {
                         ForEach(actionsToShow, id: \.id) { item in
                             HStack(spacing: 8) {
                                 Text(item.label)
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 if item.allowedDevices.contains(where: { $0 == "keyboard" || $0 == "mouse" || $0 == "wheel" }) {
                                     let curKb = bindings[item.id]?["keyboard"] ?? ""

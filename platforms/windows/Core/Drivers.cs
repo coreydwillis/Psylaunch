@@ -1298,9 +1298,16 @@ namespace Psylaunch
                         }
                         else if (drv == "ini")
                         {
-                            var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
-                            ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), kv.Value, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
-                            touchedIni.Add(ini.FilePath);
+                            try
+                            {
+                                var ini = IniFor(StrProp(ctrl.Bind, "file"), StrProp(ctrl.Bind, "base", "game_dir"));
+                                ini.SetTyped(StrProp(ctrl.Bind, "section"), StrProp(ctrl.Bind, "key"), kv.Value, StrProp(ctrl.Bind, "format", "string"), ScaleProp(ctrl.Bind), BoolProp(ctrl.Bind, "invert"));
+                                touchedIni.Add(ini.FilePath);
+                            }
+                            catch (IOException) { hadSettingError = true; }
+                            catch (UnauthorizedAccessException) { hadSettingError = true; }
+                            catch (ArgumentException) { hadSettingError = true; }
+                            catch (ManifestException) { hadSettingError = true; }
                         }
                         else if (drv == "registry")
                         {
@@ -1325,9 +1332,27 @@ namespace Psylaunch
                     }
                 }
             }
-            if (touchedJson) JsonStore.Save();
-            if (touchedReg) RegistryStore.Save();
-            foreach (string p in touchedIni) _iniDrivers[p].Save();
+            if (touchedJson)
+            {
+                try { JsonStore.Save(); }
+                catch (IOException) { hadSettingError = true; }
+                catch (UnauthorizedAccessException) { hadSettingError = true; }
+                catch (ManifestException) { hadSettingError = true; }
+            }
+            if (touchedReg)
+            {
+                try { RegistryStore.Save(); }
+                catch (IOException) { hadSettingError = true; }
+                catch (UnauthorizedAccessException) { hadSettingError = true; }
+                catch (ManifestException) { hadSettingError = true; }
+            }
+            foreach (string p in touchedIni)
+            {
+                try { _iniDrivers[p].Save(); }
+                catch (IOException) { hadSettingError = true; }
+                catch (UnauthorizedAccessException) { hadSettingError = true; }
+                catch (ManifestException) { hadSettingError = true; }
+            }
 
             string rawGd = StrProp(res.Result, "gameDir", null);
             if (!string.IsNullOrEmpty(rawGd) && string.IsNullOrEmpty(State.GameDir) && Directory.Exists(rawGd))
@@ -1337,7 +1362,9 @@ namespace Psylaunch
                 State.SetGameDir(GameDir, false);
             }
             if (hadSettingError) return false;
-            State.SetLegacyConfigImported(true, true);
+            try { State.SetLegacyConfigImported(true, true); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
             LegacyConfigImportedThisSession = true;
             LegacyImportMessage = StrProp(res.Result, "message", "");
             return true;

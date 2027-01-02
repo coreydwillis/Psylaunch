@@ -2452,6 +2452,47 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertFalse(hklm_sess.launcher_state.legacy_config_imported)
             self.assertFalse(hklm_sess.legacy_config_imported_this_session)
 
+            # Unwritable INI file during legacy import must not abort startup or mark import complete
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                ro_docs = base / "ro_docs"
+                ro_docs.mkdir()
+                ro_ini = ro_docs / "demo.ini"
+                ro_ini.write_text("[User]\nName=Locked\n", encoding="utf-8")
+                os.chmod(ro_ini, 0o444)
+                os.chmod(ro_docs, 0o555)
+                ro_adapter = base / "ro_ini_adapter.py"
+                ro_adapter.write_text(
+                    "import json, sys\n"
+                    "req = json.loads(sys.stdin.read())\n"
+                    "if req.get('hook') == 'import_legacy_config':\n"
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'settings': {'doc_name': 'Updated'}}}))\n"
+                    "else:\n"
+                    "    print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {}}))\n",
+                    encoding="utf-8",
+                )
+                ro_runner = GameAdapterRunner(
+                    [sys.executable, str(ro_adapter)],
+                    manifest_dir=base,
+                    platform="linux",
+                    environment="native",
+                    supported_hooks=frozenset({"import_legacy_config"}),
+                )
+                ro_data = base / "ro_data"
+                ro_data.mkdir()
+                try:
+                    ro_sess = RuntimeSession(
+                        m2,
+                        ro_data,
+                        inst_steam,
+                        user_dirs={"documents": ro_docs, "saved_games": saves_dir},
+                        adapter_runner=ro_runner,
+                    )
+                    self.assertFalse(ro_sess.launcher_state.legacy_config_imported)
+                    self.assertFalse(ro_sess.legacy_config_imported_this_session)
+                finally:
+                    os.chmod(ro_docs, 0o755)
+                    os.chmod(ro_ini, 0o644)
+
 
 if __name__ == "__main__":
     unittest.main()

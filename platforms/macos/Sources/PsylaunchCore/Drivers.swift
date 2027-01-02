@@ -953,17 +953,21 @@ public final class RuntimeSession {
                     } else if drv == "ini",
                               let file = bind["file"] as? String,
                               let section = bind["section"] as? String,
-                              let ik = bind["key"] as? String,
-                              let ini = try? iniFor(file, base: (bind["base"] as? String) ?? "game_dir") {
-                        ini.setTyped(
-                            section: section,
-                            key: ik,
-                            value: v,
-                            format: (bind["format"] as? String) ?? "string",
-                            scale: JsonValues.asNumber(bind["scale"]) ?? 1.0,
-                            invert: JsonValues.asBool(bind["invert"]) == true
-                        )
-                        touchedIni.insert(ini.url)
+                              let ik = bind["key"] as? String {
+                        do {
+                            let ini = try iniFor(file, base: (bind["base"] as? String) ?? "game_dir")
+                            ini.setTyped(
+                                section: section,
+                                key: ik,
+                                value: v,
+                                format: (bind["format"] as? String) ?? "string",
+                                scale: JsonValues.asNumber(bind["scale"]) ?? 1.0,
+                                invert: JsonValues.asBool(bind["invert"]) == true
+                            )
+                            touchedIni.insert(ini.url)
+                        } catch {
+                            hadSettingError = true
+                        }
                     } else if drv == "registry",
                               let rk = bind["key"] as? String,
                               let rv = bind["value"] as? String {
@@ -989,9 +993,17 @@ public final class RuntimeSession {
                 }
             }
         }
-        if touchedJson { try? jsonStore.save() }
-        if touchedReg { try? registryStore.save() }
-        for u in touchedIni { try? iniDrivers[u]?.save() }
+        if touchedJson {
+            do { try jsonStore.save() } catch { hadSettingError = true }
+        }
+        if touchedReg {
+            do { try registryStore.save() } catch { hadSettingError = true }
+        }
+        for u in touchedIni {
+            if let drv = iniDrivers[u] {
+                do { try drv.save() } catch { hadSettingError = true }
+            }
+        }
         if let rawGd = dict["gameDir"] as? String, !rawGd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, launcherState.gameDir.isEmpty {
             let gdURL = URL(fileURLWithPath: rawGd.trimmingCharacters(in: .whitespacesAndNewlines), isDirectory: true)
             var isDir: ObjCBool = false

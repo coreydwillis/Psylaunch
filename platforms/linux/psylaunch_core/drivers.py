@@ -1112,16 +1112,19 @@ class RuntimeSession:
                         self.json_store.set(f"launch_plan.{ctrl.id}", val, ephemeral=False)
                         touched_json = True
                     elif drv == "ini":
-                        ini = self._ini_for(str(bind["file"]), base=str(bind.get("base") or "game_dir"))
-                        ini.set_typed(
-                            str(bind["section"]),
-                            str(bind["key"]),
-                            val,
-                            fmt=str(bind.get("format") or "string"),
-                            scale=float(bind.get("scale") or 1.0),
-                            invert=bool(bind.get("invert", False)),
-                        )
-                        touched_ini.add(ini.path)
+                        try:
+                            ini = self._ini_for(str(bind["file"]), base=str(bind.get("base") or "game_dir"))
+                            ini.set_typed(
+                                str(bind["section"]),
+                                str(bind["key"]),
+                                val,
+                                fmt=str(bind.get("format") or "string"),
+                                scale=float(bind.get("scale") or 1.0),
+                                invert=bool(bind.get("invert", False)),
+                            )
+                            touched_ini.add(ini.path)
+                        except (OSError, ValueError, ManifestError):
+                            had_setting_error = True
                     elif drv == "registry":
                         try:
                             self.registry_store.set_typed(
@@ -1141,11 +1144,20 @@ class RuntimeSession:
                     self.json_store.set(key, val, ephemeral=False)
                     touched_json = True
         if touched_json:
-            self.json_store.save()
+            try:
+                self.json_store.save()
+            except (OSError, ManifestError):
+                had_setting_error = True
         if touched_reg:
-            self.registry_store.save()
+            try:
+                self.registry_store.save()
+            except (OSError, ManifestError):
+                had_setting_error = True
         for path in touched_ini:
-            self._ini_drivers[path].save()
+            try:
+                self._ini_drivers[path].save()
+            except (OSError, ManifestError):
+                had_setting_error = True
         raw_gd = res.result.get("gameDir")
         if isinstance(raw_gd, str) and raw_gd.strip() and not self.launcher_state.game_dir:
             gd_path = Path(raw_gd.strip())
@@ -1155,7 +1167,10 @@ class RuntimeSession:
                 self.launcher_state.set_game_dir(str(self.game_dir), save=False)
         if had_setting_error:
             return False
-        self.launcher_state.set_legacy_config_imported(True, save=True)
+        try:
+            self.launcher_state.set_legacy_config_imported(True, save=True)
+        except OSError:
+            return False
         self.legacy_config_imported_this_session = True
         msg = res.result.get("message")
         self.legacy_import_message = str(msg) if isinstance(msg, str) and msg.strip() else ""

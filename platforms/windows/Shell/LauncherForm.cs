@@ -1389,7 +1389,15 @@ namespace Psylaunch.Shell
             string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
             long pv = (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj)) ? Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture)) : 1L;
             var hostProbe = (mp.TryGetValue("hostProbe", out hpObj)) ? hpObj as IDictionary<string, object> : null;
-            bool hasProbeHook = _manifest.AdapterHooks != null && _manifest.AdapterHooks.Contains("probe_host") && _runner != null;
+            bool hasProbeHook = false;
+            object hooksObj;
+            if (_runner != null && _manifest.Adapter != null && _manifest.Adapter.TryGetValue("hooks", out hooksObj) && hooksObj is IList<object>)
+            {
+                foreach (object h in (IList<object>)hooksObj)
+                {
+                    if (h is string && (string)h == "probe_host") { hasProbeHook = true; break; }
+                }
+            }
             var runner = _runner;
             string gameDir = EffectiveGameDir();
             string dataDir = _session.DataDir;

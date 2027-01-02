@@ -1162,7 +1162,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         game_id = str(mp.get("psynetGameId") or "").strip()
         pv = int(mp.get("protocolVersion") or 1)
         host_probe = mp.get("hostProbe") if isinstance(mp.get("hostProbe"), dict) else None
-        has_probe_hook = "probe_host" in (self.manifest.adapter_hooks or ()) and self.runner is not None
+        raw_hooks = self.manifest.adapter.get("hooks") if isinstance(self.manifest.adapter, dict) else None
+        has_probe_hook = isinstance(raw_hooks, list) and "probe_host" in raw_hooks and self.runner is not None
         runner = self.runner
         game_dir = str(self.session.game_dir)
         data_dir = str(self.session.data_dir)

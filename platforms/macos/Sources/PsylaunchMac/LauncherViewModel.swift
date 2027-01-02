@@ -1779,7 +1779,7 @@ final class LauncherViewModel: ObservableObject {
             return existing
         }
         let fmt = (lan["format"] as? String) ?? "version_last"
-        let ttl = JsonValues.asDouble(lan["ttlSeconds"]) ?? 6.0
+        let ttl = JsonValues.asNumber(lan["ttlSeconds"]) ?? 6.0
         let pv = JsonValues.asInt(mp["protocolVersion"]) ?? 1
         let scanner = LanBeaconScanner(port: port, prefix: prefix, format: fmt, ttlSeconds: ttl, protocolVersion: pv)
         _ = scanner.start()
@@ -2144,7 +2144,8 @@ final class LauncherViewModel: ObservableObject {
         let gameId = ((mp["psynetGameId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let pv = JsonValues.asInt(mp["protocolVersion"]) ?? 1
         let hostProbe = mp["hostProbe"] as? [String: Any]
-        let hasProbeHook = manifest.adapterHooks.contains("probe_host") && adapterRunner != nil
+        let rawHooks = (manifest.adapter?["hooks"] as? [String]) ?? []
+        let hasProbeHook = rawHooks.contains("probe_host") && adapterRunner != nil
         let runner = adapterRunner
         let gameDirPath = effectiveGameDir.path
         let dataDirPath = session.dataDir.path

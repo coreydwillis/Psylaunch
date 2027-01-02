@@ -417,7 +417,7 @@ class JsonSchemaTests(unittest.TestCase):
             "injectSdlGamecontrollerConfig": True,
             "sdlSwapAbxySetting": "vsync",
         }
-        good["adapter"]["hooks"].append("probe_host")
+        good["adapter"].setdefault("hooks", []).append("probe_host")
         for tab in good["tabs"]:
             if tab.get("kind") == "hosting":
                 tab["kind"] = "multiplayer"

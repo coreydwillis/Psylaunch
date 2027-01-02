@@ -1170,7 +1170,7 @@ class LinuxShellTests(unittest.TestCase):
 
                     # checkHostPort blocks multiplayer_host when port is bound
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy_sock:
-                        busy_sock.bind(("0.0.0.0", 0))
+                        busy_sock.bind(("127.0.0.1", 0))
                         busy_port = int(busy_sock.getsockname()[1])
                         session.set_hosting_port(busy_port)
                         win._start_game(launch_mode="multiplayer_host")

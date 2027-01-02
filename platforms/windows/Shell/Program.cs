@@ -40,33 +40,11 @@ namespace Psylaunch.Shell
             };
         }
 
-        static bool WriteHeadlessSessionIfNeeded(RuntimeSession session, string launchMode, IDictionary<string, object> invite)
+        static bool WriteHeadlessSessionIfNeeded(RuntimeSession session, string launchMode, IDictionary<string, object> invite, bool isDemo = false)
         {
-            object mpObj;
-            var mp = session.Manifest.Capabilities != null && session.Manifest.Capabilities.TryGetValue("multiplayer", out mpObj)
-                ? mpObj as IDictionary<string, object> : null;
-            object enObj;
-            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj) return false;
-            if (launchMode != "multiplayer_host" && launchMode != "multiplayer_join") return false;
-            object gidObj, pidObj, pvObj;
-            string fallbackPid = (session.Manifest.Product != null && session.Manifest.Product.TryGetValue("id", out pidObj) && pidObj is string) ? (string)pidObj : "psylaunch";
-            string gameId = mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string ? (string)gidObj : fallbackPid;
-            long proto = mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj)
-                ? Convert.ToInt64(pvObj, CultureInfo.InvariantCulture) : 1L;
-            var doc = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                { "gameId", gameId },
-                { "protocolVersion", proto },
-                { "role", launchMode == "multiplayer_host" ? "host" : "join" },
-                { "createdAtUnix", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds },
-            };
-            if (invite != null)
-            {
-                object sv, cd, fp;
-                if (invite.TryGetValue("server", out sv) && sv is string && ((string)sv).Length > 0) doc["server"] = sv;
-                if (invite.TryGetValue("code", out cd) && cd is string && ((string)cd).Length > 0) doc["roomCode"] = cd;
-                if (invite.TryGetValue("fingerprint", out fp) && fp is string && ((string)fp).Length > 0) doc["fingerprint"] = fp;
-            }
+            if (isDemo) return false;
+            var doc = session.BuildLaunchSessionPayload(launchMode, invite);
+            if (doc == null) return false;
             PsyNetFiles.WriteSession(session.DataDir, doc);
             return true;
         }
@@ -172,7 +150,7 @@ namespace Psylaunch.Shell
                 if (!plan.Env.ContainsKey("PSYNET_STATUS_PATH"))
                     psi.EnvironmentVariables["PSYNET_STATUS_PATH"] = Path.Combine(session.DataDir, PsyNetFiles.StatusFilename);
                 foreach (var kv in plan.SecretEnv) psi.EnvironmentVariables[kv.Key] = kv.Value;
-                wroteSession = WriteHeadlessSessionIfNeeded(session, launchMode, invite);
+                wroteSession = WriteHeadlessSessionIfNeeded(session, launchMode, invite, isDemo);
                 var sw = Stopwatch.StartNew();
                 using (var proc = Process.Start(psi))
                 {

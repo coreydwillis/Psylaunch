@@ -2255,6 +2255,8 @@ final class GoldenContractTests: XCTestCase {
         let goodPlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>TestBin</string></dict></plist>"
         try Data(goodPlist.utf8).write(to: plistURL)
         XCTAssertEqual(RuntimeSession.resolveMacOSBundleExecutable(appURL)?.standardizedFileURL.path, binURL.standardizedFileURL.path)
+        try Data("<plist><broken".utf8).write(to: plistURL)
+        XCTAssertNil(RuntimeSession.resolveMacOSBundleExecutable(appURL))
         try Data("#!/bin/sh\n".utf8).write(to: macOSDir.appendingPathComponent("OtherBin"))
         let badPlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>../../bad</string></dict></plist>"
         try Data(badPlist.utf8).write(to: plistURL)
@@ -2336,11 +2338,24 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(lockFd, 0)
         XCTAssertEqual(RunningGameTracker.tryAcquirePlayInstanceLock(dataDir: dataDir), -1)
         RunningGameTracker.releasePlayInstanceLock(lockFd)
-        let myPid = ProcessInfo.processInfo.processIdentifier
-        RunningGameTracker.recordGameStarted(dataDir: dataDir, pid: myPid, exePath: binURL.path, bundleId: "com.example.test")
+        let sleepProc = Process()
+        sleepProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleepProc.arguments = ["10"]
+        try sleepProc.run()
+        defer {
+            if sleepProc.isRunning {
+                sleepProc.terminate()
+                sleepProc.waitUntilExit()
+            }
+        }
+        let sleepPid = sleepProc.processIdentifier
+        RunningGameTracker.recordGameStarted(dataDir: dataDir, pid: sleepPid, exePath: "/bin/sleep", bundleId: "com.example.test")
         XCTAssertEqual(RunningGameTracker.readRecordedBundleId(dataDir: dataDir), "com.example.test")
-        XCTAssertTrue(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: true, minScanIntervalSeconds: 0))
-        RunningGameTracker.clearGameRecord(dataDir: dataDir, pid: myPid)
+        XCTAssertFalse(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: true, minScanIntervalSeconds: 0))
+        XCTAssertTrue(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: false, minScanIntervalSeconds: 0))
+        RunningGameTracker.recordGameStarted(dataDir: dataDir, pid: sleepPid, exePath: binURL.path, bundleId: "com.example.other")
+        XCTAssertFalse(RunningGameTracker.isGameRunningExternally(dataDir: dataDir, gameDir: gameDir, manifest: recompManifest, isDemo: false, minScanIntervalSeconds: 0))
+        RunningGameTracker.clearGameRecord(dataDir: dataDir, pid: sleepPid)
         XCTAssertEqual(RunningGameTracker.readRecordedBundleId(dataDir: dataDir), "")
     }
 }

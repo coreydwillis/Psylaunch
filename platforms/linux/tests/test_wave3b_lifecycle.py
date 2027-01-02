@@ -112,6 +112,37 @@ class TestWave3BLifecycle(unittest.TestCase):
                 alive = False
             self.assertFalse(alive, f"grandchild PID {gc_pid} survived terminate_process_tree")
 
+    def test_terminate_process_tree_kills_grandchild_after_root_exit(self) -> None:
+        if os.name != "posix":
+            self.skipTest("POSIX process group test")
+        with tempfile.TemporaryDirectory() as td:
+            pid_file = Path(td) / "grandchild.pid"
+            script = (
+                "import subprocess, sys; from pathlib import Path; "
+                f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], stdout=sys.stdout); "
+                f"Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')"
+            )
+            proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, start_new_session=True)
+            deadline = time.monotonic() + 5.0
+            while (not pid_file.exists() or proc.poll() is None) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(pid_file.exists(), "grandchild did not start")
+            self.assertIsNotNone(proc.poll(), "root process did not exit first")
+            gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                terminate_process_tree(proc, grace_sec=0.2)
+                time.sleep(0.1)
+                alive = True
+                try:
+                    os.kill(gc_pid, 0)
+                except OSError:
+                    alive = False
+                self.assertFalse(alive, f"grandchild PID {gc_pid} survived terminate_process_tree after root exit")
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                proc.wait(timeout=5.0)
+
     def test_resolve_macos_bundle_executable(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -138,6 +169,10 @@ class TestWave3BLifecycle(unittest.TestCase):
                 '</dict></plist>',
                 encoding="utf-8",
             )
+            self.assertIsNone(resolve_macos_bundle_executable(app))
+
+            # Malformed existing plist rejected even with a single binary.
+            plist.write_text("<plist><broken", encoding="utf-8")
             self.assertIsNone(resolve_macos_bundle_executable(app))
 
             # Missing plist falls back to the single executable in Contents/MacOS.
@@ -348,7 +383,8 @@ class TestWave3BLifecycle(unittest.TestCase):
             run_fh = acquire_running_game_lock(dd)
             self.assertIsNotNone(run_fh)
             try:
-                self.assertTrue(is_game_running_externally(dd, gd, manifest, is_demo=True, min_scan_interval_sec=0))
+                self.assertFalse(is_game_running_externally(dd, gd, manifest, is_demo=True, min_scan_interval_sec=0))
+                self.assertTrue(is_game_running_externally(dd, gd, manifest, is_demo=False, min_scan_interval_sec=0))
             finally:
                 run_fh.close()
 

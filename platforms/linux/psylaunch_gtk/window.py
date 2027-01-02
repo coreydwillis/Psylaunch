@@ -2318,7 +2318,15 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                 return
         self._launch_state = "starting"
         self._refresh_all()
-        run_lock = acquire_running_game_lock(self.session.data_dir)
+        run_lock = None if (self._is_demo or self._is_headless) else acquire_running_game_lock(self.session.data_dir)
+        if not self._is_demo and not self._is_headless and os.name == "posix" and run_lock is None:
+            if wrote_session:
+                self._delete_launch_session_quietly()
+            self._launch_state = "idle"
+            self._active_launch_mode = "default"
+            self._set_status(self.ui["ui.launch.already_running"])
+            self._refresh_all()
+            return
         pass_fds = (run_lock.fileno(),) if run_lock is not None else ()
         started_at = time.monotonic()
         try:

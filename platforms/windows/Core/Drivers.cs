@@ -2800,6 +2800,8 @@ namespace Psylaunch
             bool isDemo = false,
             double minScanIntervalSeconds = 2.5)
         {
+            if (isDemo)
+                return false;
             if (!string.IsNullOrEmpty(dataDir) && IsRecordProcessAlive(dataDir))
                 return true;
 

@@ -387,25 +387,38 @@ namespace Psylaunch
             string plistPath = Path.Combine(bundlePath, "Contents", "Info.plist");
             if (File.Exists(plistPath))
             {
+                string plistText;
                 try
                 {
-                    string plistText = File.ReadAllText(plistPath, Encoding.UTF8);
-                    var m = System.Text.RegularExpressions.Regex.Match(
-                        plistText,
-                        @"<key>\s*CFBundleExecutable\s*</key>\s*<string>\s*([^<]+?)\s*</string>",
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                    if (m.Success)
+                    plistText = File.ReadAllText(plistPath, Encoding.UTF8);
+                }
+                catch { return null; }
+                if (plistText.IndexOf("<dict", StringComparison.OrdinalIgnoreCase) < 0 ||
+                    plistText.IndexOf("</dict>", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return null;
+                }
+                var m = System.Text.RegularExpressions.Regex.Match(
+                    plistText,
+                    @"<key>\s*CFBundleExecutable\s*</key>\s*<string>\s*([^<]*?)\s*</string>",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    string exeName = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+                    if (exeName.Length > 0)
                     {
-                        string exeName = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
-                        if (exeName.Length > 0)
-                        {
-                            if (!IsSafeBundleExeName(exeName)) return null;
-                            string cand = Path.Combine(macosDir, exeName);
-                            return File.Exists(cand) ? cand : null;
-                        }
+                        if (!IsSafeBundleExeName(exeName)) return null;
+                        string cand = Path.Combine(macosDir, exeName);
+                        return File.Exists(cand) ? cand : null;
                     }
                 }
-                catch { }
+                else if (System.Text.RegularExpressions.Regex.IsMatch(
+                    plistText,
+                    @"<key>\s*CFBundleExecutable\s*</key>",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                {
+                    return null;
+                }
             }
             string stem = Path.GetFileNameWithoutExtension(bundlePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (IsSafeBundleExeName(stem))

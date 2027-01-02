@@ -2826,6 +2826,8 @@ namespace PsylaunchTests
                 File.WriteAllText(plistPath, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>SampleBin</string></dict></plist>", Encoding.UTF8);
                 string resolvedBundle = GameAdapterRunner.ResolveMacOSBundleExecutable(appDir);
                 Assert(!string.IsNullOrEmpty(resolvedBundle) && string.Equals(Path.GetFullPath(resolvedBundle), Path.GetFullPath(bundleExe), StringComparison.OrdinalIgnoreCase), "Valid bundle exe failed to resolve");
+                File.WriteAllText(plistPath, "<plist><broken", Encoding.UTF8);
+                Assert(string.IsNullOrEmpty(GameAdapterRunner.ResolveMacOSBundleExecutable(appDir)), "Malformed plist must be rejected");
                 File.WriteAllText(Path.Combine(macosDir, "OtherBin"), "bin", Encoding.UTF8);
                 File.WriteAllText(plistPath, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>../../bad</string></dict></plist>", Encoding.UTF8);
                 Assert(string.IsNullOrEmpty(GameAdapterRunner.ResolveMacOSBundleExecutable(appDir)), "Traversal bundle exe must be rejected");
@@ -2891,9 +2893,12 @@ namespace PsylaunchTests
                 }
                 int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
                 RunningGameTracker.RecordGameStarted(dataDir, selfPid, System.Diagnostics.Process.GetCurrentProcess().ProcessName + ".exe");
-                Assert(RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, true, 0), "Expected live recorded PID to report running");
+                Assert(!RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, true, 0), "Expected demo mode to skip running-game detection");
+                Assert(RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, false, 0), "Expected live recorded PID to report running");
+                RunningGameTracker.RecordGameStarted(dataDir, selfPid, "NonMatchingGameExe.exe");
+                Assert(!RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, false, 0), "Expected mismatched exe to report idle");
                 RunningGameTracker.ClearGameRecord(dataDir, selfPid);
-                Assert(!RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, true, 0), "Expected cleared record to report idle");
+                Assert(!RunningGameTracker.IsGameRunningExternally(dataDir, gameDir, manifest, null, false, 0), "Expected cleared record to report idle");
 
                 // 8. SetupConfig, SetupCliArgs, ValidatePayloadEntryPath, ComputeDroppedFiles (#70).
                 string cfgJson = MiniJson.Write(new Dictionary<string, object>(StringComparer.Ordinal)

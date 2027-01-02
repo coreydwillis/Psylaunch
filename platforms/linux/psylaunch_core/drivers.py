@@ -48,15 +48,16 @@ def resolve_macos_bundle_executable(bundle_path: Path | str) -> Path | None:
         try:
             with plist_path.open("rb") as fh:
                 info = plistlib.load(fh)
-            if isinstance(info, dict):
-                exe_name = str(info.get("CFBundleExecutable") or "").strip()
-                if exe_name:
-                    if not _is_safe_bundle_exe_name(exe_name):
-                        return None
-                    cand = macos_dir / exe_name
-                    return cand if cand.is_file() else None
         except Exception:
-            pass
+            return None
+        if not isinstance(info, dict):
+            return None
+        exe_name = str(info.get("CFBundleExecutable") or "").strip()
+        if exe_name:
+            if not _is_safe_bundle_exe_name(exe_name):
+                return None
+            cand = macos_dir / exe_name
+            return cand if cand.is_file() else None
     stem = p.stem
     if _is_safe_bundle_exe_name(stem):
         stem_cand = macos_dir / stem
@@ -2339,6 +2340,9 @@ def is_game_running_externally(
 ) -> bool:
     """Detect whether the game is running across launcher sessions (flock + throttled /proc + adapter hook)."""
     import time
+
+    if is_demo:
+        return False
 
     dd = Path(data_dir)
     if _is_running_lock_held(dd):

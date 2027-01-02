@@ -117,6 +117,8 @@ namespace Psylaunch.Setup
 
             if (cli.Silent && (cli.Install || cli.Uninstall))
             {
+                if (!SetupInstaller.CanWrite(dir) && !SetupInstaller.IsElevated())
+                    return TryRunElevated(args, true);
                 string logPath = Path.Combine(Path.GetTempPath(), Path.ChangeExtension(cfg.SetupFileName, ".log"));
                 using (var w = new StreamWriter(logPath, false, new UTF8Encoding(true)))
                 {
@@ -150,10 +152,7 @@ namespace Psylaunch.Setup
                 if (MessageBox.Show(null, confirmBody, title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                     return 0;
                 if (!SetupInstaller.CanWrite(dir) && !SetupInstaller.IsElevated())
-                {
-                    TryRunElevated(args);
-                    return 0;
-                }
+                    return TryRunElevated(args, false);
                 try
                 {
                     new SetupInstaller(cfg, null).Uninstall(dir);
@@ -169,10 +168,7 @@ namespace Psylaunch.Setup
             }
 
             if (cli.Install && !SetupInstaller.CanWrite(dir) && !SetupInstaller.IsElevated())
-            {
-                TryRunElevated(args);
-                return 0;
-            }
+                return TryRunElevated(args, false);
 
             using (var form = new SetupForm(cfg, dir))
             {
@@ -245,19 +241,28 @@ namespace Psylaunch.Setup
             catch (Exception) { }
         }
 
-        static void TryRunElevated(string[] args)
+        static int TryRunElevated(string[] args, bool waitForExit)
         {
             var quoted = new List<string>();
             for (int i = 0; i < args.Length; i++) quoted.Add(Quote(args[i]));
             try
             {
-                Process.Start(new ProcessStartInfo(Application.ExecutablePath, string.Join(" ", quoted.ToArray()))
+                using (Process proc = Process.Start(new ProcessStartInfo(Application.ExecutablePath, string.Join(" ", quoted.ToArray()))
                 {
                     Verb = "runas",
                     UseShellExecute = true,
-                });
+                }))
+                {
+                    if (proc == null) return 1;
+                    if (waitForExit)
+                    {
+                        proc.WaitForExit();
+                        return proc.ExitCode;
+                    }
+                    return 0;
+                }
             }
-            catch (Win32Exception) { }
+            catch (Win32Exception) { return 1; }
         }
 
         static void WaitFor(int pid)

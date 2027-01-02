@@ -102,22 +102,10 @@ func inviteToPayload(_ inv: PsyNetInvite?) -> [String: Any]? {
     ]
 }
 
-func writeHeadlessSessionIfNeeded(session: RuntimeSession, launchMode: String, invite: [String: Any]?) throws -> Bool {
-    guard let mp = session.manifest.capabilities["multiplayer"] as? [String: Any],
-          JsonValues.asBool(mp["enabled"]) == true,
-          launchMode == "multiplayer_host" || launchMode == "multiplayer_join" else {
+func writeHeadlessSessionIfNeeded(session: RuntimeSession, launchMode: String, invite: [String: Any]?, isDemo: Bool = false) throws -> Bool {
+    if isDemo { return false }
+    guard let doc = session.buildLaunchSessionPayload(launchMode: launchMode, invite: invite) else {
         return false
-    }
-    var doc: [String: Any] = [
-        "gameId": (mp["psynetGameId"] as? String) ?? ((session.manifest.product["id"] as? String) ?? "psylaunch"),
-        "protocolVersion": JsonValues.asInt(mp["protocolVersion"]) ?? 1,
-        "role": launchMode == "multiplayer_host" ? "host" : "join",
-        "createdAtUnix": Int64(Date().timeIntervalSince1970),
-    ]
-    if let invite {
-        if let sv = invite["server"] as? String, !sv.isEmpty { doc["server"] = sv }
-        if let cd = invite["code"] as? String, !cd.isEmpty { doc["roomCode"] = cd }
-        if let fp = invite["fingerprint"] as? String, !fp.isEmpty { doc["fingerprint"] = fp }
     }
     try PsyNetFiles.writeSession(dataDir: session.dataDir, session: doc)
     return true
@@ -249,7 +237,7 @@ func runHeadlessPlay(
     }
     for (k, v) in plan.secretEnv { env[k] = v }
     proc.environment = env
-    wroteSession = try writeHeadlessSessionIfNeeded(session: session, launchMode: launchMode, invite: invite)
+    wroteSession = try writeHeadlessSessionIfNeeded(session: session, launchMode: launchMode, invite: invite, isDemo: isDemo)
     let startedAt = Date()
     try proc.run()
     let bundleId = ((session.manifest.capabilities["recomp"] as? [String: Any])?["bundleId"] as? String) ?? ""

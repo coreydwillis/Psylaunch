@@ -1,6 +1,14 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(AppKit)
+import AppKit
 #endif
 
 public enum AtomicFiles {
@@ -993,15 +1001,19 @@ public final class RuntimeSession {
         var macosIsDir: ObjCBool = false
         guard fm.fileExists(atPath: macosDir.path, isDirectory: &macosIsDir), macosIsDir.boolValue else { return nil }
         let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
-        if let data = try? Data(contentsOf: plistURL),
-           let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
-           let rawName = plist["CFBundleExecutable"] as? String {
-            let exeName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !exeName.isEmpty {
-                guard isSafeBundleExecutableName(exeName) else { return nil }
-                let cand = macosDir.appendingPathComponent(exeName)
-                var candIsDir: ObjCBool = false
-                return (fm.fileExists(atPath: cand.path, isDirectory: &candIsDir) && !candIsDir.boolValue) ? cand : nil
+        if fm.fileExists(atPath: plistURL.path) {
+            guard let data = try? Data(contentsOf: plistURL),
+                  let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
+                return nil
+            }
+            if let rawName = plist["CFBundleExecutable"] as? String {
+                let exeName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !exeName.isEmpty {
+                    guard isSafeBundleExecutableName(exeName) else { return nil }
+                    let cand = macosDir.appendingPathComponent(exeName)
+                    var candIsDir: ObjCBool = false
+                    return (fm.fileExists(atPath: cand.path, isDirectory: &candIsDir) && !candIsDir.boolValue) ? cand : nil
+                }
             }
         }
         let stem = bundleURL.deletingPathExtension().lastPathComponent
@@ -2205,8 +2217,47 @@ public enum RunningGameTracker {
               pidInt > 0 else {
             return false
         }
+        let pid = Int32(pidInt)
+        let recordedExe = ((doc["exe"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let recordedBundleId = ((doc["bundleId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if recordedExe.isEmpty && recordedBundleId.isEmpty {
+            return false
+        }
         #if canImport(Darwin) || canImport(Glibc)
-        return kill(Int32(pidInt), 0) == 0
+        guard kill(pid, 0) == 0 else { return false }
+        #if canImport(AppKit)
+        if !recordedBundleId.isEmpty,
+           let app = NSRunningApplication(processIdentifier: pid) {
+            if app.isTerminated { return false }
+            if let bid = app.bundleIdentifier, !bid.isEmpty {
+                return bid.caseInsensitiveCompare(recordedBundleId) == .orderedSame
+            }
+        }
+        #endif
+        if !recordedExe.isEmpty {
+            var liveExe: String? = nil
+            #if canImport(Darwin)
+            var pathBuf = [CChar](repeating: 0, count: 4096)
+            if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
+                liveExe = String(cString: pathBuf)
+            }
+            #if canImport(AppKit)
+            if liveExe == nil {
+                liveExe = NSRunningApplication(processIdentifier: pid)?.executableURL?.path
+            }
+            #endif
+            #elseif canImport(Glibc)
+            liveExe = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+            #endif
+            if let liveExe, !liveExe.isEmpty {
+                let normLive = URL(fileURLWithPath: liveExe).resolvingSymlinksInPath().standardizedFileURL.path
+                let normRec = URL(fileURLWithPath: recordedExe).resolvingSymlinksInPath().standardizedFileURL.path
+                if normLive.caseInsensitiveCompare(normRec) == .orderedSame {
+                    return true
+                }
+            }
+        }
+        return false
         #else
         return false
         #endif
@@ -2221,6 +2272,9 @@ public enum RunningGameTracker {
         bundleRunningCheck: ((String) -> Bool)? = nil,
         minScanIntervalSeconds: TimeInterval = 2.5
     ) -> Bool {
+        if isDemo {
+            return false
+        }
         if isRecordProcessAlive(dataDir: dataDir) {
             return true
         }

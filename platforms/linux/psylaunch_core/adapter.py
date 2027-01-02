@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -31,28 +32,40 @@ def redact_text(text: str, extra_secrets: list[str] | None = None) -> str:
 
 def terminate_process_tree(proc: subprocess.Popen[Any], grace_sec: float = 0.3) -> None:
     """Terminate an adapter process and its full POSIX process group with SIGKILL fallback."""
-    if proc.poll() is not None:
-        return
     if os.name == "posix" and proc.pid > 0:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
         except OSError:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    return
+            else:
+                return
+        deadline = time.monotonic() + max(0.05, grace_sec)
+        while time.monotonic() < deadline:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=min(0.05, max(0.01, deadline - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    pass
             try:
-                proc.terminate()
+                os.killpg(proc.pid, 0)
             except OSError:
                 return
-        try:
-            proc.wait(timeout=max(0.05, grace_sec))
-            return
-        except subprocess.TimeoutExpired:
-            pass
+            if proc.poll() is not None:
+                time.sleep(0.02)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
-            try:
-                proc.kill()
-            except OSError:
-                pass
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        return
+    if proc.poll() is not None:
         return
     try:
         proc.terminate()

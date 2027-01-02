@@ -128,26 +128,20 @@ def _invite_to_payload(invite: Any) -> dict[str, Any] | None:
     }
 
 
-def _write_headless_session_if_needed(session: RuntimeSession, launch_mode: str, invite: dict[str, Any] | None) -> bool:
-    import time
+def _write_headless_session_if_needed(
+    session: RuntimeSession,
+    launch_mode: str,
+    invite: dict[str, Any] | None,
+    *,
+    is_demo: bool = False,
+) -> bool:
     from psylaunch_core import PsyNetFiles
 
-    mp = session.manifest.capabilities.get("multiplayer") or {}
-    if mp.get("enabled") is not True or launch_mode not in ("multiplayer_host", "multiplayer_join"):
+    if is_demo:
         return False
-    payload: dict[str, Any] = {
-        "gameId": str(mp.get("psynetGameId") or session.manifest.product_id),
-        "protocolVersion": int(mp.get("protocolVersion") or 1),
-        "role": "host" if launch_mode == "multiplayer_host" else "join",
-        "createdAtUnix": int(time.time()),
-    }
-    if invite is not None:
-        if invite.get("server"):
-            payload["server"] = str(invite["server"])
-        if invite.get("code"):
-            payload["roomCode"] = str(invite["code"])
-        if invite.get("fingerprint"):
-            payload["fingerprint"] = str(invite["fingerprint"])
+    payload = session.build_launch_session_payload(launch_mode, invite=invite)
+    if payload is None:
+        return False
     PsyNetFiles.write_session(session.data_dir, payload)
     return True
 
@@ -249,9 +243,17 @@ def run_headless_play(
         launch_exe, launch_args, env = wrap_gamescope_command(
             exe, plan.args, env, plan.gamescope, platform_name=session.manifest.platform
         )
-        wrote_session = _write_headless_session_if_needed(session, launch_mode, invite)
+        wrote_session = _write_headless_session_if_needed(session, launch_mode, invite, is_demo=is_demo)
 
-        run_lock = acquire_running_game_lock(session.data_dir)
+        run_lock = None if is_demo else acquire_running_game_lock(session.data_dir)
+        if not is_demo and os.name == "posix" and run_lock is None:
+            if wrote_session:
+                PsyNetFiles.delete_session(session.data_dir)
+                wrote_session = False
+            if logger is not None:
+                logger.info("launcher.play.already_running")
+            sys.stderr.write(ui_text(session.manifest.ui_strings, "ui.launch.already_running") + "\n")
+            return 0
         pass_fds = (run_lock.fileno(),) if run_lock is not None else ()
         started_at = time.monotonic()
         try:

@@ -613,6 +613,7 @@ namespace Psylaunch.Setup
             if (string.IsNullOrWhiteSpace(dir))
                 throw new InvalidOperationException(_cfg.FormatString("ui.setup.invalid_path"));
             dir = Path.GetFullPath(dir);
+            FolderLock.RejectLinks(dir);
             if (IsAppRunning(_cfg, dir))
                 throw new InvalidOperationException(_cfg.FormatString("ui.setup.app_running"));
 
@@ -622,18 +623,26 @@ namespace Psylaunch.Setup
             DeleteShortcut(Path.Combine(startDir, _cfg.UninstallShortcutFileName), dir);
             DeleteShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), _cfg.ShortcutFileName), dir);
 
-            var toRemove = new HashSet<string>(ReadManifestLines(Path.Combine(dir, _cfg.ManifestFileName)), StringComparer.OrdinalIgnoreCase);
-            toRemove.Add(_cfg.ExeName);
-            toRemove.Add(_cfg.SetupFileName);
-            toRemove.Add(_cfg.ManifestFileName);
-            foreach (string rel in toRemove)
-                DeleteInstalled(dir, rel);
-
-            RemoveEmptyDirs(dir);
-            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+            if (Directory.Exists(dir))
             {
-                try { Directory.Delete(dir); }
-                catch (Exception) { }
+                using (var rootLock = new FolderLock(dir))
+                {
+                    var toRemove = new HashSet<string>(ReadManifestLines(Path.Combine(dir, _cfg.ManifestFileName)), StringComparer.OrdinalIgnoreCase);
+                    toRemove.Add(_cfg.ExeName);
+                    toRemove.Add(_cfg.SetupFileName);
+                    toRemove.Add(_cfg.ManifestFileName);
+                    foreach (string rel in toRemove)
+                        DeleteInstalled(dir, rel);
+
+                    rootLock.Verify();
+                    RemoveEmptyDirs(dir);
+                }
+                FolderLock.RejectLinks(dir);
+                if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                {
+                    try { Directory.Delete(dir); }
+                    catch (Exception) { }
+                }
             }
 
             if (RegisteredFor(_cfg.UninstallRegistryKey, dir))

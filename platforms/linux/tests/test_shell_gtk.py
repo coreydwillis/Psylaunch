@@ -918,6 +918,100 @@ class LinuxShellTests(unittest.TestCase):
             app.run([])
             self.assertEqual(ran, [True])
 
+    def test_rich_ordered_list_mutation_keeps_raw_fields(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Gdk, Gtk
+            from psylaunch_core import RuntimeSession, load_manifest
+            from psylaunch_gtk.controls import ControlBinding, build_control_widget
+        except Exception as exc:
+            self.skipTest(f"GTK 4 not available: {exc}")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+        import shutil
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_dir = root / "manifest"
+            shutil.copytree(DEMO_DIR, manifest_dir)
+            m_doc = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            m_doc["capabilities"]["mods"] = {
+                "enabled": True,
+                "supportsLoadOrder": True,
+                "modsDir": "mods",
+                "allowZipImport": True,
+                "suspendInMultiplayer": False,
+            }
+            (manifest_dir / "launcher.json").write_text(json.dumps(m_doc), encoding="utf-8")
+            manifest = load_manifest(manifest_dir, platform="linux", environment="native")
+            data_dir = root / "data"
+            game_dir = root / "game"
+            mod_dir = game_dir / "mods" / "a"
+            mod_dir.mkdir(parents=True)
+            data_dir.mkdir()
+            (mod_dir / "mod.json").write_text(
+                json.dumps({"id": "a", "name": "Alpha", "version": "9.9.9", "author": "Discovered", "thumbnail": "thumb.png"}),
+                encoding="utf-8",
+            )
+            (mod_dir / "thumb.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (mod_dir / "shared.pak").write_bytes(b"data")
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            raw_items = [{"id": "a", "name": "Alpha", "enabled": True}]
+            saved: list[Any] = []
+            binding = ControlBinding(
+                id="mod_order",
+                type="ordered_list",
+                title="Mod Order",
+                subtitle="",
+                choices=(),
+                unit="",
+                button_label="",
+                placeholder="",
+                picker_mode="",
+                min_value=None,
+                max_value=None,
+                step=None,
+                builtin_action=None,
+                action_id=None,
+                getter=lambda: raw_items,
+                setter=lambda v: saved.append(v),
+                is_visible=lambda: True,
+                is_enabled=lambda: True,
+                details_pane=True,
+                show_conflicts=True,
+                allow_zip_drop=False,
+            )
+            rc = build_control_widget(
+                binding,
+                session=session,
+                parent_window=Gtk.Window(),
+                on_changed=lambda: None,
+                on_action=lambda _b: None,
+                game_ready_fn=lambda: True,
+            )
+            rc.refresh()
+            stack = [rc.widget]
+            sw = None
+            while stack:
+                w = stack.pop()
+                if isinstance(w, Gtk.Switch):
+                    sw = w
+                    break
+                child = w.get_first_child()
+                while child is not None:
+                    stack.append(child)
+                    child = child.get_next_sibling()
+            self.assertIsNotNone(sw)
+            sw.set_active(False)
+            self.assertTrue(saved)
+            mutated = saved[-1][0]
+            self.assertFalse(mutated["enabled"])
+            for ui_only in ("version", "author", "thumbnailPath", "files"):
+                self.assertNotIn(ui_only, mutated)
+
 
 if __name__ == "__main__":
     unittest.main()

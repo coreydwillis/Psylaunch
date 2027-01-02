@@ -779,6 +779,7 @@ def restore_suspended_mods(session: Any, *, is_game_running: bool = False) -> Mo
     if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("controls"), dict):
         raise ManifestError("Invalid mp-mod-suspension.json format.")
 
+    pending_updates: list[tuple[str, list[Any]]] = []
     restored_ids: list[str] = []
     touched_controls: list[str] = []
     for cid, raw_keys in doc["controls"].items():
@@ -789,9 +790,9 @@ def restore_suspended_mods(session: Any, *, is_game_running: bool = False) -> Mo
             continue
         cur = session.get_value(cid)
         if not isinstance(cur, (list, tuple)):
-            continue
+            raise ManifestError(f"Cannot restore suspended mods: control '{cid}' is missing or invalid.")
         updated: list[Any] = []
-        changed = False
+        found_keys: set[str] = set()
         for idx, entry in enumerate(cur):
             ek = _entry_key(entry, idx)
             if isinstance(entry, dict) and ek in want:
@@ -799,12 +800,17 @@ def restore_suspended_mods(session: Any, *, is_game_running: bool = False) -> Mo
                 nxt["enabled"] = True
                 updated.append(nxt)
                 restored_ids.append(ek)
-                changed = True
+                found_keys.add(ek)
             else:
                 updated.append(entry)
-        if changed:
-            session.set_value(cid, updated, save=True)
-            touched_controls.append(cid)
+        missing = want - found_keys
+        if missing:
+            raise ManifestError(f"Cannot restore suspended mods: missing recorded mod entries in '{cid}'.")
+        pending_updates.append((cid, updated))
+
+    for cid, updated in pending_updates:
+        session.set_value(cid, updated, save=True)
+        touched_controls.append(cid)
 
     state_file.unlink(missing_ok=True)
     return ModSuspensionResult(
@@ -947,11 +953,13 @@ def _restore_addon_entries(
     entries: list[StagedAddonEntry] | tuple[StagedAddonEntry, ...],
     backup_dir: Path,
     game_dir: Path,
+    *,
+    verify_installed: bool = False,
 ) -> int:
     gd_lex = Path(os.path.abspath(game_dir))
     if _is_symlink_or_unreadable(gd_lex) or not gd_lex.is_dir():
         raise ManifestError("Game directory is invalid or symlinked.")
-    # Pre-verify all backups exist and match SHA-256 before modifying game_dir.
+    # Pre-verify all backups (and destination hashes when removing) before modifying game_dir.
     for entry in entries:
         if is_unsafe_relative_path(entry.rel_path):
             raise ManifestError(f"Unsafe add-on entry path: {entry.rel_path!r}")
@@ -962,6 +970,18 @@ def _restore_addon_entries(
                 raise ManifestError(f"Missing add-on backup file: {entry.rel_path}")
             if _sha256_file(bak) != entry.original_sha256:
                 raise ManifestError(f"Add-on backup checksum mismatch: {entry.rel_path}")
+        if verify_installed:
+            dest = gd_lex / Path(entry.rel_path)
+            _ensure_no_symlink_chain(gd_lex, dest, allow_root_equal=False)
+            if entry.existed_before:
+                if not dest.is_file():
+                    raise ManifestError(f"Add-on destination file was modified externally: {entry.rel_path}")
+                cur_sha = _sha256_file(dest)
+                if cur_sha not in (entry.installed_sha256, entry.original_sha256):
+                    raise ManifestError(f"Add-on destination file was modified externally: {entry.rel_path}")
+            elif dest.exists():
+                if not dest.is_file() or _sha256_file(dest) != entry.installed_sha256:
+                    raise ManifestError(f"Add-on destination file was modified externally: {entry.rel_path}")
     restored = 0
     for entry in reversed(entries):
         dest = gd_lex / Path(entry.rel_path)
@@ -1000,10 +1020,16 @@ def recover_interrupted_addon(data_dir: Path, game_dir: Path) -> AddonInstallRes
     addon_dir = _addons_installed_root(data_dir) / rec.id
     backup_dir = addon_dir / "backups"
     _ensure_no_symlink_chain(addons_root(data_dir), addon_dir, allow_root_equal=False)
-    if doc.get("phase") == "restored":
+    phase = doc.get("phase")
+    if phase in ("restored", "preparing"):
         restored = 0
     else:
-        restored = _restore_addon_entries(rec.entries, backup_dir, game_dir)
+        restored = _restore_addon_entries(
+            rec.entries,
+            backup_dir,
+            game_dir,
+            verify_installed=(phase == "removing"),
+        )
         jdoc = dict(doc)
         jdoc["phase"] = "restored"
         _atomic_write_json(jpath, jdoc)
@@ -1112,9 +1138,29 @@ def install_staged_addon(
             f"Not enough disk space to install add-on ({_format_bytes(req_bytes)} needed, {_format_bytes(avail)} available)."
         )
 
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc: dict[str, Any] = {
+        "id": aid,
+        "version": str(version or ""),
+        "installedAtUtc": now_iso,
+        "phase": "preparing",
+        "fileCount": len(entries),
+        "totalBytes": payload_bytes,
+        "entries": [
+            {
+                "relPath": e.rel_path,
+                "existedBefore": e.existed_before,
+                "originalSha256": e.original_sha256,
+                "installedSha256": e.installed_sha256,
+                "size": e.size,
+            }
+            for e in entries
+        ],
+    }
+    _atomic_write_json(jpath, doc)
     backup_dir = addon_dir / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
     try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
         for entry in entries:
             if not entry.existed_before:
                 continue
@@ -1124,33 +1170,15 @@ def install_staged_addon(
             _atomic_copy_file(src_orig, bak)
             if _sha256_file(bak) != entry.original_sha256:
                 raise ManifestError(f"Backup checksum verification failed for {entry.rel_path}.")
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        doc: dict[str, Any] = {
-            "id": aid,
-            "version": str(version or ""),
-            "installedAtUtc": now_iso,
-            "phase": "installing",
-            "fileCount": len(entries),
-            "totalBytes": payload_bytes,
-            "entries": [
-                {
-                    "relPath": e.rel_path,
-                    "existedBefore": e.existed_before,
-                    "originalSha256": e.original_sha256,
-                    "installedSha256": e.installed_sha256,
-                    "size": e.size,
-                }
-                for e in entries
-            ],
-        }
+        doc["phase"] = "installing"
         _atomic_write_json(jpath, doc)
     except Exception:
         shutil.rmtree(addon_dir, ignore_errors=True)
-        try:
-            jpath.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if not addon_dir.exists() and not _is_symlink_or_unreadable(addon_dir):
+            try:
+                jpath.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
     # Journal is durable; any failure from here onward rolls back game_dir.
@@ -1215,7 +1243,7 @@ def remove_staged_addon(addon_id: str, game_dir: Path, data_dir: Path) -> AddonI
     jdoc["phase"] = "removing"
     _atomic_write_json(jpath, jdoc)
     try:
-        restored = _restore_addon_entries(rec.entries, backup_dir, game_dir)
+        restored = _restore_addon_entries(rec.entries, backup_dir, game_dir, verify_installed=True)
         jdoc["phase"] = "restored"
         _atomic_write_json(jpath, jdoc)
         shutil.rmtree(addon_dir)

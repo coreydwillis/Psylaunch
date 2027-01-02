@@ -1074,12 +1074,13 @@ def build_control_widget(
             return enriched
 
         def _rebuild(items: list[Any]) -> None:
-            items = _enrich_items(items)
-            current_items[0] = items
-            current_conflicts[0] = _compute_conflicts(items)
+            raw_list = list(items)
+            display_items = _enrich_items(raw_list)
+            current_items[0] = display_items
+            current_conflicts[0] = _compute_conflicts(display_items)
             while (child := list_box.get_first_child()) is not None:
                 list_box.remove(child)
-            if not items:
+            if not display_items:
                 empty_lbl = Gtk.Label(
                     label=ui["ui.list.empty"],
                     xalign=0.0,
@@ -1093,7 +1094,7 @@ def build_control_widget(
                 list_box.append(empty_lbl)
                 _render_details()
                 return
-            for idx, entry in enumerate(items):
+            for idx, entry in enumerate(display_items):
                 mid = _item_id(entry, idx)
                 if isinstance(entry, dict):
                     label = str(entry.get("name") or entry.get("id") or idx)
@@ -1136,9 +1137,9 @@ def build_control_widget(
                 btn_up = Gtk.Button(label=ui["ui.list.move_up"], valign=Gtk.Align.CENTER)
                 btn_down = Gtk.Button(label=ui["ui.list.move_down"], valign=Gtk.Align.CENTER)
                 btn_up.set_sensitive(idx > 0)
-                btn_down.set_sensitive(idx + 1 < len(items))
+                btn_down.set_sensitive(idx + 1 < len(raw_list))
 
-                def _toggle_item(w, _pspec, i=idx, arr=items) -> None:
+                def _toggle_item(w, _pspec, i=idx, arr=raw_list) -> None:
                     nxt = list(arr)
                     cur_e = nxt[i]
                     if isinstance(cur_e, dict):
@@ -1147,7 +1148,7 @@ def build_control_widget(
                         nxt[i] = updated
                         _wrap_change(binding.setter, nxt)
 
-                def _move_item(_b, i=idx, delta=-1, arr=items) -> None:
+                def _move_item(_b, i=idx, delta=-1, arr=raw_list) -> None:
                     j = i + delta
                     if 0 <= j < len(arr):
                         nxt = list(arr)
@@ -1155,8 +1156,8 @@ def build_control_widget(
                         _wrap_change(binding.setter, nxt)
 
                 sw.connect("notify::active", _toggle_item)
-                btn_up.connect("clicked", lambda b, i=idx, arr=items: _move_item(b, i, -1, arr))
-                btn_down.connect("clicked", lambda b, i=idx, arr=items: _move_item(b, i, 1, arr))
+                btn_up.connect("clicked", lambda b, i=idx, arr=raw_list: _move_item(b, i, -1, arr))
+                btn_down.connect("clicked", lambda b, i=idx, arr=raw_list: _move_item(b, i, 1, arr))
                 if isinstance(entry, dict):
                     erow.append(sw)
                 erow.append(btn_up)

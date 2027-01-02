@@ -3897,6 +3897,65 @@ namespace PsylaunchTests
                 File.WriteAllText(jpath, MiniJson.Write(doneDoc, true), System.Text.Encoding.UTF8);
                 var recDone = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
                 Assert(recDone != null && recDone.RecoveredCount == 0 && !File.Exists(jpath), "phase=restored journal cleared without addonDir");
+
+                string missData = Path.Combine(td, "miss_data");
+                Directory.CreateDirectory(missData);
+                var missSession = new RuntimeSession(m, missData, gameDir);
+                missSession.SetValue("mod_order", new List<object> { new Dictionary<string, object> { { "id", "only" }, { "name", "Only" }, { "enabled", false } } }, true);
+                string mpFile = Path.Combine(missData, "mp-mod-suspension.json");
+                File.WriteAllText(mpFile, "{\"version\":1,\"controls\":{\"mod_order\":[\"missing-id\"]}}", System.Text.Encoding.UTF8);
+                bool missEntryThrew = false;
+                try { ModManager.RestoreSuspendedMods(missSession, false); } catch (ManifestException) { missEntryThrew = true; }
+                Assert(missEntryThrew && File.Exists(mpFile), "missing mod entry fails restore and keeps state");
+                File.WriteAllText(mpFile, "{\"version\":1,\"controls\":{\"nonexistent_ctrl\":[\"a\"]}}", System.Text.Encoding.UTF8);
+                bool missCtrlThrew = false;
+                try { ModManager.RestoreSuspendedMods(missSession, false); } catch (ManifestException) { missCtrlThrew = true; }
+                Assert(missCtrlThrew && File.Exists(mpFile), "missing control fails restore and keeps state");
+
+                StagedAddonInstaller.InstallStagedAddon("addon-1", "1.0", src1, gameDir, dataDir, false, 10000000);
+                string destIni = Path.Combine(gameDir, "cfg", "base.ini");
+                File.WriteAllText(destIni, "user-edited=9\n", System.Text.Encoding.UTF8);
+                bool extModThrew = false;
+                try { StagedAddonInstaller.RemoveStagedAddon("addon-1", gameDir, dataDir); } catch (ManifestException) { extModThrew = true; }
+                Assert(extModThrew && File.ReadAllText(destIni, System.Text.Encoding.UTF8) == "user-edited=9\n" && File.Exists(jpath), "external edit blocks remove and keeps journal");
+                File.WriteAllText(destIni, "modded=2\n", System.Text.Encoding.UTF8);
+                var recExt = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
+                Assert(recExt != null && File.ReadAllText(destIni, System.Text.Encoding.UTF8) == "orig=1\n" && !File.Exists(jpath), "recovery completes after matching installed hash");
+
+                string prepDir = Path.Combine(dataDir, "addons", "installed", "prep-orphan");
+                Directory.CreateDirectory(prepDir);
+                File.WriteAllBytes(Path.Combine(prepDir, "partial.bak"), new byte[] { 1, 2 });
+                var prepDoc = new Dictionary<string, object>
+                {
+                    { "id", "prep-orphan" },
+                    { "version", "1.0" },
+                    { "phase", "preparing" },
+                    { "fileCount", 1 },
+                    { "totalBytes", 4 },
+                    { "entries", new List<object> { new Dictionary<string, object> {
+                        { "relPath", "cfg/base.ini" },
+                        { "existedBefore", true },
+                        { "originalSha256", new string('0', 64) },
+                        { "installedSha256", new string('1', 64) },
+                        { "size", 4 },
+                    } } },
+                };
+                File.WriteAllText(jpath, MiniJson.Write(prepDoc, true), System.Text.Encoding.UTF8);
+                var recPrep = StagedAddonInstaller.RecoverInterruptedAddon(dataDir, gameDir);
+                Assert(recPrep != null && recPrep.RecoveredCount == 0 && !Directory.Exists(prepDir) && !File.Exists(jpath) && File.ReadAllText(destIni, System.Text.Encoding.UTF8) == "orig=1\n", "phase=preparing cleans orphan without touching game_dir");
+
+                byte[] bigPayload = new byte[160 * 1024];
+                uint rng = 0x12345678u;
+                for (int bi = 0; bi < bigPayload.Length; bi++)
+                {
+                    rng = rng * 1664525u + 1013904223u;
+                    bigPayload[bi] = (byte)(rng >> 16);
+                }
+                string bigZip = Path.Combine(td, "big_stream.zip");
+                File.WriteAllBytes(bigZip, MakeMiniZip(new[] { new MiniZipSpec { Name = "big.bin", Data = bigPayload, Compress = true } }));
+                var bigImp = ModManager.ImportModZip(bigZip, gameDir, m, "big-stream", 10000000);
+                byte[] bigOut = File.ReadAllBytes(Path.Combine(gameDir, "mods", "big-stream", "big.bin"));
+                Assert(bigImp.TotalBytes == bigPayload.Length && bigOut.Length == bigPayload.Length && bigOut[0] == bigPayload[0] && bigOut[bigOut.Length - 1] == bigPayload[bigPayload.Length - 1], "streaming multi-chunk zip extraction matches");
                 Console.WriteLine("PASS mod_manager_and_staged_addon_installer");
             }
             finally { try { Directory.Delete(td, true); } catch { } }

@@ -3129,5 +3129,72 @@ final class GoldenContractTests: XCTestCase {
         XCTAssertNotNil(recDone)
         XCTAssertEqual(recDone?.recoveredCount, 0)
         XCTAssertFalse(fm.fileExists(atPath: jpath.path))
+
+        // restoreSuspendedMods fails and preserves state file when control or recorded mod entry is missing
+        let missData = tmp.appendingPathComponent("miss_data", isDirectory: true)
+        try fm.createDirectory(at: missData, withIntermediateDirectories: true)
+        let missSession = try RuntimeSession(manifest: m, dataDir: missData, gameDir: gameDir)
+        try missSession.setValue("mod_order", value: [["id": "only", "name": "Only", "enabled": false]], save: true)
+        let mpFile = missData.appendingPathComponent("mp-mod-suspension.json")
+        try Data("{\"version\":1,\"controls\":{\"mod_order\":[\"missing-id\"]}}".utf8).write(to: mpFile)
+        XCTAssertThrowsError(try ModManager.restoreSuspendedMods(session: missSession, isGameRunning: false))
+        XCTAssertTrue(fm.fileExists(atPath: mpFile.path))
+        try Data("{\"version\":1,\"controls\":{\"nonexistent_ctrl\":[\"a\"]}}".utf8).write(to: mpFile)
+        XCTAssertThrowsError(try ModManager.restoreSuspendedMods(session: missSession, isGameRunning: false))
+        XCTAssertTrue(fm.fileExists(atPath: mpFile.path))
+
+        // removeStagedAddon rejects externally modified destination file and preserves journal + addonDir + file
+        _ = try StagedAddonInstaller.installStagedAddon(addonId: "addon-1", version: "1.0", sourceDir: src1, gameDir: gameDir, dataDir: dataDir, availableBytesOverride: 10_000_000)
+        let destIni = gameDir.appendingPathComponent("cfg/base.ini")
+        try Data("user-edited=9\n".utf8).write(to: destIni)
+        XCTAssertThrowsError(try StagedAddonInstaller.removeStagedAddon(addonId: "addon-1", gameDir: gameDir, dataDir: dataDir))
+        XCTAssertEqual(try String(contentsOf: destIni, encoding: .utf8), "user-edited=9\n")
+        XCTAssertTrue(fm.fileExists(atPath: jpath.path))
+        try Data("modded=2\n".utf8).write(to: destIni)
+        let recExt = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dataDir, gameDir: gameDir)
+        XCTAssertNotNil(recExt)
+        XCTAssertEqual(try String(contentsOf: destIni, encoding: .utf8), "orig=1\n")
+        XCTAssertFalse(fm.fileExists(atPath: jpath.path))
+
+        // phase="preparing" cleans orphaned addonDir without modifying gameDir
+        let prepDir = dataDir.appendingPathComponent("addons/installed/prep-orphan", isDirectory: true)
+        try fm.createDirectory(at: prepDir, withIntermediateDirectories: true)
+        try Data([1, 2]).write(to: prepDir.appendingPathComponent("partial.bak"))
+        let prepDoc: [String: Any] = [
+            "id": "prep-orphan",
+            "version": "1.0",
+            "phase": "preparing",
+            "fileCount": 1,
+            "totalBytes": 4,
+            "entries": [[
+                "relPath": "cfg/base.ini",
+                "existedBefore": true,
+                "originalSha256": String(repeating: "0", count: 64),
+                "installedSha256": String(repeating: "1", count: 64),
+                "size": 4,
+            ]],
+        ]
+        try JSONSerialization.data(withJSONObject: prepDoc).write(to: jpath)
+        let recPrep = try StagedAddonInstaller.recoverInterruptedAddon(dataDir: dataDir, gameDir: gameDir)
+        XCTAssertNotNil(recPrep)
+        XCTAssertEqual(recPrep?.recoveredCount, 0)
+        XCTAssertFalse(fm.fileExists(atPath: prepDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: jpath.path))
+        XCTAssertEqual(try String(contentsOf: destIni, encoding: .utf8), "orig=1\n")
+
+        // Multi-chunk (>150 KiB) pseudo-random compressed entry exercises streaming decode
+        var bigBytes = [UInt8](repeating: 0, count: 160 * 1024)
+        var rng: UInt32 = 0x12345678
+        for bi in 0..<bigBytes.count {
+            rng = rng &* 1664525 &+ 1013904223
+            bigBytes[bi] = UInt8((rng >> 16) & 0xFF)
+        }
+        let bigData = Data(bigBytes)
+        let bigZip = tmp.appendingPathComponent("big_stream.zip")
+        try makeMiniZip(entries: [("big.bin", bigData, true, 0, 0)]).write(to: bigZip)
+        let bigImp = try ModManager.importModZip(zipURL: bigZip, gameDir: gameDir, manifest: m, modId: "big-stream", availableBytesOverride: 10_000_000)
+        let bigOut = try Data(contentsOf: gameDir.appendingPathComponent("mods/big-stream/big.bin"))
+        XCTAssertEqual(bigImp.totalBytes, Int64(bigData.count))
+        XCTAssertEqual(bigOut, bigData)
     }
 }

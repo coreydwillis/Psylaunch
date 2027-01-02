@@ -409,7 +409,7 @@ public enum StagedAddonInstaller {
         return found
     }
 
-    static func restoreEntries(_ entries: [StagedAddonEntry], backupDir: URL, gameDir: URL) throws -> Int {
+    static func restoreEntries(_ entries: [StagedAddonEntry], backupDir: URL, gameDir: URL, verifyInstalled: Bool = false) throws -> Int {
         let fm = FileManager.default
         let gd = gameDir.standardizedFileURL
         var isDir: ObjCBool = false
@@ -428,6 +428,25 @@ public enum StagedAddonInstaller {
                 }
                 if try sha256File(at: bak) != entry.originalSha256 {
                     throw ManifestError("Add-on backup checksum mismatch: \(entry.relPath)")
+                }
+            }
+            if verifyInstalled {
+                let dest = gd.appendingPathComponent(entry.relPath)
+                try ensureNoSymlinkChain(root: gd, candidate: dest)
+                var destIsDir: ObjCBool = false
+                let exists = fm.fileExists(atPath: dest.path, isDirectory: &destIsDir)
+                if entry.existedBefore {
+                    guard exists, !destIsDir.boolValue else {
+                        throw ManifestError("Add-on destination file was modified externally: \(entry.relPath)")
+                    }
+                    let curSha = try sha256File(at: dest)
+                    if curSha != entry.installedSha256 && curSha != entry.originalSha256 {
+                        throw ManifestError("Add-on destination file was modified externally: \(entry.relPath)")
+                    }
+                } else if exists {
+                    if destIsDir.boolValue || (try sha256File(at: dest)) != entry.installedSha256 {
+                        throw ManifestError("Add-on destination file was modified externally: \(entry.relPath)")
+                    }
                 }
             }
         }
@@ -469,10 +488,15 @@ public enum StagedAddonInstaller {
         try ensureNoSymlinkChain(root: try addonsRoot(dataDir: dataDir), candidate: addonDir)
         let phase = doc["phase"] as? String
         let restored: Int
-        if phase == "restored" {
+        if phase == "restored" || phase == "preparing" {
             restored = 0
         } else {
-            restored = try restoreEntries(rec.entries, backupDir: addonDir.appendingPathComponent("backups"), gameDir: gameDir)
+            restored = try restoreEntries(
+                rec.entries,
+                backupDir: addonDir.appendingPathComponent("backups"),
+                gameDir: gameDir,
+                verifyInstalled: phase == "removing"
+            )
             doc["phase"] = "restored"
             try atomicWriteJson(to: jpath, obj: doc)
         }
@@ -591,12 +615,29 @@ public enum StagedAddonInstaller {
             throw ManifestError("Not enough disk space to install add-on (\(formatBytes(reqBytes)) needed, \(formatBytes(avail)) available).")
         }
 
-        let backupDir = addonDir.appendingPathComponent("backups", isDirectory: true)
-        try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
         let isoFmt = ISO8601DateFormatter()
         isoFmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var doc: [String: Any]
+        var doc: [String: Any] = [
+            "id": aid,
+            "version": version,
+            "installedAtUtc": isoFmt.string(from: Date()),
+            "phase": "preparing",
+            "fileCount": entries.count,
+            "totalBytes": payloadBytes,
+            "entries": entries.map { e -> [String: Any] in
+                [
+                    "relPath": e.relPath,
+                    "existedBefore": e.existedBefore,
+                    "originalSha256": e.originalSha256,
+                    "installedSha256": e.installedSha256,
+                    "size": e.size,
+                ]
+            },
+        ]
+        try atomicWriteJson(to: jpath, obj: doc)
+        let backupDir = addonDir.appendingPathComponent("backups", isDirectory: true)
         do {
+            try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
             for entry in entries where entry.existedBefore {
                 let srcOrig = gd.appendingPathComponent(entry.relPath)
                 let bak = backupDir.appendingPathComponent(entry.relPath)
@@ -606,27 +647,13 @@ public enum StagedAddonInstaller {
                     throw ManifestError("Backup checksum verification failed for \(entry.relPath).")
                 }
             }
-            doc = [
-                "id": aid,
-                "version": version,
-                "installedAtUtc": isoFmt.string(from: Date()),
-                "phase": "installing",
-                "fileCount": entries.count,
-                "totalBytes": payloadBytes,
-                "entries": entries.map { e -> [String: Any] in
-                    [
-                        "relPath": e.relPath,
-                        "existedBefore": e.existedBefore,
-                        "originalSha256": e.originalSha256,
-                        "installedSha256": e.installedSha256,
-                        "size": e.size,
-                    ]
-                },
-            ]
+            doc["phase"] = "installing"
             try atomicWriteJson(to: jpath, obj: doc)
         } catch {
             try? fm.removeItem(at: addonDir)
-            try? fm.removeItem(at: jpath)
+            if !fm.fileExists(atPath: addonDir.path) && !isSymlinkOrUnreadable(addonDir) {
+                try? fm.removeItem(at: jpath)
+            }
             throw error
         }
 
@@ -683,7 +710,7 @@ public enum StagedAddonInstaller {
         }
         doc["phase"] = "removing"
         try atomicWriteJson(to: jpath, obj: doc)
-        let restored = try restoreEntries(rec.entries, backupDir: addonDir.appendingPathComponent("backups"), gameDir: gameDir)
+        let restored = try restoreEntries(rec.entries, backupDir: addonDir.appendingPathComponent("backups"), gameDir: gameDir, verifyInstalled: true)
         doc["phase"] = "restored"
         try atomicWriteJson(to: jpath, obj: doc)
         try fm.removeItem(at: addonDir)
@@ -871,19 +898,60 @@ public enum ModManager {
         UInt32(data[offset]) | (UInt32(data[offset + 1]) << 8) | (UInt32(data[offset + 2]) << 16) | (UInt32(data[offset + 3]) << 24)
     }
 
-    private static func inflateRawDeflate(_ compressed: Data, maxBytes: Int64) throws -> Data {
-        if compressed.isEmpty { return Data() }
-        var out = Data()
+    private static func extractMemberStreaming(
+        fh: FileHandle,
+        dataPos: UInt64,
+        compSize: UInt32,
+        uncompSize: UInt32,
+        method: UInt16,
+        dest: URL,
+        maxRemaining: Int64,
+        outRel: String
+    ) throws -> Int64 {
+        let fm = FileManager.default
+        try fh.seek(toOffset: dataPos)
+        guard fm.createFile(atPath: dest.path, contents: nil),
+              let outFh = try? FileHandle(forWritingTo: dest) else {
+            throw ManifestError("Failed to create output file during mod import: \(outRel)")
+        }
+        defer { try? outFh.close() }
+
         let chunkSize = 65536
-        let dstBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
-        defer { dstBuf.deallocate() }
-        try compressed.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) in
-            guard let srcBase = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+        var compRem = Int64(compSize)
+        var entryWritten: Int64 = 0
+
+        if method == 0 {
+            while compRem > 0 {
+                let toRead = Int(min(Int64(chunkSize), compRem))
+                let chunk = fh.readData(ofLength: toRead)
+                guard chunk.count == toRead else {
+                    throw ManifestError("Truncated zip entry payload: \(outRel)")
+                }
+                compRem -= Int64(chunk.count)
+                if entryWritten + Int64(chunk.count) > maxRemaining {
+                    throw ManifestError("Mod archive exceeds maximum extracted size.")
+                }
+                if !chunk.isEmpty {
+                    outFh.write(chunk)
+                    entryWritten += Int64(chunk.count)
+                }
+            }
+        } else if compSize == 0 {
+            if uncompSize != 0 {
+                throw ManifestError("Zip entry size mismatch: \(outRel)")
+            }
+            return 0
+        } else {
+            let dstBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+            defer { dstBuf.deallocate() }
+            let dummySrc = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+            dummySrc.pointee = 0
+            defer { dummySrc.deallocate() }
             var stream = compression_stream(
                 dst_ptr: dstBuf,
                 dst_size: chunkSize,
-                src_ptr: srcBase,
-                src_size: rawBuf.count,
+                src_ptr: dummySrc,
+                src_size: 0,
                 state: nil
             )
             let statusInit = compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
@@ -891,29 +959,52 @@ public enum ModManager {
                 throw ManifestError("Failed to initialize deflate decoder.")
             }
             defer { compression_stream_destroy(&stream) }
-            stream.src_ptr = srcBase
-            stream.src_size = rawBuf.count
-            while true {
-                stream.dst_ptr = dstBuf
-                stream.dst_size = chunkSize
-                let st = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
-                let produced = chunkSize - stream.dst_size
-                if produced > 0 {
-                    if Int64(out.count) + Int64(produced) > maxBytes {
-                        throw ManifestError("Mod archive exceeds maximum extracted size.")
-                    }
-                    out.append(dstBuf, count: produced)
+            var reachedEnd = false
+            while !reachedEnd {
+                let toRead = Int(min(Int64(chunkSize), compRem))
+                let chunk = toRead > 0 ? fh.readData(ofLength: toRead) : Data()
+                guard chunk.count == toRead else {
+                    throw ManifestError("Truncated zip entry payload: \(outRel)")
                 }
-                if st == COMPRESSION_STATUS_END {
-                    break
-                } else if st == COMPRESSION_STATUS_ERROR {
-                    throw ManifestError("Corrupt deflate stream in mod archive.")
-                } else if produced == 0 && stream.src_size == 0 {
-                    throw ManifestError("Truncated deflate stream in mod archive.")
+                compRem -= Int64(chunk.count)
+                let flags: Int32 = (compRem == 0) ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+                try chunk.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) in
+                    let srcBase = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) ?? dummySrc
+                    stream.src_ptr = srcBase
+                    stream.src_size = rawBuf.count
+                    while true {
+                        stream.dst_ptr = dstBuf
+                        stream.dst_size = chunkSize
+                        let st = compression_stream_process(&stream, flags)
+                        let produced = chunkSize - stream.dst_size
+                        if produced > 0 {
+                            if entryWritten + Int64(produced) > maxRemaining {
+                                throw ManifestError("Mod archive exceeds maximum extracted size.")
+                            }
+                            outFh.write(Data(bytes: dstBuf, count: produced))
+                            entryWritten += Int64(produced)
+                        }
+                        if st == COMPRESSION_STATUS_END {
+                            reachedEnd = true
+                            break
+                        } else if st == COMPRESSION_STATUS_ERROR {
+                            throw ManifestError("Corrupt deflate stream in mod archive.")
+                        } else if stream.src_size == 0 && stream.dst_size > 0 {
+                            if flags != 0 && produced == 0 {
+                                throw ManifestError("Truncated deflate stream in mod archive.")
+                            }
+                            if flags == 0 {
+                                break
+                            }
+                        }
+                    }
                 }
             }
         }
-        return out
+        if entryWritten != Int64(uncompSize) {
+            throw ManifestError("Zip entry size mismatch: \(outRel)")
+        }
+        return entryWritten
     }
 
     private struct ZipMember {
@@ -1115,21 +1206,21 @@ public enum ModManager {
                 guard dataPos + UInt64(m.compSize) <= fileLen else {
                     throw ManifestError("Zip entry exceeds archive bounds: \(m.outRel)")
                 }
-                try fh.seek(toOffset: dataPos)
-                let compData = fh.readData(ofLength: Int(m.compSize))
-                guard compData.count == Int(m.compSize) else {
-                    throw ManifestError("Truncated zip entry payload: \(m.outRel)")
-                }
                 let remaining = max(Int64(0), maxBytes - extractedTotal)
-                let plain: Data = m.method == 0 ? compData : try inflateRawDeflate(compData, maxBytes: remaining)
-                extractedTotal += Int64(plain.count)
+                let written = try extractMemberStreaming(
+                    fh: fh,
+                    dataPos: dataPos,
+                    compSize: m.compSize,
+                    uncompSize: m.uncompSize,
+                    method: m.method,
+                    dest: dest,
+                    maxRemaining: remaining,
+                    outRel: m.outRel
+                )
+                extractedTotal += written
                 if extractedTotal > maxBytes {
                     throw ManifestError("Mod archive exceeds maximum extracted size (\(StagedAddonInstaller.formatBytes(maxBytes))).")
                 }
-                if Int64(plain.count) != Int64(m.uncompSize) {
-                    throw ManifestError("Zip entry size mismatch: \(m.outRel)")
-                }
-                try plain.write(to: dest, options: .atomic)
             }
             if targetId == nil {
                 let metaFile = staging.appendingPathComponent("mod.json")
@@ -1318,6 +1409,7 @@ public enum ModManager {
               let ctrls = doc["controls"] as? [String: Any] else {
             throw ManifestError("Invalid mp-mod-suspension.json format.")
         }
+        var pendingUpdates: [(String, [Any])] = []
         var restoredIds: [String] = []
         var touched: [String] = []
         for (cid, rawKeysAny) in ctrls {
@@ -1326,24 +1418,30 @@ public enum ModManager {
             }
             let want = Set(rawKeys)
             if want.isEmpty { continue }
-            guard let cur = session.getValue(cid) as? [Any] else { continue }
+            guard let cur = session.getValue(cid) as? [Any] else {
+                throw ManifestError("Cannot restore suspended mods: control '\(cid)' is missing or invalid.")
+            }
             var updated: [Any] = []
-            var changed = false
+            var foundKeys: Set<String> = []
             for (idx, entry) in cur.enumerated() {
                 let ek = entryKey(entry, index: idx)
                 if var d = entry as? [String: Any], want.contains(ek) {
                     d["enabled"] = true
                     updated.append(d)
                     restoredIds.append(ek)
-                    changed = true
+                    foundKeys.insert(ek)
                 } else {
                     updated.append(entry)
                 }
             }
-            if changed {
-                try session.setValue(cid, value: updated, save: true)
-                touched.append(cid)
+            if foundKeys.count != want.count {
+                throw ManifestError("Cannot restore suspended mods: missing recorded mod entries in '\(cid)'.")
             }
+            pendingUpdates.append((cid, updated))
+        }
+        for (cid, updated) in pendingUpdates {
+            try session.setValue(cid, value: updated, save: true)
+            touched.append(cid)
         }
         if fm.fileExists(atPath: stateURL.path) {
             try fm.removeItem(at: stateURL)

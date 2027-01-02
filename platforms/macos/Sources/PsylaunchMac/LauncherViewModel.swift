@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import GameController
 import PsylaunchCore
@@ -186,15 +187,22 @@ final class LauncherViewModel: ObservableObject {
         bump()
     }
 
+    private static func pathExistsOrInaccessible(_ url: URL) -> Bool {
+        var st = stat()
+        if lstat(url.path, &st) == 0 {
+            return true
+        }
+        return errno != ENOENT
+    }
+
     @discardableResult
     func ensurePendingRecoveryResolved() -> Bool {
-        let fm = FileManager.default
         let dd = session.dataDir
         let gd = effectiveGameDir
         let jpath = dd.appendingPathComponent("addons/journal.json")
         let mpath = dd.appendingPathComponent("mp-mod-suspension.json")
-        let hasJournal = (try? fm.attributesOfItem(atPath: jpath.path)) != nil
-        let hasMp = (try? fm.attributesOfItem(atPath: mpath.path)) != nil
+        let hasJournal = Self.pathExistsOrInaccessible(jpath)
+        let hasMp = Self.pathExistsOrInaccessible(mpath)
         if pendingRecoveryError == nil && !hasJournal && !hasMp {
             return true
         }
@@ -256,9 +264,8 @@ final class LauncherViewModel: ObservableObject {
         let gd = effectiveGameDir
         let m = manifest
         let r = adapterRunner
-        let fm = FileManager.default
-        let hasPendingJournal = (try? fm.attributesOfItem(atPath: dd.appendingPathComponent("addons/journal.json").path)) != nil
-        let hasPendingMp = (try? fm.attributesOfItem(atPath: dd.appendingPathComponent("mp-mod-suspension.json").path)) != nil
+        let hasPendingJournal = Self.pathExistsOrInaccessible(dd.appendingPathComponent("addons/journal.json"))
+        let hasPendingMp = Self.pathExistsOrInaccessible(dd.appendingPathComponent("mp-mod-suspension.json"))
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let running = RunningGameTracker.isGameRunningExternally(
                 dataDir: dd,

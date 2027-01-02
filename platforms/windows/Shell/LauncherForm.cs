@@ -2988,15 +2988,14 @@ namespace Psylaunch.Shell
         static bool PathExistsOrReparse(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
-            if (File.Exists(path) || Directory.Exists(path)) return true;
             try
             {
-                return (new FileInfo(path).Attributes != (FileAttributes)(-1));
-            }
-            catch
-            {
+                File.GetAttributes(path);
                 return true;
             }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch { return true; }
         }
 
         bool EnsurePendingRecoveryResolved()

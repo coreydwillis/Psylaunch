@@ -2808,6 +2808,65 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(rec_done.recovered_count, 0)
             self.assertFalse(jpath.exists())
 
+            # restore_suspended_mods fails and preserves state file when control or recorded mod entry is missing
+            miss_data = base / "miss_data"
+            miss_data.mkdir()
+            miss_session = RuntimeSession(m, miss_data, game_dir)
+            miss_session.set_value("mod_order", [{"id": "only", "name": "Only", "enabled": False}], save=True)
+            mp_file = miss_data / "mp-mod-suspension.json"
+            mp_file.write_text(json.dumps({"version": 1, "controls": {"mod_order": ["missing-id"]}}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                restore_suspended_mods(miss_session, is_game_running=False)
+            self.assertTrue(mp_file.is_file())
+            mp_file.write_text(json.dumps({"version": 1, "controls": {"nonexistent_ctrl": ["a"]}}), encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                restore_suspended_mods(miss_session, is_game_running=False)
+            self.assertTrue(mp_file.is_file())
+
+            # remove_staged_addon rejects externally modified destination file and preserves journal + addon_dir + file
+            install_staged_addon("addon-1", "1.0", src1, game_dir, data_dir, available_bytes_override=10_000_000)
+            dest_ini = game_dir / "cfg" / "base.ini"
+            dest_ini.write_text("user-edited=9\n", encoding="utf-8")
+            with self.assertRaises(ManifestError):
+                remove_staged_addon("addon-1", game_dir, data_dir)
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "user-edited=9\n")
+            self.assertTrue(jpath.is_file())
+            self.assertTrue((data_dir / "addons" / "installed" / "addon-1").is_dir())
+            # Restore expected installed content so recovery completes cleanly
+            dest_ini.write_text("modded=2\n", encoding="utf-8")
+            rec_ext = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_ext)
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "orig=1\n")
+            self.assertFalse(jpath.exists())
+
+            # phase="preparing" cleans orphaned addon_dir without modifying game_dir
+            prep_dir = data_dir / "addons" / "installed" / "prep-orphan"
+            prep_dir.mkdir(parents=True)
+            (prep_dir / "partial.bak").write_bytes(b"tmp")
+            jpath.write_text(
+                json.dumps({
+                    "id": "prep-orphan",
+                    "version": "1.0",
+                    "phase": "preparing",
+                    "fileCount": 1,
+                    "totalBytes": 4,
+                    "entries": [{
+                        "relPath": "cfg/base.ini",
+                        "existedBefore": True,
+                        "originalSha256": "0" * 64,
+                        "installedSha256": "1" * 64,
+                        "size": 4,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            rec_prep = recover_interrupted_addon(data_dir, game_dir)
+            self.assertIsNotNone(rec_prep)
+            self.assertEqual(rec_prep.recovered_count, 0)
+            self.assertFalse(prep_dir.exists())
+            self.assertFalse(jpath.exists())
+            self.assertEqual(dest_ini.read_text(encoding="utf-8"), "orig=1\n")
+
 
 if __name__ == "__main__":
     unittest.main()

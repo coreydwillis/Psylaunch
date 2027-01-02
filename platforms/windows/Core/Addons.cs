@@ -456,7 +456,7 @@ namespace Psylaunch
             return found;
         }
 
-        static int RestoreEntries(IList<StagedAddonEntry> entries, string backupDir, string gameDir)
+        static int RestoreEntries(IList<StagedAddonEntry> entries, string backupDir, string gameDir, bool verifyInstalled = false)
         {
             string gd = Path.GetFullPath(gameDir);
             if (IsReparseOrUnreadable(gd) || !Directory.Exists(gd))
@@ -474,6 +474,25 @@ namespace Psylaunch
                         throw new ManifestException("Missing add-on backup file: " + entry.RelPath);
                     if (!string.Equals(Sha256File(bak), entry.OriginalSha256, StringComparison.Ordinal))
                         throw new ManifestException("Add-on backup checksum mismatch: " + entry.RelPath);
+                }
+                if (verifyInstalled)
+                {
+                    string dest = Path.Combine(gd, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
+                    EnsureNoReparseChain(gd, dest, false);
+                    if (entry.ExistedBefore)
+                    {
+                        if (!File.Exists(dest))
+                            throw new ManifestException("Add-on destination file was modified externally: " + entry.RelPath);
+                        string curSha = Sha256File(dest);
+                        if (!string.Equals(curSha, entry.InstalledSha256, StringComparison.Ordinal) &&
+                            !string.Equals(curSha, entry.OriginalSha256, StringComparison.Ordinal))
+                            throw new ManifestException("Add-on destination file was modified externally: " + entry.RelPath);
+                    }
+                    else if (File.Exists(dest) || Directory.Exists(dest))
+                    {
+                        if (Directory.Exists(dest) || !string.Equals(Sha256File(dest), entry.InstalledSha256, StringComparison.Ordinal))
+                            throw new ManifestException("Add-on destination file was modified externally: " + entry.RelPath);
+                    }
                 }
             }
             int restored = 0;
@@ -523,11 +542,16 @@ namespace Psylaunch
             string addonDir = Path.Combine(InstalledRoot(dataDir), rec.Id);
             EnsureNoReparseChain(AddonsRoot(dataDir), addonDir, false);
             object phaseObj;
-            bool alreadyRestored = doc.TryGetValue("phase", out phaseObj) && string.Equals(phaseObj as string, "restored", StringComparison.Ordinal);
+            string phase = doc.TryGetValue("phase", out phaseObj) ? phaseObj as string : null;
+            bool skipRestore = string.Equals(phase, "restored", StringComparison.Ordinal) || string.Equals(phase, "preparing", StringComparison.Ordinal);
             int restored = 0;
-            if (!alreadyRestored)
+            if (!skipRestore)
             {
-                restored = RestoreEntries(rec.Entries, Path.Combine(addonDir, "backups"), gameDir);
+                restored = RestoreEntries(
+                    rec.Entries,
+                    Path.Combine(addonDir, "backups"),
+                    gameDir,
+                    string.Equals(phase, "removing", StringComparison.Ordinal));
                 doc["phase"] = "restored";
                 AtomicWriteJson(jpath, doc);
             }
@@ -653,12 +677,34 @@ namespace Psylaunch
             if (avail < reqBytes)
                 throw new ManifestException("Not enough disk space to install add-on (" + FormatBytes(reqBytes) + " needed, " + FormatBytes(avail) + " available).");
 
-            string backupDir = Path.Combine(addonDir, "backups");
-            Directory.CreateDirectory(backupDir);
             var serializedEntries = new List<object>(entries.Count);
-            Dictionary<string, object> doc;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var e = entries[i];
+                serializedEntries.Add(new Dictionary<string, object>
+                {
+                    { "relPath", e.RelPath },
+                    { "existedBefore", e.ExistedBefore },
+                    { "originalSha256", e.OriginalSha256 },
+                    { "installedSha256", e.InstalledSha256 },
+                    { "size", e.Size },
+                });
+            }
+            var doc = new Dictionary<string, object>
+            {
+                { "id", aid },
+                { "version", version ?? "" },
+                { "installedAtUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
+                { "phase", "preparing" },
+                { "fileCount", entries.Count },
+                { "totalBytes", payloadBytes },
+                { "entries", serializedEntries },
+            };
+            AtomicWriteJson(jpath, doc);
+            string backupDir = Path.Combine(addonDir, "backups");
             try
             {
+                Directory.CreateDirectory(backupDir);
                 for (int i = 0; i < entries.Count; i++)
                 {
                     var e = entries[i];
@@ -670,34 +716,16 @@ namespace Psylaunch
                     if (!string.Equals(Sha256File(bak), e.OriginalSha256, StringComparison.Ordinal))
                         throw new ManifestException("Backup checksum verification failed for " + e.RelPath + ".");
                 }
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    var e = entries[i];
-                    serializedEntries.Add(new Dictionary<string, object>
-                    {
-                        { "relPath", e.RelPath },
-                        { "existedBefore", e.ExistedBefore },
-                        { "originalSha256", e.OriginalSha256 },
-                        { "installedSha256", e.InstalledSha256 },
-                        { "size", e.Size },
-                    });
-                }
-                doc = new Dictionary<string, object>
-                {
-                    { "id", aid },
-                    { "version", version ?? "" },
-                    { "installedAtUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
-                    { "phase", "installing" },
-                    { "fileCount", entries.Count },
-                    { "totalBytes", payloadBytes },
-                    { "entries", serializedEntries },
-                };
+                doc["phase"] = "installing";
                 AtomicWriteJson(jpath, doc);
             }
             catch
             {
                 try { if (Directory.Exists(addonDir)) Directory.Delete(addonDir, true); } catch { }
-                try { if (File.Exists(jpath)) File.Delete(jpath); } catch { }
+                if (!Directory.Exists(addonDir) && !IsReparseOrUnreadable(addonDir))
+                {
+                    try { if (File.Exists(jpath)) File.Delete(jpath); } catch { }
+                }
                 throw;
             }
 
@@ -765,7 +793,7 @@ namespace Psylaunch
 
             doc["phase"] = "removing";
             AtomicWriteJson(jpath, doc);
-            int restored = RestoreEntries(rec.Entries, Path.Combine(addonDir, "backups"), gameDir);
+            int restored = RestoreEntries(rec.Entries, Path.Combine(addonDir, "backups"), gameDir, true);
             doc["phase"] = "restored";
             AtomicWriteJson(jpath, doc);
             Directory.Delete(addonDir, true);
@@ -789,6 +817,44 @@ namespace Psylaunch
         static readonly string[] DefaultThumbnails = { "thumbnail.png", "preview.png", "icon.png" };
         static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp" };
         static readonly HashSet<string> IgnoredFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "mod.json", ".ds_store", "thumbs.db" };
+
+        sealed class BoundedReadStream : Stream
+        {
+            readonly Stream _inner;
+            readonly long _total;
+            long _remaining;
+
+            public BoundedReadStream(Stream inner, long length)
+            {
+                _inner = inner;
+                _total = length;
+                _remaining = length;
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return _total; } }
+            public override long Position
+            {
+                get { return _total - _remaining; }
+                set { throw new NotSupportedException(); }
+            }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (_remaining <= 0) return 0;
+                int toRead = (int)Math.Min(count, _remaining);
+                int n = _inner.Read(buffer, offset, toRead);
+                if (n <= 0) throw new ManifestException("Truncated zip entry payload.");
+                _remaining -= n;
+                return n;
+            }
+        }
 
         static IDictionary<string, object> ModsCap(ResolvedManifest manifest)
         {
@@ -1196,29 +1262,29 @@ namespace Psylaunch
                         long dataPos = (long)m.LocalOffset + 30L + ReadU16LE(lh, 26) + ReadU16LE(lh, 28);
                         if (dataPos + m.CompSize > len) throw new ManifestException("Zip entry exceeds archive bounds: " + m.OutRel);
                         fs.Seek(dataPos, SeekOrigin.Begin);
-                        byte[] comp = new byte[m.CompSize];
-                        int cRead = 0;
-                        while (cRead < comp.Length)
-                        {
-                            int n = fs.Read(comp, cRead, comp.Length - cRead);
-                            if (n <= 0) throw new ManifestException("Truncated zip entry payload: " + m.OutRel);
-                            cRead += n;
-                        }
                         long entryWritten = 0;
                         using (var outFs = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None))
                         {
                             if (m.Method == 0)
                             {
-                                outFs.Write(comp, 0, comp.Length);
-                                entryWritten = comp.Length;
-                                extractedTotal += entryWritten;
-                                if (extractedTotal > maxBytes)
-                                    throw new ManifestException("Mod archive exceeds maximum extracted size (" + StagedAddonInstaller.FormatBytes(maxBytes) + ").");
+                                long rem = m.CompSize;
+                                while (rem > 0)
+                                {
+                                    int want = (int)Math.Min(buf.Length, rem);
+                                    int n = fs.Read(buf, 0, want);
+                                    if (n <= 0) throw new ManifestException("Truncated zip entry payload: " + m.OutRel);
+                                    rem -= n;
+                                    entryWritten += n;
+                                    extractedTotal += n;
+                                    if (extractedTotal > maxBytes)
+                                        throw new ManifestException("Mod archive exceeds maximum extracted size (" + StagedAddonInstaller.FormatBytes(maxBytes) + ").");
+                                    outFs.Write(buf, 0, n);
+                                }
                             }
                             else
                             {
-                                using (var ms = new MemoryStream(comp))
-                                using (var ds = new DeflateStream(ms, CompressionMode.Decompress))
+                                using (var bounded = new BoundedReadStream(fs, m.CompSize))
+                                using (var ds = new DeflateStream(bounded, CompressionMode.Decompress, true))
                                 {
                                     int n;
                                     while ((n = ds.Read(buf, 0, buf.Length)) > 0)
@@ -1505,6 +1571,7 @@ namespace Psylaunch
             if (!doc.TryGetValue("controls", out ctrlsO) || !(ctrlsO is IDictionary<string, object>))
                 throw new ManifestException("Invalid mp-mod-suspension.json format.");
             var ctrls = (IDictionary<string, object>)ctrlsO;
+            var pendingUpdates = new List<KeyValuePair<string, List<object>>>();
             var restoredIds = new List<string>();
             var touched = new List<string>();
             foreach (var kv in ctrls)
@@ -1519,9 +1586,10 @@ namespace Psylaunch
                 }
                 if (want.Count == 0) continue;
                 var cur = session.GetValue(kv.Key) as IList<object>;
-                if (cur == null) continue;
+                if (cur == null)
+                    throw new ManifestException("Cannot restore suspended mods: control '" + kv.Key + "' is missing or invalid.");
                 var updated = new List<object>(cur.Count);
-                bool changed = false;
+                var foundKeys = new HashSet<string>(StringComparer.Ordinal);
                 for (int idx = 0; idx < cur.Count; idx++)
                 {
                     var d = cur[idx] as IDictionary<string, object>;
@@ -1532,18 +1600,21 @@ namespace Psylaunch
                         clone["enabled"] = true;
                         updated.Add(clone);
                         restoredIds.Add(ek);
-                        changed = true;
+                        foundKeys.Add(ek);
                     }
                     else
                     {
                         updated.Add(cur[idx]);
                     }
                 }
-                if (changed)
-                {
-                    session.SetValue(kv.Key, updated, true);
-                    touched.Add(kv.Key);
-                }
+                if (foundKeys.Count != want.Count)
+                    throw new ManifestException("Cannot restore suspended mods: missing recorded mod entries in '" + kv.Key + "'.");
+                pendingUpdates.Add(new KeyValuePair<string, List<object>>(kv.Key, updated));
+            }
+            for (int i = 0; i < pendingUpdates.Count; i++)
+            {
+                session.SetValue(pendingUpdates[i].Key, pendingUpdates[i].Value, true);
+                touched.Add(pendingUpdates[i].Key);
             }
             if (File.Exists(stateFile)) File.Delete(stateFile);
             return new ModSuspensionResult

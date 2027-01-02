@@ -306,7 +306,7 @@ class PsylaunchWindow(Adw.ApplicationWindow):
         if not self._is_demo and not self._is_headless:
             jpath = self.session.data_dir / "addons" / "journal.json"
             mpath = self.session.data_dir / "mp-mod-suspension.json"
-            if (jpath.exists() or jpath.is_symlink() or mpath.exists() or mpath.is_symlink()) and not is_game_running_externally(
+            if (self._path_exists_or_inaccessible(jpath) or self._path_exists_or_inaccessible(mpath)) and not is_game_running_externally(
                 self.session.data_dir,
                 self.session.game_dir,
                 self.manifest,
@@ -2740,11 +2740,21 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             suspended_mods=suspended_mods,
         )
 
+    @staticmethod
+    def _path_exists_or_inaccessible(path: Path) -> bool:
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
     def _ensure_pending_recovery_resolved(self) -> bool:
         jpath = self.session.data_dir / "addons" / "journal.json"
         mpath = self.session.data_dir / "mp-mod-suspension.json"
-        has_journal = jpath.exists() or jpath.is_symlink()
-        has_mp = mpath.exists() or mpath.is_symlink()
+        has_journal = self._path_exists_or_inaccessible(jpath)
+        has_mp = self._path_exists_or_inaccessible(mpath)
         if not self._pending_recovery_error and not has_journal and not has_mp:
             return True
         if has_journal:

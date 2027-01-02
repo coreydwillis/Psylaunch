@@ -83,10 +83,14 @@ namespace Psylaunch
             string cur = Path.GetFullPath(candidate);
             while (true)
             {
-                if (File.Exists(cur) || Directory.Exists(cur))
+                try
                 {
                     if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0) return true;
                 }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+                catch (IOException) { return true; }
+                catch (UnauthorizedAccessException) { return true; }
                 string curTrim = cur.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 if (string.Equals(curTrim, root, StringComparison.OrdinalIgnoreCase)) break;
                 string parent = Path.GetDirectoryName(cur);
@@ -351,7 +355,12 @@ namespace Psylaunch
             var info = ParseDoc(raw);
             if (info == null) throw new ManifestException("Invalid snapshot metadata: " + sid);
 
-            string filesRoot = Path.GetFullPath(Path.Combine(snapDir, "files"));
+            string rawFilesDir = Path.GetFullPath(Path.Combine(snapDir, "files"));
+            if ((Directory.Exists(rawFilesDir) || File.Exists(rawFilesDir)) && (File.GetAttributes(rawFilesDir) & FileAttributes.ReparsePoint) != 0)
+                throw new ManifestException("Refusing to restore from reparse snapshot files directory: " + sid);
+            if (info.Entries.Count > 0 && !Directory.Exists(rawFilesDir))
+                throw new ManifestException("Snapshot files directory missing: " + sid);
+            string filesRoot = rawFilesDir;
             if (!filesRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
                 filesRoot += Path.DirectorySeparatorChar;
             var planned = new List<KeyValuePair<string, string>>();
@@ -360,7 +369,7 @@ namespace Psylaunch
                 if (IsUnsafeRel(entry.TargetId) || IsUnsafeRel(entry.TargetPath) || IsUnsafeRel(entry.RelPath))
                     throw new ManifestException("Unsafe path in snapshot " + sid);
                 string src = Path.GetFullPath(Path.Combine(filesRoot, entry.TargetId, entry.RelPath.Replace('/', Path.DirectorySeparatorChar)));
-                if (!src.StartsWith(filesRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(src) || (File.GetAttributes(src) & FileAttributes.ReparsePoint) != 0)
+                if (!src.StartsWith(filesRoot, StringComparison.OrdinalIgnoreCase) || HasReparseAncestor(rawFilesDir, src) || !File.Exists(src))
                     throw new ManifestException("Missing or unsafe snapshot file: " + entry.TargetId + "/" + entry.RelPath);
                 if (!string.Equals(Sha256File(src), entry.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new ManifestException("Snapshot checksum mismatch: " + entry.TargetId + "/" + entry.RelPath);

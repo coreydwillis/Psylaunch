@@ -202,17 +202,22 @@ def _dir_names_for_manifest(manifest: ResolvedManifest) -> list[str]:
     return names
 
 
-def _resolve_case_insensitive(root: Path, rel: str) -> Path | None:
+def _resolve_contained_no_symlink(directory: Path, rel: str) -> Path | None:
+    if _is_unsafe_rel(rel) or not directory.is_dir() or directory.is_symlink():
+        return None
+    root_resolved = directory.resolve()
     parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
     if not parts:
         return None
-    cur = root
+    cur = root_resolved
     for part in parts:
         direct = cur / part
+        if direct.is_symlink():
+            return None
         if direct.exists():
             cur = direct
             continue
-        if not cur.is_dir():
+        if not cur.is_dir() or cur.is_symlink():
             return None
         low = part.lower()
         match: Path | None = None
@@ -223,31 +228,30 @@ def _resolve_case_insensitive(root: Path, rel: str) -> Path | None:
                     break
         except OSError:
             return None
-        if match is None:
+        if match is None or match.is_symlink():
             return None
         cur = match
-    return cur
+    if cur.is_symlink():
+        return None
+    try:
+        resolved = cur.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root_resolved):
+        return None
+    return resolved
 
 
 def has_file_markers(directory: Path, manifest: ResolvedManifest) -> tuple[bool, tuple[str, ...]]:
     inst = manifest.capabilities.get("installer") or {}
     markers = [str(m) for m in (inst.get("fileMarkers") or []) if isinstance(m, str) and m]
-    if not directory.is_dir():
+    if not directory.is_dir() or directory.is_symlink():
         return False, tuple(markers)
-    root = directory.resolve()
     missing: list[str] = []
     for m in markers:
-        if _is_unsafe_rel(m):
-            missing.append(m)
+        cand = _resolve_contained_no_symlink(directory, m)
+        if cand is not None and cand.exists():
             continue
-        cand = (root / m.replace("\\", "/")).resolve()
-        if cand.is_relative_to(root) and cand.exists():
-            continue
-        ci_cand = _resolve_case_insensitive(root, m)
-        if ci_cand is not None:
-            ci_res = ci_cand.resolve()
-            if ci_res.is_relative_to(root) and ci_res.exists():
-                continue
         missing.append(m)
     return len(missing) == 0, tuple(missing)
 
@@ -971,19 +975,10 @@ def verify_game_edition(
     def _digest_for(rel_file: str) -> str | None:
         if rel_file in digest_cache:
             return digest_cache[rel_file]
-        if _is_unsafe_rel(rel_file):
+        cand = _resolve_contained_no_symlink(game_dir, rel_file)
+        if cand is None or not cand.is_file():
             digest_cache[rel_file] = None
             return None
-        cand = (root_resolved / rel_file.replace("\\", "/")).resolve()
-        if not cand.is_relative_to(root_resolved) or not cand.is_file():
-            ci_cand = _resolve_case_insensitive(root_resolved, rel_file)
-            if ci_cand is None:
-                digest_cache[rel_file] = None
-                return None
-            cand = ci_cand.resolve()
-            if not cand.is_relative_to(root_resolved) or not cand.is_file():
-                digest_cache[rel_file] = None
-                return None
         d = sha256_file(cand)
         digest_cache[rel_file] = d
         return d

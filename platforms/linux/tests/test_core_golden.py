@@ -2020,6 +2020,7 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             display_game_path,
             extract_gog_installer,
             find_extractor_tool,
+            has_file_markers,
             list_snapshots,
             restore_snapshot,
             verify_game_edition,
@@ -2197,6 +2198,46 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 JsonStoreDriver(future_json, target_version=1, recover_corrupt=True)
 
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                unreadable_json = base / "unreadable.json"
+                unreadable_json.write_text(json.dumps({"schemaVersion": 1, "keep": True}), encoding="utf-8")
+                os.chmod(unreadable_json, 0)
+                try:
+                    with self.assertRaises(OSError):
+                        JsonStoreDriver(unreadable_json, target_version=1, recover_corrupt=True)
+                finally:
+                    os.chmod(unreadable_json, 0o600)
+                self.assertEqual(json.loads(unreadable_json.read_text(encoding="utf-8")), {"schemaVersion": 1, "keep": True})
+                self.assertEqual(list(base.glob("unreadable.json.corrupt-*")), [])
+
+            # 4b. In-tree symlinked marker and SHA-256 fingerprint files must be rejected
+            import hashlib
+            sym_game = base / "sym_game"
+            sym_game.mkdir()
+            real_bin = sym_game / "real.bin"
+            real_bin.write_bytes(b"exe")
+            sym_marker = sym_game / "GAME.DAT"
+            sym_marker.symlink_to(real_bin)
+            h_exe = hashlib.sha256(b"exe").hexdigest()
+            raw_sym = json.loads((manifest_dir / "launcher.json").read_text(encoding="utf-8"))
+            raw_sym["capabilities"]["installer"]["fileMarkers"] = ["GAME.DAT"]
+            raw_sym["capabilities"]["installer"]["editions"] = [
+                {"id": "sym_ed", "labelKey": "ui.nav.home", "status": "supported", "sha256": {"GAME.DAT": h_exe}}
+            ]
+            sym_m_dir = base / "sym_manifest"
+            shutil.copytree(manifest_dir, sym_m_dir)
+            (sym_m_dir / "launcher.json").write_text(json.dumps(raw_sym), encoding="utf-8")
+            m_sym = load_manifest(sym_m_dir, platform="linux", environment="native")
+            ok_sym, _ = has_file_markers(sym_game, m_sym)
+            self.assertFalse(ok_sym)
+            self.assertFalse(verify_game_edition(sym_game, m_sym).ready)
+            raw_sym["capabilities"]["installer"]["fileMarkers"] = ["real.bin"]
+            (sym_m_dir / "launcher.json").write_text(json.dumps(raw_sym), encoding="utf-8")
+            m_sym_fp = load_manifest(sym_m_dir, platform="linux", environment="native")
+            ed_sym_fp = verify_game_edition(sym_game, m_sym_fp)
+            self.assertEqual(ed_sym_fp.status, "unknown")
+            self.assertIsNone(ed_sym_fp.edition_id)
+
             # 5. RegistryConfigDriver, expanded INI bases, LauncherState source preservation, preferredRuntime in launch plan
             reg_path = base / "reg-store.json"
             reg_drv = RegistryConfigDriver(reg_path)
@@ -2297,6 +2338,22 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             saved_copy.write_bytes(b"corrupted")
             with self.assertRaises(ManifestError):
                 session.restore_snapshot(snap2.id)
+
+            # Symlink tampering inside snapshot files dir and metadata file must be rejected
+            s3_dir = data_dir / "snapshots" / snap3.id
+            s3_saves = s3_dir / "files" / "saves"
+            shutil.rmtree(s3_saves)
+            s3_saves.symlink_to(saves_dir / "DemoSaves")
+            with self.assertRaises(ManifestError):
+                session.restore_snapshot(snap3.id)
+            s3_saves.unlink()
+            s3_meta_ext = base / "ext_snapshot.json"
+            s3_meta = s3_dir / "snapshot.json"
+            shutil.copy2(s3_meta, s3_meta_ext)
+            s3_meta.unlink()
+            s3_meta.symlink_to(s3_meta_ext)
+            with self.assertRaises(ManifestError):
+                session.restore_snapshot(snap3.id)
 
             # Traversal rejection + delete
             with self.assertRaises(ManifestError):

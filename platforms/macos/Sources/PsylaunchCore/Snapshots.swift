@@ -56,14 +56,26 @@ public enum SnapshotManager {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func isSymlink(_ url: URL) -> Bool {
+        if let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
+            return true
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+            return true
+        }
+        return false
+    }
+
     private static func hasSymlinkAncestor(root: URL, candidate: URL) -> Bool {
+        let rootLexPath = root.standardizedFileURL.path
         let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
         var cur = candidate.standardizedFileURL
         while true {
-            if let vals = try? cur.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
+            if isSymlink(cur) {
                 return true
             }
-            if cur.resolvingSymlinksInPath().path == rootPath { break }
+            if cur.path == rootLexPath || cur.resolvingSymlinksInPath().path == rootPath { break }
             let parent = cur.deletingLastPathComponent()
             if parent.path == cur.path { break }
             cur = parent
@@ -284,17 +296,29 @@ public enum SnapshotManager {
         guard fm.fileExists(atPath: snapDir.path, isDirectory: &isDir), isDir.boolValue else {
             throw ManifestError("Snapshot not found: \(sid)")
         }
-        if let vals = try? snapDir.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
+        if isSymlink(snapDir) {
             throw ManifestError("Refusing to restore from symlinked snapshot directory")
         }
         let meta = snapDir.appendingPathComponent("snapshot.json")
+        var isMetaDir: ObjCBool = false
+        guard !isSymlink(meta), fm.fileExists(atPath: meta.path, isDirectory: &isMetaDir), !isMetaDir.boolValue else {
+            throw ManifestError("Snapshot metadata missing: \(sid)")
+        }
         let data = try Data(contentsOf: meta)
         guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let info = parseDoc(raw) else {
             throw ManifestError("Invalid snapshot metadata: \(sid)")
         }
 
-        let filesRoot = snapDir.appendingPathComponent("files", isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        let rawFilesRoot = snapDir.appendingPathComponent("files", isDirectory: true)
+        if isSymlink(rawFilesRoot) {
+            throw ManifestError("Refusing to restore from symlinked snapshot files directory: \(sid)")
+        }
+        var isFilesDir: ObjCBool = false
+        if !info.entries.isEmpty && !(fm.fileExists(atPath: rawFilesRoot.path, isDirectory: &isFilesDir) && isFilesDir.boolValue) {
+            throw ManifestError("Snapshot files directory missing: \(sid)")
+        }
+        let filesRoot = rawFilesRoot.standardizedFileURL.resolvingSymlinksInPath()
         let filesPrefix = filesRoot.path.hasSuffix("/") ? filesRoot.path : filesRoot.path + "/"
         var planned: [(src: URL, dest: URL)] = []
 
@@ -302,8 +326,14 @@ public enum SnapshotManager {
             if isUnsafeRel(entry.targetId) || isUnsafeRel(entry.targetPath) || isUnsafeRel(entry.relPath) {
                 throw ManifestError("Unsafe path in snapshot \(sid)")
             }
-            let src = filesRoot.appendingPathComponent(entry.targetId).appendingPathComponent(entry.relPath).standardizedFileURL.resolvingSymlinksInPath()
-            guard src.path.hasPrefix(filesPrefix), fm.fileExists(atPath: src.path) else {
+            let normRel = entry.relPath.replacingOccurrences(of: "\\", with: "/")
+            let rawSrc = rawFilesRoot.appendingPathComponent(entry.targetId).appendingPathComponent(normRel)
+            if isSymlink(rawSrc) || hasSymlinkAncestor(root: rawFilesRoot, candidate: rawSrc) {
+                throw ManifestError("Missing or unsafe snapshot file: \(entry.targetId)/\(entry.relPath)")
+            }
+            let src = rawSrc.standardizedFileURL.resolvingSymlinksInPath()
+            var isSrcDir: ObjCBool = false
+            guard src.path.hasPrefix(filesPrefix), fm.fileExists(atPath: src.path, isDirectory: &isSrcDir), !isSrcDir.boolValue else {
                 throw ManifestError("Missing or unsafe snapshot file: \(entry.targetId)/\(entry.relPath)")
             }
             if try sha256File(at: src) != entry.sha256 {

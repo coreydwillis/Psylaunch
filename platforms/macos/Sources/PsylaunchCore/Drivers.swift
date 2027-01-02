@@ -175,9 +175,9 @@ public final class JsonStoreDriver {
             data = ["schemaVersion": targetVersion]
             return
         }
+        let raw = try Data(contentsOf: url)
         let obj: [String: Any]
         do {
-            let raw = try Data(contentsOf: url)
             guard let parsed = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
                 if recoverCorrupt {
                     try backupAndRecover()

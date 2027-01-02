@@ -1450,9 +1450,11 @@ namespace Psylaunch
                     psi.EnvironmentVariables["PATH"] = curPath.Length > 0 ? toolDir + Path.PathSeparator + curPath : toolDir;
                 }
             }
+            using (var job = new ProcessJobHandle())
             using (var proc = Process.Start(psi))
             {
                 if (proc == null) throw new InvalidOperationException("Failed to start " + fileName);
+                job.Assign(proc);
                 string errBuf = "";
                 System.Threading.Thread errThread = null;
                 if (!useShellExecute)
@@ -1471,7 +1473,8 @@ namespace Psylaunch
                     {
                         if (isCancelled != null && isCancelled())
                         {
-                            try { proc.Kill(); } catch { }
+                            ProcessTreeKiller.TerminateTree(proc, job);
+                            if (errThread != null) errThread.Join(500);
                             throw new InstallerCanceledException(ManifestLoader.UiText(uiStrings, "ui.installer.canceled"));
                         }
                         string trimmed = line.Trim();
@@ -1490,7 +1493,8 @@ namespace Psylaunch
                     {
                         if (isCancelled != null && isCancelled())
                         {
-                            try { proc.Kill(); } catch { }
+                            ProcessTreeKiller.TerminateTree(proc, job);
+                            if (errThread != null) errThread.Join(500);
                             throw new InstallerCanceledException(ManifestLoader.UiText(uiStrings, "ui.installer.canceled"));
                         }
                     }

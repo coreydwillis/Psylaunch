@@ -66,7 +66,8 @@ def _validate_snapshot_id(snapshot_id: str) -> str:
 
 def _has_symlink_ancestor(root: Path, candidate: Path) -> bool:
     """Return True if candidate or any component strictly under root is a symlink."""
-    cur = candidate
+    root_lex = Path(os.path.abspath(root))
+    cur = Path(os.path.abspath(candidate))
     root_res = root.resolve()
     while True:
         try:
@@ -74,11 +75,13 @@ def _has_symlink_ancestor(root: Path, candidate: Path) -> bool:
                 return True
         except OSError:
             return True
+        if cur == root_lex:
+            break
         try:
             if cur.resolve() == root_res:
                 break
         except OSError:
-            break
+            return True
         if cur.parent == cur:
             break
         cur = cur.parent
@@ -308,13 +311,21 @@ def restore_snapshot(
     if info is None:
         raise ManifestError(f"Invalid snapshot metadata: {sid}")
 
-    files_root = (snap_dir / "files").resolve()
+    raw_files_root = snap_dir / "files"
+    if raw_files_root.is_symlink():
+        raise ManifestError(f"Refusing to restore from symlinked snapshot files directory: {sid}")
+    if info.entries and not raw_files_root.is_dir():
+        raise ManifestError(f"Snapshot files directory missing: {sid}")
+    files_root = raw_files_root.resolve()
     planned: list[tuple[Path, Path, Path]] = []
     # Phase 1: Validate all sources, digests, and destinations before touching live files
     for entry in info.entries:
         if _is_unsafe_rel(entry.target_id) or _is_unsafe_rel(entry.target_path) or _is_unsafe_rel(entry.rel_path):
             raise ManifestError(f"Unsafe path in snapshot {sid}")
-        src = (files_root / entry.target_id / Path(entry.rel_path)).resolve()
+        raw_src = raw_files_root / entry.target_id / Path(entry.rel_path.replace("\\", "/"))
+        if raw_src.is_symlink() or _has_symlink_ancestor(raw_files_root, raw_src):
+            raise ManifestError(f"Missing or unsafe snapshot file: {entry.target_id}/{entry.rel_path}")
+        src = raw_src.resolve()
         if not src.is_relative_to(files_root) or not src.is_file() or src.is_symlink():
             raise ManifestError(f"Missing or unsafe snapshot file: {entry.target_id}/{entry.rel_path}")
         if _sha256_file(src) != entry.sha256:

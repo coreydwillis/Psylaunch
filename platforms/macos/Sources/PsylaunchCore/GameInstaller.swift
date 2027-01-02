@@ -160,26 +160,39 @@ public enum GameInstaller {
         return names
     }
 
+    private static func isSymlink(_ url: URL) -> Bool {
+        if let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
+            return true
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+            return true
+        }
+        return false
+    }
+
     public static func resolveContainedCaseInsensitive(root: URL, relPath: String) -> URL? {
         guard !isUnsafeRelative(relPath) else { return nil }
         let fm = FileManager.default
+        var isRootDir: ObjCBool = false
+        guard !isSymlink(root), fm.fileExists(atPath: root.path, isDirectory: &isRootDir), isRootDir.boolValue else {
+            return nil
+        }
         let resolvedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         let prefix = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
-        let direct = resolvedRoot.appendingPathComponent(relPath.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL.resolvingSymlinksInPath()
-        if (direct.path.hasPrefix(prefix) || direct.path == resolvedRoot.path), fm.fileExists(atPath: direct.path) {
-            return direct
-        }
         let parts = relPath.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
         guard !parts.isEmpty else { return nil }
         var cur = resolvedRoot
         for part in parts {
             let exact = cur.appendingPathComponent(part)
+            if isSymlink(exact) { return nil }
             if fm.fileExists(atPath: exact.path) {
                 cur = exact
                 continue
             }
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: cur.path, isDirectory: &isDir), isDir.boolValue,
+            guard !isSymlink(cur),
+                  fm.fileExists(atPath: cur.path, isDirectory: &isDir), isDir.boolValue,
                   let entries = try? fm.contentsOfDirectory(atPath: cur.path) else {
                 return nil
             }
@@ -187,10 +200,13 @@ public enum GameInstaller {
             guard let matched = entries.first(where: { $0.lowercased() == low }) else {
                 return nil
             }
-            cur = cur.appendingPathComponent(matched)
+            let next = cur.appendingPathComponent(matched)
+            if isSymlink(next) { return nil }
+            cur = next
         }
+        if isSymlink(cur) { return nil }
         let finalResolved = cur.standardizedFileURL.resolvingSymlinksInPath()
-        guard finalResolved.path.hasPrefix(prefix) || finalResolved.path == resolvedRoot.path,
+        guard finalResolved.path.hasPrefix(prefix),
               fm.fileExists(atPath: finalResolved.path) else {
             return nil
         }

@@ -212,12 +212,26 @@ namespace Psylaunch
                 Data["schemaVersion"] = TargetVersion;
                 return;
             }
+            string text;
+            try
+            {
+                text = File.ReadAllText(FilePath, new UTF8Encoding(false, true));
+            }
+            catch (DecoderFallbackException ex)
+            {
+                if (RecoverCorrupt)
+                {
+                    BackupAndRecover();
+                    return;
+                }
+                throw new ManifestException(FilePath + ": failed to load settings store (" + ex.Message + ")");
+            }
             IDictionary<string, object> raw;
             try
             {
-                raw = MiniJson.Parse(File.ReadAllText(FilePath, Encoding.UTF8)) as IDictionary<string, object>;
+                raw = MiniJson.Parse(text) as IDictionary<string, object>;
             }
-            catch (Exception ex)
+            catch (FormatException ex)
             {
                 if (RecoverCorrupt)
                 {

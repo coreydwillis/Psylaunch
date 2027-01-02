@@ -3313,6 +3313,93 @@ namespace PsylaunchTests
                 catch (ManifestException) { futureThrew = true; }
                 Assert(futureThrew, "future schemaVersion still throws");
 
+                string badUtf8 = Path.Combine(td, "bad_utf8.json");
+                File.WriteAllBytes(badUtf8, new byte[] { 0xFF, 0xFE, 0x7B });
+                var recUtf8 = new JsonStoreDriver(badUtf8, 1, null, true);
+                Assert(recUtf8.RecoveredFromCorruption && !string.IsNullOrEmpty(recUtf8.CorruptBackupPath) && File.Exists(recUtf8.CorruptBackupPath), "invalid UTF-8 backed up and recovered");
+
+                string unreadableJson = Path.Combine(td, "unreadable.json");
+                File.WriteAllText(unreadableJson, "{\"schemaVersion\":1,\"keep\":true}", System.Text.Encoding.UTF8);
+                if (!OperatingSystem.IsWindows())
+                {
+                    if (!string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+                    {
+                        File.SetUnixFileMode(unreadableJson, UnixFileMode.None);
+                        bool ioThrew = false;
+                        try { new JsonStoreDriver(unreadableJson, 1, null, true); }
+                        catch (UnauthorizedAccessException) { ioThrew = true; }
+                        catch (IOException) { ioThrew = true; }
+                        finally { File.SetUnixFileMode(unreadableJson, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+                        Assert(ioThrew, "unreadable JsonStoreDriver propagates IO/permission error");
+                        Assert(File.ReadAllText(unreadableJson, System.Text.Encoding.UTF8).Contains("\"keep\":true"), "unreadable file preserved");
+                        Assert(Directory.GetFiles(td, "unreadable.json.corrupt-*").Length == 0, "no corrupt backup created on permission error");
+                    }
+                }
+                else
+                {
+                    bool ioThrew = false;
+                    using (new FileStream(unreadableJson, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        try { new JsonStoreDriver(unreadableJson, 1, null, true); }
+                        catch (IOException) { ioThrew = true; }
+                        catch (UnauthorizedAccessException) { ioThrew = true; }
+                    }
+                    Assert(ioThrew, "locked JsonStoreDriver propagates IOException");
+                    Assert(File.ReadAllText(unreadableJson, System.Text.Encoding.UTF8).Contains("\"keep\":true"), "locked file preserved");
+                    Assert(Directory.GetFiles(td, "unreadable.json.corrupt-*").Length == 0, "no corrupt backup created on lock error");
+                }
+
+                // 4b. In-tree symlinked marker and SHA-256 fingerprint files must be rejected
+                string symGame = Path.Combine(td, "sym_game");
+                Directory.CreateDirectory(symGame);
+                string realBin = Path.Combine(symGame, "real.bin");
+                File.WriteAllText(realBin, "exe");
+                string symMarker = Path.Combine(symGame, "GAME.DAT");
+                bool canSymlink = false;
+                try { File.CreateSymbolicLink(symMarker, realBin); canSymlink = true; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (canSymlink)
+                {
+                    string hExe;
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                    {
+                        byte[] hb = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes("exe"));
+                        var sb = new StringBuilder(hb.Length * 2);
+                        for (int i = 0; i < hb.Length; i++) sb.Append(hb[i].ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+                        hExe = sb.ToString();
+                    }
+                    string symManifestDir = Path.Combine(td, "sym_manifest");
+                    Directory.CreateDirectory(symManifestDir);
+                    foreach (string fn in Directory.GetFiles(manifestDir))
+                        File.Copy(fn, Path.Combine(symManifestDir, Path.GetFileName(fn)), true);
+                    var rawSym = MiniJson.Parse(MiniJson.Write(rawM, false)) as Dictionary<string, object>;
+                    var symCaps = rawSym["capabilities"] as Dictionary<string, object>;
+                    var symInst = symCaps["installer"] as Dictionary<string, object>;
+                    symInst["fileMarkers"] = new List<object> { "GAME.DAT" };
+                    symInst["editions"] = new List<object>
+                    {
+                        new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "id", "sym_ed" },
+                            { "labelKey", "ui.nav.home" },
+                            { "status", "supported" },
+                            { "sha256", new Dictionary<string, object>(StringComparer.Ordinal) { { "GAME.DAT", hExe } } },
+                        }
+                    };
+                    string symMPath = Path.Combine(symManifestDir, "launcher.json");
+                    File.WriteAllText(symMPath, MiniJson.Write(rawSym, true), System.Text.Encoding.UTF8);
+                    var mSym = ManifestLoader.Load(symManifestDir, "windows", "native", stdPath);
+                    List<string> symMissing;
+                    Assert(!GameInstaller.HasFileMarkers(symGame, mSym, out symMissing), "symlinked marker rejected");
+                    Assert(!GameInstaller.VerifyGameEdition(symGame, mSym).Ready, "symlinked marker edition not ready");
+                    symInst["fileMarkers"] = new List<object> { "real.bin" };
+                    File.WriteAllText(symMPath, MiniJson.Write(rawSym, true), System.Text.Encoding.UTF8);
+                    var mSymFp = ManifestLoader.Load(symManifestDir, "windows", "native", stdPath);
+                    var edSymFp = GameInstaller.VerifyGameEdition(symGame, mSymFp);
+                    Assert(edSymFp.Status == "unknown" && string.IsNullOrEmpty(edSymFp.EditionId), "symlinked fingerprint rejected");
+                }
+
                 // 5. RegistryConfigDriver, expanded INI bases, source preservation, and snapshots
                 string regPath = Path.Combine(td, "reg-store.json");
                 var regDrv = new RegistryConfigDriver(regPath, false);
@@ -3420,6 +3507,28 @@ namespace PsylaunchTests
                 try { session.RestoreSnapshot(s2.Id); }
                 catch (ManifestException) { tamperThrew = true; }
                 Assert(tamperThrew, "tampered snapshot rejected");
+
+                if (canSymlink)
+                {
+                    string s3Dir = Path.Combine(dataDir, "snapshots", s3.Id);
+                    string s3Saves = Path.Combine(s3Dir, "files", "saves");
+                    Directory.Delete(s3Saves, true);
+                    Directory.CreateSymbolicLink(s3Saves, Path.Combine(savesDir, "DemoSaves"));
+                    bool symSnapDirThrew = false;
+                    try { session.RestoreSnapshot(s3.Id); }
+                    catch (ManifestException) { symSnapDirThrew = true; }
+                    Assert(symSnapDirThrew, "symlinked snapshot files ancestor rejected");
+                    Directory.Delete(s3Saves);
+                    string s3MetaExt = Path.Combine(td, "ext_snapshot.json");
+                    string s3Meta = Path.Combine(s3Dir, "snapshot.json");
+                    File.Copy(s3Meta, s3MetaExt, true);
+                    File.Delete(s3Meta);
+                    File.CreateSymbolicLink(s3Meta, s3MetaExt);
+                    bool symMetaThrew = false;
+                    try { session.RestoreSnapshot(s3.Id); }
+                    catch (ManifestException) { symMetaThrew = true; }
+                    Assert(symMetaThrew, "symlinked snapshot.json rejected");
+                }
 
                 bool travThrew = false;
                 try { SnapshotManager.RestoreSnapshot(dataDir, "../escape", session.ResolveBaseDir); }

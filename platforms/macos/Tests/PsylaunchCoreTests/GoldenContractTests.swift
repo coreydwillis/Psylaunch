@@ -2656,6 +2656,50 @@ final class GoldenContractTests: XCTestCase {
         try Data("{\"schemaVersion\":99,\"settings\":{}}".utf8).write(to: futureJson)
         XCTAssertThrowsError(try JsonStoreDriver(url: futureJson, targetVersion: 1, recoverCorrupt: true))
 
+        if geteuid() != 0 {
+            let unreadableJson = tmp.appendingPathComponent("unreadable.json")
+            try Data("{\"schemaVersion\":1,\"keep\":true}".utf8).write(to: unreadableJson)
+            try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableJson.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadableJson.path) }
+            XCTAssertThrowsError(try JsonStoreDriver(url: unreadableJson, targetVersion: 1, recoverCorrupt: true))
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadableJson.path)
+            let intact = try String(contentsOf: unreadableJson, encoding: .utf8)
+            XCTAssertTrue(intact.contains("\"keep\":true"))
+            let entries = (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
+            XCTAssertFalse(entries.contains(where: { $0.hasPrefix("unreadable.json.corrupt-") }))
+        }
+
+        // 4b. In-tree symlinked marker and SHA-256 fingerprint files must be rejected
+        let symGame = tmp.appendingPathComponent("sym_game", isDirectory: true)
+        try fm.createDirectory(at: symGame, withIntermediateDirectories: true)
+        let realBin = symGame.appendingPathComponent("real.bin")
+        try Data("exe".utf8).write(to: realBin)
+        let symMarker = symGame.appendingPathComponent("GAME.DAT")
+        try fm.createSymbolicLink(at: symMarker, withDestinationURL: realBin)
+        let hExe = SHA256.hash(data: Data("exe".utf8)).map { String(format: "%02x", $0) }.joined()
+        let symManifestDir = tmp.appendingPathComponent("sym_manifest", isDirectory: true)
+        try fm.copyItem(at: manifestDir, to: symManifestDir)
+        var rawSym = rawM
+        var symCaps = (rawSym["capabilities"] as? [String: Any]) ?? [:]
+        var symInst = (symCaps["installer"] as? [String: Any]) ?? [:]
+        symInst["fileMarkers"] = ["GAME.DAT"]
+        symInst["editions"] = [["id": "sym_ed", "labelKey": "ui.nav.home", "status": "supported", "sha256": ["GAME.DAT": hExe]]]
+        symCaps["installer"] = symInst
+        rawSym["capabilities"] = symCaps
+        let symMURL = symManifestDir.appendingPathComponent("launcher.json")
+        try JSONSerialization.data(withJSONObject: rawSym, options: [.sortedKeys]).write(to: symMURL)
+        let mSym = try ManifestLoader.load(manifestDir: symManifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        XCTAssertFalse(GameInstaller.hasFileMarkers(at: symGame, manifest: mSym).ok)
+        XCTAssertFalse(GameInstaller.verifyGameEdition(gameDir: symGame, manifest: mSym).ready)
+        symInst["fileMarkers"] = ["real.bin"]
+        symCaps["installer"] = symInst
+        rawSym["capabilities"] = symCaps
+        try JSONSerialization.data(withJSONObject: rawSym, options: [.sortedKeys]).write(to: symMURL)
+        let mSymFp = try ManifestLoader.load(manifestDir: symManifestDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let edSymFp = GameInstaller.verifyGameEdition(gameDir: symGame, manifest: mSymFp)
+        XCTAssertEqual(edSymFp.status, "unknown")
+        XCTAssertNil(edSymFp.editionId)
+
         // 5. RegistryConfigDriver, expanded INI bases, source preservation, and snapshots
         let regURL = tmp.appendingPathComponent("reg-store.json")
         let regDrv = RegistryConfigDriver(url: regURL)
@@ -2752,6 +2796,21 @@ final class GoldenContractTests: XCTestCase {
         let savedCopy = dataDir.appendingPathComponent("snapshots/\(s2.id)/files/saves/slot1.sav")
         try Data("corrupted".utf8).write(to: savedCopy)
         XCTAssertThrowsError(try session.restoreSnapshot(s2.id))
+
+        // Symlink tampering inside snapshot files dir and metadata file must be rejected
+        let s3Dir = dataDir.appendingPathComponent("snapshots/\(s3.id)", isDirectory: true)
+        let s3Saves = s3Dir.appendingPathComponent("files/saves", isDirectory: true)
+        try fm.removeItem(at: s3Saves)
+        try fm.createSymbolicLink(at: s3Saves, withDestinationURL: savesDir.appendingPathComponent("DemoSaves", isDirectory: true))
+        XCTAssertThrowsError(try session.restoreSnapshot(s3.id))
+        try fm.removeItem(at: s3Saves)
+        let s3MetaExt = tmp.appendingPathComponent("ext_snapshot.json")
+        let s3Meta = s3Dir.appendingPathComponent("snapshot.json")
+        try fm.copyItem(at: s3Meta, to: s3MetaExt)
+        try fm.removeItem(at: s3Meta)
+        try fm.createSymbolicLink(at: s3Meta, withDestinationURL: s3MetaExt)
+        XCTAssertThrowsError(try session.restoreSnapshot(s3.id))
+
         XCTAssertThrowsError(try SnapshotManager.restoreSnapshot(dataDir: dataDir, snapshotId: "../escape", resolveBase: session.resolveBaseDir))
         XCTAssertTrue(try session.deleteSnapshot(s3.id))
         XCTAssertEqual(session.listSnapshots().count, 1)

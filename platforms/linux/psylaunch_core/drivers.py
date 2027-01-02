@@ -309,9 +309,10 @@ class JsonStoreDriver:
         if not self.path.is_file():
             self.data = {"schemaVersion": self.target_version}
             return
+        raw_bytes = self.path.read_bytes()
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raw = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as exc:
             if self.recover_corrupt:
                 self._backup_and_recover()
                 return

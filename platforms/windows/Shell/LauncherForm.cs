@@ -796,6 +796,8 @@ namespace Psylaunch.Shell
             LayoutActivePage();
         }
 
+        internal void RelayoutActivePage() { LayoutActivePage(); }
+
         void LayoutActivePage()
         {
             if (_activePage == "home")

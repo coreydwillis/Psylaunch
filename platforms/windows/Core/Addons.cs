@@ -1375,13 +1375,21 @@ namespace Psylaunch
                         }
                         result.Add(clone);
                     }
-                    else if (entry is string && byId.ContainsKey((string)entry))
+                    else if (entry is string)
                     {
-                        var meta = byId[(string)entry];
-                        seen.Add(meta.Id);
-                        var d = new Dictionary<string, object> { { "id", meta.Id }, { "name", meta.Name }, { "enabled", true } };
-                        ApplyMeta(d, meta);
-                        result.Add(d);
+                        string strId = (string)entry;
+                        ModPackageInfo meta;
+                        if (byId.TryGetValue(strId, out meta))
+                        {
+                            seen.Add(meta.Id);
+                            var d = new Dictionary<string, object> { { "id", meta.Id }, { "name", meta.Name }, { "enabled", true } };
+                            ApplyMeta(d, meta);
+                            result.Add(d);
+                        }
+                        else
+                        {
+                            result.Add(new Dictionary<string, object> { { "id", strId }, { "name", strId }, { "enabled", true } });
+                        }
                     }
                 }
             }

@@ -1272,11 +1272,15 @@ public enum ModManager {
                     applyMeta(&dict, meta)
                 }
                 result.append(dict)
-            } else if let str = entry as? String, let meta = byId[str] {
-                seen.insert(str)
-                var d: [String: Any] = ["id": meta.id, "name": meta.name, "enabled": true]
-                applyMeta(&d, meta)
-                result.append(d)
+            } else if let str = entry as? String {
+                if let meta = byId[str] {
+                    seen.insert(str)
+                    var d: [String: Any] = ["id": meta.id, "name": meta.name, "enabled": true]
+                    applyMeta(&d, meta)
+                    result.append(d)
+                } else {
+                    result.append(["id": str, "name": str, "enabled": true])
+                }
             }
         }
         for meta in discovered where !seen.contains(meta.id) {

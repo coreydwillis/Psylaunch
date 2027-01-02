@@ -611,24 +611,27 @@ def merge_discovered_mods(current_items: list[Any], discovered: list[ModPackageI
                     item["thumbnailPath"] = meta.thumbnail_path
                 item["files"] = list(meta.rel_files)
             result.append(item)
-        elif isinstance(entry, str) and entry in by_id:
-            meta = by_id[entry]
-            seen.add(entry)
-            item = {
-                "id": meta.id,
-                "name": meta.name,
-                "enabled": True,
-                "files": list(meta.rel_files),
-            }
-            if meta.version:
-                item["version"] = meta.version
-            if meta.author:
-                item["author"] = meta.author
-            if meta.description:
-                item["description"] = meta.description
-            if meta.thumbnail_path:
-                item["thumbnailPath"] = meta.thumbnail_path
-            result.append(item)
+        elif isinstance(entry, str):
+            if entry in by_id:
+                meta = by_id[entry]
+                seen.add(entry)
+                item = {
+                    "id": meta.id,
+                    "name": meta.name,
+                    "enabled": True,
+                    "files": list(meta.rel_files),
+                }
+                if meta.version:
+                    item["version"] = meta.version
+                if meta.author:
+                    item["author"] = meta.author
+                if meta.description:
+                    item["description"] = meta.description
+                if meta.thumbnail_path:
+                    item["thumbnailPath"] = meta.thumbnail_path
+                result.append(item)
+            else:
+                result.append({"id": entry, "name": entry, "enabled": True})
     for meta in discovered:
         if meta.id in seen:
             continue

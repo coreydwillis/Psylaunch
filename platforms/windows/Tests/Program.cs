@@ -3740,6 +3740,8 @@ namespace PsylaunchTests
 
                 var imp = ModManager.ImportModZip(goodZip, gameDir, m, null, 10000000);
                 Assert(imp.Mod.Id == "alpha" && imp.Mod.Name == "Alpha Pack", "mod imported cleanly");
+                var merged = ModManager.MergeDiscoveredMods(new List<object> { "keep-me", "alpha" }, new List<ModPackageInfo> { imp.Mod });
+                Assert(merged.Count == 2 && (string)((IDictionary<string, object>)merged[0])["id"] == "keep-me" && (bool)((IDictionary<string, object>)merged[0])["enabled"] && (string)((IDictionary<string, object>)merged[1])["id"] == "alpha", "MergeDiscoveredMods preserves unknown string entries");
                 Assert(ModManager.IsSafeModThumbnail(imp.Mod.ThumbnailPath, gameDir, m), "safe thumbnail inside mods_root");
                 Assert(!ModManager.IsSafeModThumbnail(Path.Combine(td, "outside.png"), gameDir, m), "outside thumbnail rejected");
 

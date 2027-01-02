@@ -2505,6 +2505,7 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             is_multiplayer_launch_mode,
             is_safe_mod_thumbnail,
             list_installed_addons,
+            merge_discovered_mods,
             recover_interrupted_addon,
             remove_staged_addon,
             restore_suspended_mods,
@@ -2573,6 +2574,9 @@ class LinuxCoreGoldenTests(unittest.TestCase):
             self.assertEqual(imp.mod.id, "alpha")
             self.assertEqual(imp.mod.name, "Alpha Pack")
             self.assertEqual(imp.mod.version, "1.2.0")
+            merged = merge_discovered_mods(["keep-me", "alpha"], [imp.mod])
+            self.assertEqual([x["id"] for x in merged], ["keep-me", "alpha"])
+            self.assertTrue(merged[0]["enabled"])
             self.assertIsNotNone(imp.mod.thumbnail_path)
             self.assertTrue(is_safe_mod_thumbnail(imp.mod.thumbnail_path, game_dir, m))
             self.assertFalse(is_safe_mod_thumbnail(base / "outside.png", game_dir, m))

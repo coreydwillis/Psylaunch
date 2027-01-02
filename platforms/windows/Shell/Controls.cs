@@ -1202,7 +1202,7 @@ namespace Psylaunch.Shell
                 }
                 return new RowCard(binding, subPanel, new List<Control>(), subPanel, v =>
                 {
-                    RebuildOrderedSubPanel(subPanel, v as IList<object>, binding, ui, apply, session, owner, gameDirFn, canZipImport, selectedId, onChanged);
+                    RebuildOrderedSubPanel(subPanel, v as IList<object>, binding, ui, apply, session, owner, gameDirFn, canZipImport, selectedId);
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 
@@ -1501,8 +1501,7 @@ namespace Psylaunch.Shell
             Form owner,
             Func<string> gameDirFn,
             bool canZipImport,
-            string[] selectedId,
-            Action onChanged)
+            string[] selectedId)
         {
             bool richMode = binding.DetailsPane || binding.ShowConflicts || canZipImport;
             IList<object> items = richMode ? (IList<object>)EnrichModItems(rawItems, session, gameDirFn) : (rawItems ?? new List<object>());
@@ -1610,14 +1609,20 @@ namespace Psylaunch.Shell
                 var btnDown = new FluentButton { Text = Ui(ui, "ui.list.move_down"), Enabled = idx + 1 < items.Count };
                 btnDown.Width = btnDown.IdealWidth(88);
 
+                EventHandler onSelect = null;
                 if (binding.DetailsPane && detailsPanel != null)
                 {
-                    EventHandler onSelect = (s, e) =>
+                    onSelect = (s, e) =>
                     {
                         selectedId[0] = mid;
                         PopulateDetailsPanel(detailsPanel, items, selectedId[0], conflicts, binding, ui, session, gameDirFn);
-                        LayoutDetailsPanel(detailsPanel, detailsPanel.Width);
-                        if (onChanged != null) onChanged();
+                        int dh = LayoutDetailsPanel(detailsPanel, detailsPanel.Width);
+                        detailsPanel.Height = dh;
+                        var card = subPanel.Parent as RowCard;
+                        if (card != null && card.Width > 0) card.LayoutCard(card.Width);
+                        var form = owner as LauncherForm;
+                        if (form != null) form.RelayoutActivePage();
+                        detailsPanel.Invalidate();
                     };
                     row.Click += onSelect;
                     lbl.Click += onSelect;
@@ -1649,16 +1654,8 @@ namespace Psylaunch.Shell
                         AutoSize = false,
                         Tag = "sub",
                     };
-                    if (binding.DetailsPane && detailsPanel != null)
-                    {
-                        subLbl.Click += (s, e) =>
-                        {
-                            selectedId[0] = mid;
-                            PopulateDetailsPanel(detailsPanel, items, selectedId[0], conflicts, binding, ui, session, gameDirFn);
-                            LayoutDetailsPanel(detailsPanel, detailsPanel.Width);
-                            if (onChanged != null) onChanged();
-                        };
-                    }
+                    if (onSelect != null)
+                        subLbl.Click += onSelect;
                     row.Controls.Add(subLbl);
                 }
                 if (hasToggle)

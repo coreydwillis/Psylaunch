@@ -1808,7 +1808,7 @@ final class GoldenContractTests: XCTestCase {
     }
 
     func testLoggingPrereleaseAndGitHubAuth() throws {
-        let root = Self.repoRoot()
+        let root = repoRoot
         let demoDir = root.appendingPathComponent("demo-game")
         let stdPath = root.appendingPathComponent("core/std_controls.json")
         try withTempDir { td in

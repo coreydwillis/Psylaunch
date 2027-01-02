@@ -2487,6 +2487,7 @@ final class GoldenContractTests: XCTestCase {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("psylaunch-rw-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         do {
+            try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
             let customGame = tmp.appendingPathComponent("demo")
             try FileManager.default.copyItem(at: demoDir, to: customGame)
             let rwJson = "{\"radialWheel\":{\"slotCount\":6,\"selectedBorder\":\"#4da3ff\",\"deadzone\":0.4}}"

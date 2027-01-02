@@ -678,47 +678,129 @@ public final class RuntimeSession {
         return manifest.supportedControllerTypes.first ?? "xbox"
     }
 
+    private func resolveControlDisplayLabel(_ controlId: String) -> String {
+        guard let ctrl = manifest.controlsById[controlId],
+              let val = getValue(controlId) else {
+            return ""
+        }
+        for opt in resolveChoices(ctrl) {
+            if JsonValues.equals(opt.value, val) {
+                return opt.label
+            }
+        }
+        if let b = val as? Bool {
+            return b ? "true" : "false"
+        }
+        return String(describing: val)
+    }
+
     public func resolveDiagramCallouts(_ ctrl: ControlSpec) -> [String: String] {
         var out = ctrl.callouts
-        guard let rbid = ctrl.rebindControlId,
-              !rbid.isEmpty,
-              let rbCtrl = manifest.controlsById[rbid],
-              rbCtrl.type == "rebind_table" else {
-            return out
-        }
-        let bindings = InputNames.normalizeBindingsMap(getValue(rbCtrl.id), actions: rbCtrl.actions)
         var byBtn: [String: [String]] = [:]
-        for act in rbCtrl.actions {
-            if let padInput = bindings[act.id]?["gamepad"], !padInput.isEmpty {
-                byBtn[padInput, default: []].append(act.label)
+        if let rbid = ctrl.rebindControlId,
+           !rbid.isEmpty,
+           let rbCtrl = manifest.controlsById[rbid],
+           rbCtrl.type == "rebind_table" {
+            let bindings = InputNames.normalizeBindingsMap(getValue(rbCtrl.id), actions: rbCtrl.actions)
+            for act in rbCtrl.actions {
+                if let padInput = bindings[act.id]?["gamepad"], !padInput.isEmpty {
+                    byBtn[padInput, default: []].append(act.label)
+                }
             }
         }
         func joined(_ btn: String) -> String {
             (byBtn[btn] ?? []).joined(separator: " / ")
         }
-        for (slotKey, btn) in [
+        let directSlots: [(String, String)] = [
             ("L2", "GamepadL2"), ("L1", "GamepadL1"), ("View", "GamepadSelect"),
             ("R2", "GamepadR2"), ("R1", "GamepadR1"), ("Menu", "GamepadStart"),
-        ] {
-            let val = joined(btn)
-            if !val.isEmpty { out[slotKey] = val }
+        ]
+        let stickSlots: [(String, String)] = [("LeftStick", "GamepadL3"), ("RightStick", "GamepadR3")]
+        let faceBtns = ["GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast"]
+        let dpadBtns = ["GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight"]
+
+        if !byBtn.isEmpty {
+            for (slotKey, btn) in directSlots {
+                let val = joined(btn)
+                if !val.isEmpty { out[slotKey] = val }
+            }
+            for (slotKey, btn) in stickSlots {
+                let val = joined(btn)
+                if !val.isEmpty {
+                    let existing = (out[slotKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !existing.isEmpty && !existing.contains(val) {
+                        out[slotKey] = "\(existing) · \(val)"
+                    } else if existing.isEmpty {
+                        out[slotKey] = val
+                    }
+                }
+            }
+            let faceParts = faceBtns.map(joined).filter { !$0.isEmpty }
+            if !faceParts.isEmpty { out["Face"] = faceParts.joined(separator: " · ") }
+            let dpadParts = dpadBtns.map(joined).filter { !$0.isEmpty }
+            if !dpadParts.isEmpty { out["Dpad"] = dpadParts.joined(separator: " / ") }
         }
-        for (slotKey, btn) in [("LeftStick", "GamepadL3"), ("RightStick", "GamepadR3")] {
-            let val = joined(btn)
-            if !val.isEmpty {
-                let existing = (out[slotKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !existing.isEmpty && !existing.contains(val) {
-                    out[slotKey] = "\(existing) · \(val)"
-                } else if existing.isEmpty {
+
+        if !ctrl.slotControls.isEmpty {
+            var slotByBtn: [String: String] = [:]
+            for (btn, refId) in ctrl.slotControls {
+                let label = resolveControlDisplayLabel(refId)
+                if !label.isEmpty {
+                    slotByBtn[btn] = label
+                }
+            }
+            for (slotKey, btn) in directSlots {
+                if let val = slotByBtn[btn], !val.isEmpty {
                     out[slotKey] = val
                 }
             }
+            for (slotKey, btn) in stickSlots {
+                if let val = slotByBtn[btn], !val.isEmpty {
+                    let existing = (out[slotKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !existing.isEmpty && !existing.contains(val) {
+                        out[slotKey] = "\(existing) · \(val)"
+                    } else if existing.isEmpty {
+                        out[slotKey] = val
+                    }
+                }
+            }
+            if faceBtns.contains(where: { slotByBtn[$0] != nil }) {
+                let faceParts = faceBtns.map { b -> String in
+                    if let sv = slotByBtn[b], !sv.isEmpty { return sv }
+                    return joined(b)
+                }.filter { !$0.isEmpty }
+                if !faceParts.isEmpty { out["Face"] = faceParts.joined(separator: " · ") }
+            }
+            if dpadBtns.contains(where: { slotByBtn[$0] != nil }) {
+                let dpadParts = dpadBtns.map { b -> String in
+                    if let sv = slotByBtn[b], !sv.isEmpty { return sv }
+                    return joined(b)
+                }.filter { !$0.isEmpty }
+                if !dpadParts.isEmpty { out["Dpad"] = dpadParts.joined(separator: " / ") }
+            }
         }
-        let faceParts = ["GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast"].map(joined).filter { !$0.isEmpty }
-        if !faceParts.isEmpty { out["Face"] = faceParts.joined(separator: " · ") }
-        let dpadParts = ["GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight"].map(joined).filter { !$0.isEmpty }
-        if !dpadParts.isEmpty { out["Dpad"] = dpadParts.joined(separator: " / ") }
         return out
+    }
+
+    public func resolveDiagramExtraHints(_ ctrl: ControlSpec, layout: String) -> [String] {
+        let normLayout = layout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var hints: [String] = []
+        for spec in ctrl.extraHints {
+            if !spec.layouts.isEmpty && !spec.layouts.contains(normLayout) {
+                continue
+            }
+            if let vw = spec.visibleWhen, !isVisible(vw) {
+                continue
+            }
+            var text = spec.template
+            for (varName, refId) in spec.vars {
+                text = text.replacingOccurrences(of: "{\(varName)}", with: resolveControlDisplayLabel(refId))
+            }
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                hints.append(text)
+            }
+        }
+        return hints
     }
 
     public func resolveChoices(_ ctrl: ControlSpec) -> [ChoiceOption] {

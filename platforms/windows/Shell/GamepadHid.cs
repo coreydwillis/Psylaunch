@@ -294,9 +294,10 @@ namespace Psylaunch.Shell
             _hidLY = 0f;
         }
 
-        static bool IsGamePadHandle(SafeFileHandle handle, out ushort inputReportLength)
+        static bool IsGamePadHandle(SafeFileHandle handle, out ushort inputReportLength, out bool capsKnown)
         {
             inputReportLength = 0;
+            capsKnown = false;
             IntPtr ppd = IntPtr.Zero;
             try
             {
@@ -305,8 +306,9 @@ namespace Psylaunch.Shell
                 HIDP_CAPS caps;
                 if (HidP_GetCaps(ppd, out caps) != 0x00110000)
                     return false;
+                capsKnown = true;
                 inputReportLength = caps.InputReportByteLength;
-                return caps.UsagePage == 0x01 && (caps.Usage == 0x05 || caps.Usage == 0x04);
+                return ControllerHid.IsGamepadUsage(caps.UsagePage, caps.Usage);
             }
             catch (Exception) { return false; }
             finally
@@ -321,6 +323,7 @@ namespace Psylaunch.Shell
         static List<string> FindSupportedDevicePaths()
         {
             var results = new List<string>();
+            var nintendo = new List<string>();
             IntPtr devs = IntPtr.Zero;
             try
             {
@@ -342,8 +345,10 @@ namespace Psylaunch.Shell
                         if (!SetupDiGetDeviceInterfaceDetailA(devs, ref ifdata, detailBuf, detailSize, out required, IntPtr.Zero))
                             continue;
                         string devPath = Marshal.PtrToStringAnsi(IntPtr.Add(detailBuf, 4));
-                        if (ControllerHid.IsSonyDevicePath(devPath) || ControllerHid.IsNintendoDevicePath(devPath))
+                        if (ControllerHid.IsSonyDevicePath(devPath))
                             results.Add(devPath);
+                        else if (ControllerHid.IsNintendoDevicePath(devPath))
+                            nintendo.Add(devPath);
                     }
                 }
                 finally
@@ -357,6 +362,7 @@ namespace Psylaunch.Shell
                 if (devs != IntPtr.Zero && devs != new IntPtr(-1))
                     SetupDiDestroyDeviceInfoList(devs);
             }
+            results.AddRange(nintendo);
             return results;
         }
 
@@ -421,7 +427,8 @@ namespace Psylaunch.Shell
                         continue;
                     }
                     ushort inputLen;
-                    if (IsGamePadHandle(handle, out inputLen))
+                    bool capsKnown;
+                    if (IsGamePadHandle(handle, out inputLen, out capsKnown))
                     {
                         if (fallback != null) fallback.Dispose();
                         chosenPath = path;
@@ -429,6 +436,11 @@ namespace Psylaunch.Shell
                         chosenPid = pid;
                         chosenInputLen = inputLen;
                         return handle;
+                    }
+                    if (capsKnown)
+                    {
+                        handle.Dispose();
+                        continue;
                     }
                     if (fallback == null)
                     {

@@ -43,6 +43,13 @@ VALID_CAPABILITIES = (
 )
 VALID_CONTROLLER_TYPES = ("xbox", "playstation", "nintendo")
 DEFAULT_CONTROLLER_TYPES = ("xbox", "playstation")
+VALID_DIAGRAM_SLOT_KEYS = frozenset({
+    "GamepadL2", "GamepadL1", "GamepadSelect",
+    "GamepadR2", "GamepadR1", "GamepadStart",
+    "GamepadL3", "GamepadR3",
+    "GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast",
+    "GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight",
+})
 VALID_CONTROLLER_BACKENDS = (
     "xinput",
     "directinput",
@@ -725,6 +732,7 @@ def lint_game_dir(
     deferred_predicates: list[tuple[Any, str]] = []
     deferred_control_refs: list[tuple[str, str]] = []
     deferred_rebind_refs: list[tuple[str, str]] = []
+    deferred_slot_refs: list[tuple[str, str]] = []
     product_links: dict[str, Any] = product.get("links") if isinstance(product, dict) and isinstance(product.get("links"), dict) else {}
 
     for tidx, tab in enumerate(tabs):
@@ -871,6 +879,61 @@ def lint_game_dir(
                                         errors.append(
                                             f"{cloc}.supportedTypes[{idx}]: {ct!r} is not in capabilities.controller.supportedTypes {declared_controller_types!r}"
                                         )
+                    slot_controls = merged.get("slotControls")
+                    if slot_controls is not None:
+                        if not isinstance(slot_controls, dict):
+                            errors.append(f"{cloc}.slotControls: must be an object")
+                        else:
+                            for slot_key, ref_id in slot_controls.items():
+                                if slot_key not in VALID_DIAGRAM_SLOT_KEYS:
+                                    errors.append(f"{cloc}.slotControls.{slot_key}: unknown slot key {slot_key!r}")
+                                if not isinstance(ref_id, str) or not ref_id:
+                                    errors.append(f"{cloc}.slotControls.{slot_key}: control id must be a non-empty string")
+                                else:
+                                    deferred_slot_refs.append((ref_id, f"{cloc}.slotControls.{slot_key}"))
+                    extra_hints = merged.get("extraHints")
+                    if extra_hints is not None:
+                        if not isinstance(extra_hints, list):
+                            errors.append(f"{cloc}.extraHints: must be a list")
+                        else:
+                            for hidx, hint in enumerate(extra_hints):
+                                hloc = f"{cloc}.extraHints[{hidx}]"
+                                if not isinstance(hint, dict):
+                                    errors.append(f"{hloc}: hint must be an object")
+                                    continue
+                                _resolve_string(
+                                    hint.get("templateKey", ""),
+                                    f"{hloc}.templateKey",
+                                    strings,
+                                    std_strings,
+                                    allow_std_fallback,
+                                    errors,
+                                )
+                                h_layouts = hint.get("layouts")
+                                if h_layouts is not None:
+                                    if not isinstance(h_layouts, list) or not h_layouts:
+                                        errors.append(f"{hloc}.layouts: must be a non-empty list")
+                                    else:
+                                        seen_hl: set[str] = set()
+                                        for lidx, lt in enumerate(h_layouts):
+                                            if lt not in VALID_CONTROLLER_TYPES:
+                                                errors.append(f"{hloc}.layouts[{lidx}]: unknown controller type {lt!r}")
+                                            elif lt in seen_hl:
+                                                errors.append(f"{hloc}.layouts[{lidx}]: duplicate controller type {lt!r}")
+                                            else:
+                                                seen_hl.add(lt)
+                                if "visibleWhen" in hint:
+                                    deferred_predicates.append((hint["visibleWhen"], f"{hloc}.visibleWhen"))
+                                h_vars = hint.get("vars")
+                                if h_vars is not None:
+                                    if not isinstance(h_vars, dict):
+                                        errors.append(f"{hloc}.vars: must be an object")
+                                    else:
+                                        for vname, vref in h_vars.items():
+                                            if not isinstance(vref, str) or not vref:
+                                                errors.append(f"{hloc}.vars.{vname}: control id must be a non-empty string")
+                                            else:
+                                                deferred_control_refs.append((vref, f"{hloc}.vars.{vname}"))
 
                 if isinstance(cid, str) and cid:
                     control_types[cid] = ctype
@@ -965,6 +1028,11 @@ def lint_game_dir(
             errors.append(f"{rloc}: references unknown control {ref_id!r}")
         elif control_types.get(ref_id) != "rebind_table":
             errors.append(f"{rloc}: must reference a rebind_table control (got {control_types.get(ref_id)!r})")
+    for ref_id, rloc in deferred_slot_refs:
+        if ref_id not in control_ids:
+            errors.append(f"{rloc}: references unknown control {ref_id!r}")
+        elif control_types.get(ref_id) not in ("choice", "segmented"):
+            errors.append(f"{rloc}: must reference a choice or segmented control (got {control_types.get(ref_id)!r})")
 
     hosting_file = launcher.get("hostingOptionsFile")
     if hosting_file:

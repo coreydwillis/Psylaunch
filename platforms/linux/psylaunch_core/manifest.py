@@ -89,8 +89,18 @@ class ControlSpec:
     rebind_control_id: str | None = None
     supported_types: tuple[str, ...] = ()
     callouts: dict[str, str] = field(default_factory=dict)
+    slot_controls: dict[str, str] = field(default_factory=dict)
+    extra_hints: tuple[DiagramHintSpec, ...] = ()
     link_key: str | None = None
     subtitle_preview: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class DiagramHintSpec:
+    template: str
+    layouts: tuple[str, ...] = ()
+    visible_when: dict[str, Any] | None = None
+    vars: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -718,6 +728,41 @@ def load_manifest(
                         kws.extend(ckws)
                         callouts[str(ck)] = cval
 
+                slot_controls: dict[str, str] = {}
+                if isinstance(merged.get("slotControls"), dict):
+                    for sk, sv in merged["slotControls"].items():
+                        if isinstance(sk, str) and isinstance(sv, str) and sv:
+                            slot_controls[sk] = sv
+
+                extra_hints: list[DiagramHintSpec] = []
+                if isinstance(merged.get("extraHints"), list):
+                    for raw_hint in merged["extraHints"]:
+                        if not isinstance(raw_hint, dict):
+                            continue
+                        tmpl_key = str(raw_hint.get("templateKey") or "")
+                        tmpl_txt, _ = _string_entry(tmpl_key, strings, std_strings, allow_std)
+                        raw_layouts = raw_hint.get("layouts")
+                        hint_layouts = tuple(
+                            str(lt).strip().lower()
+                            for lt in (raw_layouts or ())
+                            if isinstance(lt, str) and lt.strip().lower() in ("xbox", "playstation", "nintendo")
+                        ) if isinstance(raw_layouts, list) else ()
+                        raw_vars = raw_hint.get("vars")
+                        hint_vars: dict[str, str] = {}
+                        if isinstance(raw_vars, dict):
+                            for vk, vv in raw_vars.items():
+                                if isinstance(vk, str) and isinstance(vv, str) and vv:
+                                    hint_vars[vk] = vv
+                        raw_vw = raw_hint.get("visibleWhen")
+                        extra_hints.append(
+                            DiagramHintSpec(
+                                template=tmpl_txt,
+                                layouts=hint_layouts,
+                                visible_when=raw_vw if isinstance(raw_vw, dict) else None,
+                                vars=hint_vars,
+                            )
+                        )
+
                 resolved_bind: dict[str, Any] | None = None
                 bbp = merged.get("bindByPlatform")
                 if isinstance(bbp, dict) and isinstance(bbp.get(platform), dict):
@@ -771,6 +816,8 @@ def load_manifest(
                         if isinstance(ct, str) and ct.strip().lower() in ("xbox", "playstation", "nintendo")
                     ),
                     callouts=callouts,
+                    slot_controls=slot_controls,
+                    extra_hints=tuple(extra_hints),
                     link_key=str(merged["linkKey"]) if merged.get("linkKey") else None,
                     subtitle_preview=sub_preview,
                 )

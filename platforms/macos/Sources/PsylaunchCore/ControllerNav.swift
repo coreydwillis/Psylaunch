@@ -62,8 +62,9 @@ public final class ControllerNavProcessor {
             || low.contains("joycon") || low.contains("horipad s")) {
             return "nintendo"
         }
-        if low.contains("dualsense") || low.contains("dualshock") || low.contains("playstation")
-            || low.contains("sony") || low.contains("ps4") || low.contains("ps5") {
+        if !low.contains("xbox") && !low.contains("microsoft") && (low.contains("dualsense") || low.contains("dualshock")
+            || low.contains("playstation") || low.contains("sony") || low.contains("ps4") || low.contains("ps5")
+            || low.hasPrefix("wireless controller")) {
             return "playstation"
         }
         return "xbox"

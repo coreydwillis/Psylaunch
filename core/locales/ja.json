@@ -83,10 +83,13 @@
     "ui.controller.hints_pages": "十字キー/スティック: 移動/調整   A/✕: 決定   B/○: 戻る   LB/RB: ページ   Start/Options: 起動",
     "ui.controller.hints_home_nintendo": "十字キー/スティック: 移動   A: 決定   +: 起動",
     "ui.controller.hints_pages_nintendo": "十字キー/スティック: 移動/調整   A: 決定   B: 戻る   L/R: ページ   +: 起動",
+    "ui.controller.hints_home_nintendo_south": "十字キー/スティック: 移動   B: 決定   +: 起動",
+    "ui.controller.hints_pages_nintendo_south": "十字キー/スティック: 移動/調整   B: 決定   A: 戻る   L/R: ページ   +: 起動",
     "ui.controller.diagram_title": "コントローラー配置",
     "ui.controller.diagram_hint_xbox": "メニュー: 十字キー/スティックで移動、Aで決定、Bで戻る、LB/RBでページ切替",
     "ui.controller.diagram_hint_ps": "メニュー: 十字キー/スティックで移動、✕で決定、○で戻る、L1/R1でページ切替",
     "ui.controller.diagram_hint_nintendo": "メニュー: 十字キー/スティックで移動、Aで決定、Bで戻る、L/Rでページ切替",
+    "ui.controller.diagram_hint_nintendo_south": "メニュー: 十字キー/スティックで移動、Bで決定、Aで戻る、L/Rでページ切替",
     "ui.controller.layout_xbox": "Xbox",
     "ui.controller.layout_playstation": "PlayStation",
     "ui.controller.layout_nintendo": "Nintendo",
@@ -298,6 +301,56 @@
       "text": "スティック応答カーブ",
       "keywords": ["カーブ", "応答", "スティック"]
     },
+    "std.controls.controller_rumble_strength.title": {
+      "text": "振動の強さ",
+      "keywords": ["振動", "ランブル", "強さ", "ハプティクス"]
+    },
+    "std.controls.controller_gyro_mode.title": {
+      "text": "ジャイロモード",
+      "keywords": ["ジャイロ", "モーション", "傾き", "エイム", "dualsense", "dualshock", "switch"]
+    },
+    "std.controls.controller_gyro_mode.off": "オフ",
+    "std.controls.controller_gyro_mode.lean": "リーン",
+    "std.controls.controller_gyro_mode.aim": "エイム",
+    "std.controls.controller_gyro_mode.aim_trigger": "トリガー保持中のみエイム",
+    "std.controls.controller_gyro_sensitivity.title": {
+      "text": "ジャイロ感度",
+      "keywords": ["ジャイロ", "モーション", "感度", "エイム"]
+    },
+    "std.controls.controller_gyro_invert.title": {
+      "text": "ジャイロ反転",
+      "keywords": ["ジャイロ", "モーション", "反転"]
+    },
+    "std.controls.controller_touchpad_mode.title": {
+      "text": "タッチパッドモード",
+      "keywords": ["タッチパッド", "playstation", "dualsense", "dualshock", "カーソル", "ボタン"]
+    },
+    "std.controls.controller_touchpad_mode.cursor": "マウスカーソル",
+    "std.controls.controller_touchpad_mode.buttons": "ボタン",
+    "std.controls.controller_touchpad_mode.off": "オフ",
+    "std.controls.controller_touchpad_left.title": {
+      "text": "タッチパッド左半分",
+      "keywords": ["タッチパッド", "左", "playstation", "ボタン"]
+    },
+    "std.controls.controller_touchpad_right.title": {
+      "text": "タッチパッド右半分",
+      "keywords": ["タッチパッド", "右", "playstation", "ボタン"]
+    },
+    "std.controls.touchpad_button.none": "なし",
+    "std.controls.touchpad_button.select": "バック / シェア",
+    "std.controls.touchpad_button.start": "スタート / オプション",
+    "std.controls.touchpad_button.south": "A / ✕",
+    "std.controls.touchpad_button.east": "B / ○",
+    "std.controls.touchpad_button.west": "X / □",
+    "std.controls.touchpad_button.north": "Y / △",
+    "std.controls.touchpad_button.l1": "LB / L1",
+    "std.controls.touchpad_button.r1": "RB / R1",
+    "std.controls.touchpad_button.l3": "L3",
+    "std.controls.touchpad_button.r3": "R3",
+    "std.controls.touchpad_button.dpad_up": "方向キー上",
+    "std.controls.touchpad_button.dpad_down": "方向キー下",
+    "std.controls.touchpad_button.dpad_left": "方向キー左",
+    "std.controls.touchpad_button.dpad_right": "方向キー右",
     "std.launcher.appearance.title": {
       "text": "外観",
       "keywords": ["テーマ", "ダーク", "ライト"]

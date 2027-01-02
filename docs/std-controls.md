@@ -7,7 +7,7 @@ Psylaunch ships a machine-readable library of reusable launcher controls in [cor
 For every `std.*` control, a game manifest (`launcher.json`) can choose one of three patterns:
 
 1. **Use as-is:** reference `"use": "std.<family>.<name>"` and supply `"bind"` (or `"bindByPlatform"` for per-OS config layouts) when `requiresBind` is `true` (built-in launcher controls such as `std.launcher.appearance` or `std.game.saves_folder` require no bind).
-2. **Customize:** override any field listed in `overridableFields`: `titleKey`, `subtitleKey`, `unitKey`, `placeholderKey`, `buttonLabelKey`, `keywords`, `default`, `min`, `max`, `step`, `choices`, `actions`, `presets`, `bindByPlatform`, `platforms`, `environments`, `platformReason`, `visibleWhen` or `enabledWhen`.
+2. **Customize:** override any field listed in `overridableFields`: `titleKey`, `subtitleKey`, `unitKey`, `placeholderKey`, `buttonLabelKey`, `keywords`, `default`, `min`, `max`, `step`, `choices`, `actions`, `presets`, `bindByPlatform`, `bindingControlId`, `rebindControlId`, `callouts`, `supportedTypes`, `slotControls`, `extraHints`, `platforms`, `environments`, `platformReason`, `visibleWhen` or `enabledWhen`.
    - Changing a preset's semantic `type` is rejected by Gate 1. Define a custom control ID without `use` if you need a different widget primitive.
    - Any `platforms` restriction excluding at least one OS requires `platformReason`.
    - Use `bindByPlatform` when a game reads the same setting from different files, sections, keys or inversion rules on Windows, macOS and Linux. Secret controls cannot bind to persistent files or `launch_plan` on any OS inside `bindByPlatform`.
@@ -41,12 +41,19 @@ For every `std.*` control, a game manifest (`launcher.json`) can choose one of t
 | Controls | `std.controls.controller_enabled` | `toggle` | `true` | Enables gamepad input |
 | Controls | `std.controls.prompt_icons` | `choice` | `"auto"` | Dynamic prompt packs or auto-populated from `capabilities.controller.supportedTypes` plus Automatic |
 | Controls | `std.controls.rebind_table` | `rebind_table` | N/A | Conflict-swapping keyboard, mouse and gamepad bindings |
-| Controls | `std.controls.controller_diagram` | `controller_diagram` | N/A | Interactive Xbox / PlayStation / Nintendo vector diagram with optional `rebindControlId` live callout sync |
+| Controls | `std.controls.controller_diagram` | `controller_diagram` | N/A | Interactive Xbox / PlayStation / Nintendo vector diagram with optional `rebindControlId`, `slotControls`, and `extraHints` live syncing |
 | Controls | `std.controls.controller_status` | `info_row` | N/A | Live detected controller status (including unsupported-type warning suffix when unbound) |
 | Controls | `std.controls.controller_rumble` | `toggle` | `true` | Enables controller vibration feedback |
 | Controls | `std.controls.stick_deadzone` | `slider` | `24` | Range `5` to `60` %, step `1` |
 | Controls | `std.controls.stick_sensitivity` | `slider` | `100` | Range `10` to `300` %, step `5` |
 | Controls | `std.controls.stick_curve` | `slider` | `200` | Range `100` to `300` %, step `10` |
+| Controls | `std.controls.controller_rumble_strength` | `slider` | `100` | Range `0` to `200` %, step `5` |
+| Controls | `std.controls.controller_gyro_mode` | `choice` | `"off"` | Off / Lean / Aim / Aim while holding trigger |
+| Controls | `std.controls.controller_gyro_sensitivity` | `slider` | `100` | Range `25` to `400` %, step `5` |
+| Controls | `std.controls.controller_gyro_invert` | `toggle` | `false` | Inverts gyro motion axes |
+| Controls | `std.controls.controller_touchpad_mode` | `choice` | `"cursor"` | Mouse Cursor / Buttons / Off |
+| Controls | `std.controls.controller_touchpad_left` | `choice` | `"select"` | Action mapped to left touchpad click (15 standard gamepad buttons including `none`) |
+| Controls | `std.controls.controller_touchpad_right` | `choice` | `"start"` | Action mapped to right touchpad click (15 standard gamepad buttons including `none`) |
 | Launcher | `std.launcher.appearance` | `segmented` | `"system"` | Built-in System / Light / Dark switcher |
 | Launcher | `std.launcher.update_channel` | `segmented` | `"stable"` | Built-in Stable / Pre-release channel selector |
 | Launcher | `std.launcher.check_updates_on_start` | `toggle` | `true` | Built-in quiet startup update check (24-hour throttle) |

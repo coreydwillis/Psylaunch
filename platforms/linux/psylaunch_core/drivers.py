@@ -700,57 +700,130 @@ class RuntimeSession:
             return self.manifest.controller_default_layout
         return self.manifest.supported_controller_types[0] if self.manifest.supported_controller_types else "xbox"
 
+    def _resolve_control_display_label(self, control_id: str) -> str:
+        ctrl = self.manifest.controls_by_id.get(control_id)
+        if ctrl is None:
+            return ""
+        val = self.get_value(control_id)
+        if val is None:
+            return ""
+        for opt in self.resolve_choices(ctrl):
+            ov = opt.value
+            if isinstance(ov, bool) or isinstance(val, bool):
+                if type(ov) is type(val) and ov == val:
+                    return opt.label
+            elif isinstance(ov, (int, float)) and isinstance(val, (int, float)):
+                if float(ov) == float(val):
+                    return opt.label
+            elif str(ov) == str(val):
+                return opt.label
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        return str(val)
+
     def resolve_diagram_callouts(self, ctrl: ControlSpec) -> dict[str, str]:
         from .input_names import normalize_bindings_map
 
         out = dict(ctrl.callouts)
-        if not ctrl.rebind_control_id:
-            return out
-        rb_ctrl = self.manifest.controls_by_id.get(ctrl.rebind_control_id)
-        if rb_ctrl is None or rb_ctrl.type != "rebind_table":
-            return out
-        bindings = normalize_bindings_map(self.get_value(rb_ctrl.id), rb_ctrl.actions)
         by_btn: dict[str, list[str]] = {}
-        for act in rb_ctrl.actions:
-            pad_input = (bindings.get(act.id) or {}).get("gamepad", "")
-            if pad_input:
-                by_btn.setdefault(pad_input, []).append(act.label)
+        if ctrl.rebind_control_id:
+            rb_ctrl = self.manifest.controls_by_id.get(ctrl.rebind_control_id)
+            if rb_ctrl is not None and rb_ctrl.type == "rebind_table":
+                bindings = normalize_bindings_map(self.get_value(rb_ctrl.id), rb_ctrl.actions)
+                for act in rb_ctrl.actions:
+                    pad_input = (bindings.get(act.id) or {}).get("gamepad", "")
+                    if pad_input:
+                        by_btn.setdefault(pad_input, []).append(act.label)
 
         def _joined(btn: str) -> str:
             return " / ".join(by_btn.get(btn, ()))
 
-        for slot_key, btn in (
+        direct_slots = (
             ("L2", "GamepadL2"),
             ("L1", "GamepadL1"),
             ("View", "GamepadSelect"),
             ("R2", "GamepadR2"),
             ("R1", "GamepadR1"),
             ("Menu", "GamepadStart"),
-        ):
-            val = _joined(btn)
-            if val:
-                out[slot_key] = val
+        )
+        stick_slots = (("LeftStick", "GamepadL3"), ("RightStick", "GamepadR3"))
+        face_btns = ("GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast")
+        dpad_btns = ("GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight")
 
-        for slot_key, btn in (("LeftStick", "GamepadL3"), ("RightStick", "GamepadR3")):
-            val = _joined(btn)
-            if val:
-                existing = out.get(slot_key, "").strip()
-                if existing and val not in existing:
-                    out[slot_key] = f"{existing} · {val}"
-                elif not existing:
+        if by_btn:
+            for slot_key, btn in direct_slots:
+                val = _joined(btn)
+                if val:
                     out[slot_key] = val
 
-        face_parts = [_joined(b) for b in ("GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast")]
-        face_parts = [p for p in face_parts if p]
-        if face_parts:
-            out["Face"] = " · ".join(face_parts)
+            for slot_key, btn in stick_slots:
+                val = _joined(btn)
+                if val:
+                    existing = out.get(slot_key, "").strip()
+                    if existing and val not in existing:
+                        out[slot_key] = f"{existing} · {val}"
+                    elif not existing:
+                        out[slot_key] = val
 
-        dpad_parts = [_joined(b) for b in ("GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight")]
-        dpad_parts = [p for p in dpad_parts if p]
-        if dpad_parts:
-            out["Dpad"] = " / ".join(dpad_parts)
+            face_parts = [_joined(b) for b in face_btns]
+            face_parts = [p for p in face_parts if p]
+            if face_parts:
+                out["Face"] = " · ".join(face_parts)
+
+            dpad_parts = [_joined(b) for b in dpad_btns]
+            dpad_parts = [p for p in dpad_parts if p]
+            if dpad_parts:
+                out["Dpad"] = " / ".join(dpad_parts)
+
+        if ctrl.slot_controls:
+            slot_by_btn: dict[str, str] = {}
+            for btn, ref_id in ctrl.slot_controls.items():
+                label = self._resolve_control_display_label(ref_id)
+                if label:
+                    slot_by_btn[btn] = label
+
+            for slot_key, btn in direct_slots:
+                val = slot_by_btn.get(btn, "")
+                if val:
+                    out[slot_key] = val
+
+            for slot_key, btn in stick_slots:
+                val = slot_by_btn.get(btn, "")
+                if val:
+                    existing = out.get(slot_key, "").strip()
+                    if existing and val not in existing:
+                        out[slot_key] = f"{existing} · {val}"
+                    elif not existing:
+                        out[slot_key] = val
+
+            if any(b in slot_by_btn for b in face_btns):
+                face_parts = [slot_by_btn.get(b) or _joined(b) for b in face_btns]
+                face_parts = [p for p in face_parts if p]
+                if face_parts:
+                    out["Face"] = " · ".join(face_parts)
+
+            if any(b in slot_by_btn for b in dpad_btns):
+                dpad_parts = [slot_by_btn.get(b) or _joined(b) for b in dpad_btns]
+                dpad_parts = [p for p in dpad_parts if p]
+                if dpad_parts:
+                    out["Dpad"] = " / ".join(dpad_parts)
 
         return out
+
+    def resolve_diagram_extra_hints(self, ctrl: ControlSpec, layout: str) -> list[str]:
+        norm_layout = (layout or "").strip().lower()
+        hints: list[str] = []
+        for spec in ctrl.extra_hints:
+            if spec.layouts and norm_layout not in spec.layouts:
+                continue
+            if spec.visible_when is not None and not self.is_visible(spec.visible_when):
+                continue
+            text = spec.template
+            for var_name, ref_id in spec.vars.items():
+                text = text.replace("{" + var_name + "}", self._resolve_control_display_label(ref_id))
+            if text.strip():
+                hints.append(text)
+        return hints
 
     def enable_system_dynamic_choices(self, monitors: list[MonitorInfo] | None = None) -> None:
         self.use_system_dynamic_choices = True

@@ -83,10 +83,13 @@
     "ui.controller.hints_pages": "Steuerkreuz/Stick: Bewegen/Ändern   A/Kreuz: Auswählen   B/Kreis: Zurück   LB/RB: Seiten   Start/Options: Starten",
     "ui.controller.hints_home_nintendo": "Steuerkreuz/Stick: Bewegen   A: Auswählen   +: Starten",
     "ui.controller.hints_pages_nintendo": "Steuerkreuz/Stick: Bewegen/Ändern   A: Auswählen   B: Zurück   L/R: Seiten   +: Starten",
+    "ui.controller.hints_home_nintendo_south": "Steuerkreuz/Stick: Bewegen   B: Auswählen   +: Starten",
+    "ui.controller.hints_pages_nintendo_south": "Steuerkreuz/Stick: Bewegen/Ändern   B: Auswählen   A: Zurück   L/R: Seiten   +: Starten",
     "ui.controller.diagram_title": "Controller-Layout",
     "ui.controller.diagram_hint_xbox": "Menüs: Steuerkreuz oder Stick navigiert, A bestätigt, B zurück, LB/RB wechselt Seiten",
     "ui.controller.diagram_hint_ps": "Menüs: Steuerkreuz oder Stick navigiert, Kreuz bestätigt, Kreis zurück, L1/R1 wechselt Seiten",
     "ui.controller.diagram_hint_nintendo": "Menüs: Steuerkreuz oder Stick navigiert, A bestätigt, B zurück, L/R wechselt Seiten",
+    "ui.controller.diagram_hint_nintendo_south": "Menüs: Steuerkreuz oder Stick navigiert, B bestätigt, A zurück, L/R wechselt Seiten",
     "ui.controller.layout_xbox": "Xbox",
     "ui.controller.layout_playstation": "PlayStation",
     "ui.controller.layout_nintendo": "Nintendo",
@@ -298,6 +301,56 @@
       "text": "Stick-Reaktionskurve",
       "keywords": ["kurve", "stick", "beschleunigung"]
     },
+    "std.controls.controller_rumble_strength.title": {
+      "text": "Vibrationsstärke",
+      "keywords": ["rumble", "haptik", "vibration", "stärke"]
+    },
+    "std.controls.controller_gyro_mode.title": {
+      "text": "Gyro-Modus",
+      "keywords": ["gyro", "bewegung", "lehnen", "zielen", "dualsense", "dualshock", "switch"]
+    },
+    "std.controls.controller_gyro_mode.off": "Aus",
+    "std.controls.controller_gyro_mode.lean": "Lehnen",
+    "std.controls.controller_gyro_mode.aim": "Zielen",
+    "std.controls.controller_gyro_mode.aim_trigger": "Zielen beim Halten des Triggers",
+    "std.controls.controller_gyro_sensitivity.title": {
+      "text": "Gyro-Empfindlichkeit",
+      "keywords": ["gyro", "bewegung", "empfindlichkeit", "zielen"]
+    },
+    "std.controls.controller_gyro_invert.title": {
+      "text": "Gyro invertieren",
+      "keywords": ["gyro", "bewegung", "invertieren", "umkehren"]
+    },
+    "std.controls.controller_touchpad_mode.title": {
+      "text": "Touchpad-Modus",
+      "keywords": ["touchpad", "playstation", "dualsense", "dualshock", "mauszeiger", "tasten"]
+    },
+    "std.controls.controller_touchpad_mode.cursor": "Mauszeiger",
+    "std.controls.controller_touchpad_mode.buttons": "Tasten",
+    "std.controls.controller_touchpad_mode.off": "Aus",
+    "std.controls.controller_touchpad_left.title": {
+      "text": "Touchpad linke Hälfte",
+      "keywords": ["touchpad", "links", "playstation", "taste"]
+    },
+    "std.controls.controller_touchpad_right.title": {
+      "text": "Touchpad rechte Hälfte",
+      "keywords": ["touchpad", "rechts", "playstation", "taste"]
+    },
+    "std.controls.touchpad_button.none": "Keine",
+    "std.controls.touchpad_button.select": "Zurück / Share",
+    "std.controls.touchpad_button.start": "Start / Options",
+    "std.controls.touchpad_button.south": "A / Kreuz",
+    "std.controls.touchpad_button.east": "B / Kreis",
+    "std.controls.touchpad_button.west": "X / Quadrat",
+    "std.controls.touchpad_button.north": "Y / Dreieck",
+    "std.controls.touchpad_button.l1": "LB / L1",
+    "std.controls.touchpad_button.r1": "RB / R1",
+    "std.controls.touchpad_button.l3": "L3",
+    "std.controls.touchpad_button.r3": "R3",
+    "std.controls.touchpad_button.dpad_up": "Steuerkreuz hoch",
+    "std.controls.touchpad_button.dpad_down": "Steuerkreuz runter",
+    "std.controls.touchpad_button.dpad_left": "Steuerkreuz links",
+    "std.controls.touchpad_button.dpad_right": "Steuerkreuz rechts",
     "std.launcher.appearance.title": {
       "text": "Erscheinungsbild",
       "keywords": ["design", "dunkel", "hell"]

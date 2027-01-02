@@ -569,6 +569,8 @@ class PsylaunchWindow(Adw.ApplicationWindow):
                     supported_types=self.session.resolve_diagram_supported_types(ctrl) if ctrl.type == "controller_diagram" else (),
                     diagram_layout_fn=(lambda c=ctrl: self.session.resolve_diagram_layout(c)) if ctrl.type == "controller_diagram" else None,
                     diagram_callouts_fn=(lambda c=ctrl: self.session.resolve_diagram_callouts(c)) if ctrl.type == "controller_diagram" else None,
+                    diagram_extra_hints_fn=(lambda lay, c=ctrl: self.session.resolve_diagram_extra_hints(c, lay)) if ctrl.type == "controller_diagram" else None,
+                    nintendo_confirm_east=self.manifest.nintendo_confirm_east,
                     getter=lambda cid=ctrl.id: self.session.get_value(cid),
                     setter=lambda val, cid=ctrl.id: self._set_control_value(cid, val),
                     is_visible=lambda c=ctrl, s=sec, t=tab: (
@@ -1064,7 +1066,11 @@ class PsylaunchWindow(Adw.ApplicationWindow):
             return
         is_home = self.stack.get_visible_child_name() == "home"
         if self._controller_style == "nintendo":
-            key = "ui.controller.hints_home_nintendo" if is_home else "ui.controller.hints_pages_nintendo"
+            east = self.manifest.nintendo_confirm_east
+            if is_home:
+                key = "ui.controller.hints_home_nintendo" if east else "ui.controller.hints_home_nintendo_south"
+            else:
+                key = "ui.controller.hints_pages_nintendo" if east else "ui.controller.hints_pages_nintendo_south"
             det_key = "ui.controller.detected_nintendo"
         elif self._controller_style == "playstation":
             key = "ui.controller.hints_home" if is_home else "ui.controller.hints_pages"

@@ -1155,35 +1155,59 @@ namespace Psylaunch
                 ? Manifest.SupportedControllerTypes[0] : "xbox";
         }
 
+        private string ResolveControlDisplayLabel(string controlId)
+        {
+            if (string.IsNullOrEmpty(controlId)) return "";
+            ControlSpec ctrl;
+            if (!Manifest.ControlsById.TryGetValue(controlId, out ctrl) || ctrl == null) return "";
+            object val = GetValue(controlId);
+            if (val == null) return "";
+            var choices = ResolveChoices(ctrl);
+            if (choices != null)
+            {
+                foreach (var opt in choices)
+                {
+                    if (MiniJson.ValuesEqual(opt.Value, val))
+                        return opt.Label ?? "";
+                }
+            }
+            if (val is bool) return ((bool)val) ? "true" : "false";
+            return Convert.ToString(val, CultureInfo.InvariantCulture) ?? "";
+        }
+
         public Dictionary<string, string> ResolveDiagramCallouts(ControlSpec ctrl)
         {
             var output = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (ctrl != null && ctrl.Callouts != null)
+            if (ctrl == null) return output;
+            if (ctrl.Callouts != null)
             {
                 foreach (var kv in ctrl.Callouts)
                     output[kv.Key] = kv.Value;
             }
-            if (ctrl == null || string.IsNullOrEmpty(ctrl.RebindControlId)) return output;
-            ControlSpec rbCtrl;
-            if (!Manifest.ControlsById.TryGetValue(ctrl.RebindControlId, out rbCtrl) || rbCtrl.Type != "rebind_table")
-                return output;
-            var bindings = InputNames.NormalizeBindingsMap(GetValue(rbCtrl.Id), rbCtrl.Actions);
             var byBtn = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            if (rbCtrl.Actions != null)
+            if (!string.IsNullOrEmpty(ctrl.RebindControlId))
             {
-                foreach (var act in rbCtrl.Actions)
+                ControlSpec rbCtrl;
+                if (Manifest.ControlsById.TryGetValue(ctrl.RebindControlId, out rbCtrl) && rbCtrl.Type == "rebind_table")
                 {
-                    Dictionary<string, string> slots;
-                    string padInput;
-                    if (bindings.TryGetValue(act.Id, out slots) && slots.TryGetValue("gamepad", out padInput) && !string.IsNullOrEmpty(padInput))
+                    var bindings = InputNames.NormalizeBindingsMap(GetValue(rbCtrl.Id), rbCtrl.Actions);
+                    if (rbCtrl.Actions != null)
                     {
-                        List<string> labels;
-                        if (!byBtn.TryGetValue(padInput, out labels))
+                        foreach (var act in rbCtrl.Actions)
                         {
-                            labels = new List<string>();
-                            byBtn[padInput] = labels;
+                            Dictionary<string, string> slots;
+                            string padInput;
+                            if (bindings.TryGetValue(act.Id, out slots) && slots.TryGetValue("gamepad", out padInput) && !string.IsNullOrEmpty(padInput))
+                            {
+                                List<string> labels;
+                                if (!byBtn.TryGetValue(padInput, out labels))
+                                {
+                                    labels = new List<string>();
+                                    byBtn[padInput] = labels;
+                                }
+                                labels.Add(act.Label);
+                            }
                         }
-                        labels.Add(act.Label);
                     }
                 }
             }
@@ -1197,40 +1221,128 @@ namespace Psylaunch
                 new[] { "L2", "GamepadL2" }, new[] { "L1", "GamepadL1" }, new[] { "View", "GamepadSelect" },
                 new[] { "R2", "GamepadR2" }, new[] { "R1", "GamepadR1" }, new[] { "Menu", "GamepadStart" },
             };
-            foreach (var pair in direct)
+            var stickPairs = new[] { new[] { "LeftStick", "GamepadL3" }, new[] { "RightStick", "GamepadR3" } };
+            var faceBtns = new[] { "GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast" };
+            var dpadBtns = new[] { "GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight" };
+
+            if (byBtn.Count > 0)
             {
-                string val = joined(pair[1]);
-                if (!string.IsNullOrEmpty(val)) output[pair[0]] = val;
-            }
-            foreach (var pair in new[] { new[] { "LeftStick", "GamepadL3" }, new[] { "RightStick", "GamepadR3" } })
-            {
-                string val = joined(pair[1]);
-                if (!string.IsNullOrEmpty(val))
+                foreach (var pair in direct)
                 {
-                    string existing;
-                    output.TryGetValue(pair[0], out existing);
-                    existing = (existing ?? "").Trim();
-                    if (!string.IsNullOrEmpty(existing) && existing.IndexOf(val, StringComparison.Ordinal) < 0)
-                        output[pair[0]] = existing + " \u00b7 " + val;
-                    else if (string.IsNullOrEmpty(existing))
+                    string val = joined(pair[1]);
+                    if (!string.IsNullOrEmpty(val)) output[pair[0]] = val;
+                }
+                foreach (var pair in stickPairs)
+                {
+                    string val = joined(pair[1]);
+                    if (!string.IsNullOrEmpty(val))
+                    {
+                        string existing;
+                        output.TryGetValue(pair[0], out existing);
+                        existing = (existing ?? "").Trim();
+                        if (!string.IsNullOrEmpty(existing) && existing.IndexOf(val, StringComparison.Ordinal) < 0)
+                            output[pair[0]] = existing + " \u00b7 " + val;
+                        else if (string.IsNullOrEmpty(existing))
+                            output[pair[0]] = val;
+                    }
+                }
+                var faceParts = new List<string>();
+                foreach (var b in faceBtns)
+                {
+                    string v = joined(b);
+                    if (!string.IsNullOrEmpty(v)) faceParts.Add(v);
+                }
+                if (faceParts.Count > 0) output["Face"] = string.Join(" \u00b7 ", faceParts.ToArray());
+                var dpadParts = new List<string>();
+                foreach (var b in dpadBtns)
+                {
+                    string v = joined(b);
+                    if (!string.IsNullOrEmpty(v)) dpadParts.Add(v);
+                }
+                if (dpadParts.Count > 0) output["Dpad"] = string.Join(" / ", dpadParts.ToArray());
+            }
+
+            if (ctrl.SlotControls != null && ctrl.SlotControls.Count > 0)
+            {
+                var slotByBtn = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var kv in ctrl.SlotControls)
+                {
+                    string label = ResolveControlDisplayLabel(kv.Value);
+                    if (!string.IsNullOrEmpty(label))
+                        slotByBtn[kv.Key] = label;
+                }
+                foreach (var pair in direct)
+                {
+                    string val;
+                    if (slotByBtn.TryGetValue(pair[1], out val) && !string.IsNullOrEmpty(val))
                         output[pair[0]] = val;
                 }
+                foreach (var pair in stickPairs)
+                {
+                    string val;
+                    if (slotByBtn.TryGetValue(pair[1], out val) && !string.IsNullOrEmpty(val))
+                    {
+                        string existing;
+                        output.TryGetValue(pair[0], out existing);
+                        existing = (existing ?? "").Trim();
+                        if (!string.IsNullOrEmpty(existing) && existing.IndexOf(val, StringComparison.Ordinal) < 0)
+                            output[pair[0]] = existing + " \u00b7 " + val;
+                        else if (string.IsNullOrEmpty(existing))
+                            output[pair[0]] = val;
+                    }
+                }
+                bool anyFace = false;
+                foreach (var b in faceBtns) { if (slotByBtn.ContainsKey(b)) { anyFace = true; break; } }
+                if (anyFace)
+                {
+                    var faceParts = new List<string>();
+                    foreach (var b in faceBtns)
+                    {
+                        string sv;
+                        string v = slotByBtn.TryGetValue(b, out sv) && !string.IsNullOrEmpty(sv) ? sv : joined(b);
+                        if (!string.IsNullOrEmpty(v)) faceParts.Add(v);
+                    }
+                    if (faceParts.Count > 0) output["Face"] = string.Join(" \u00b7 ", faceParts.ToArray());
+                }
+                bool anyDpad = false;
+                foreach (var b in dpadBtns) { if (slotByBtn.ContainsKey(b)) { anyDpad = true; break; } }
+                if (anyDpad)
+                {
+                    var dpadParts = new List<string>();
+                    foreach (var b in dpadBtns)
+                    {
+                        string sv;
+                        string v = slotByBtn.TryGetValue(b, out sv) && !string.IsNullOrEmpty(sv) ? sv : joined(b);
+                        if (!string.IsNullOrEmpty(v)) dpadParts.Add(v);
+                    }
+                    if (dpadParts.Count > 0) output["Dpad"] = string.Join(" / ", dpadParts.ToArray());
+                }
             }
-            var faceParts = new List<string>();
-            foreach (var b in new[] { "GamepadNorth", "GamepadWest", "GamepadSouth", "GamepadEast" })
-            {
-                string v = joined(b);
-                if (!string.IsNullOrEmpty(v)) faceParts.Add(v);
-            }
-            if (faceParts.Count > 0) output["Face"] = string.Join(" \u00b7 ", faceParts.ToArray());
-            var dpadParts = new List<string>();
-            foreach (var b in new[] { "GamepadDpadUp", "GamepadDpadDown", "GamepadDpadLeft", "GamepadDpadRight" })
-            {
-                string v = joined(b);
-                if (!string.IsNullOrEmpty(v)) dpadParts.Add(v);
-            }
-            if (dpadParts.Count > 0) output["Dpad"] = string.Join(" / ", dpadParts.ToArray());
             return output;
+        }
+
+        public List<string> ResolveDiagramExtraHints(ControlSpec ctrl, string layout)
+        {
+            var hints = new List<string>();
+            if (ctrl == null || ctrl.ExtraHints == null || ctrl.ExtraHints.Count == 0) return hints;
+            string normLayout = (layout ?? "").Trim().ToLowerInvariant();
+            foreach (var spec in ctrl.ExtraHints)
+            {
+                if (spec == null) continue;
+                if (spec.Layouts != null && spec.Layouts.Count > 0 && !spec.Layouts.Contains(normLayout))
+                    continue;
+                if (spec.VisibleWhen != null && !IsVisible(spec.VisibleWhen))
+                    continue;
+                string text = spec.Template ?? "";
+                if (spec.Vars != null)
+                {
+                    foreach (var kv in spec.Vars)
+                        text = text.Replace("{" + kv.Key + "}", ResolveControlDisplayLabel(kv.Value));
+                }
+                if (!string.IsNullOrEmpty(text.Trim()))
+                    hints.Add(text);
+            }
+            return hints;
         }
 
         public object GetValue(string controlId)

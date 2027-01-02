@@ -22,6 +22,8 @@ struct ControllerDiagramView: View {
     let callouts: [String: String]
     let supportedLayouts: [String]
     let activeLayoutBinding: String
+    let nintendoConfirmEast: Bool
+    let extraHintsProvider: ((String) -> [String])?
     @State private var selectedLayout: String
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.self) private var environment
@@ -39,7 +41,9 @@ struct ControllerDiagramView: View {
         uiStrings: [String: String],
         callouts: [String: String],
         supportedLayouts: [String]? = nil,
-        initialLayout: String = "xbox"
+        initialLayout: String = "xbox",
+        nintendoConfirmEast: Bool = true,
+        extraHintsProvider: ((String) -> [String])? = nil
     ) {
         let layouts = normalizeLayouts(supportedLayouts)
         let initLow = initialLayout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -49,6 +53,8 @@ struct ControllerDiagramView: View {
         self.callouts = callouts
         self.supportedLayouts = layouts
         self.activeLayoutBinding = resolved
+        self.nintendoConfirmEast = nintendoConfirmEast
+        self.extraHintsProvider = extraHintsProvider
         self._selectedLayout = State(initialValue: resolved)
     }
 
@@ -67,7 +73,7 @@ struct ControllerDiagramView: View {
     private func hintKey(_ layout: String) -> String {
         switch layout {
         case "playstation": return "ui.controller.diagram_hint_ps"
-        case "nintendo": return "ui.controller.diagram_hint_nintendo"
+        case "nintendo": return nintendoConfirmEast ? "ui.controller.diagram_hint_nintendo" : "ui.controller.diagram_hint_nintendo_south"
         default: return "ui.controller.diagram_hint_xbox"
         }
     }
@@ -604,6 +610,19 @@ struct ControllerDiagramView: View {
             .frame(height: 248)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibleSummary)
+
+            let extraLines = (extraHintsProvider?(lay) ?? []).filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if !extraLines.isEmpty {
+                ForEach(Array(extraLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                }
+            }
 
             Text(ui(hintKey(lay)))
                 .font(.caption)

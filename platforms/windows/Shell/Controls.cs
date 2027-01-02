@@ -38,6 +38,13 @@ namespace Psylaunch.Shell
         public List<string> SupportedTypes { get; set; }
         public Func<string> DiagramLayoutFn { get; set; }
         public Func<Dictionary<string, string>> DiagramCalloutsFn { get; set; }
+        public Func<string, List<string>> DiagramExtraHintsFn { get; set; }
+        public bool NintendoConfirmEast { get; set; }
+
+        public ShellControlBinding()
+        {
+            NintendoConfirmEast = true;
+        }
     }
 
     sealed class RowCard : Panel
@@ -829,7 +836,18 @@ namespace Psylaunch.Shell
                 };
                 string initLayout = resolveLayout(binding.Getter());
                 var initCallouts = binding.DiagramCalloutsFn != null ? binding.DiagramCalloutsFn() : binding.Callouts;
-                var diag = new ControllerDiagramControl(binding.Title, ui, initCallouts, supported, initLayout);
+                var diag = new ControllerDiagramControl(
+                    binding.Title,
+                    ui,
+                    initCallouts,
+                    supported,
+                    initLayout,
+                    binding.NintendoConfirmEast,
+                    binding.DiagramExtraHintsFn);
+                diag.PreferredHeightChanged += (s, e) =>
+                {
+                    if (onChanged != null) onChanged();
+                };
                 string lastResolvedLayout = initLayout;
                 return new RowCard(binding, diag.FocusTarget, new List<Control>(), diag, v =>
                 {
@@ -837,10 +855,11 @@ namespace Psylaunch.Shell
                     if (!string.Equals(curResolved, lastResolvedLayout, StringComparison.Ordinal))
                     {
                         lastResolvedLayout = curResolved;
-                        diag.SetLayout(curResolved);
+                        diag.SetLayout(curResolved, false);
                     }
                     var nextCallouts = binding.DiagramCalloutsFn != null ? binding.DiagramCalloutsFn() : binding.Callouts;
                     diag.SetCallouts(nextCallouts);
+                    diag.RefreshHints(false);
                 }, ui, session.DataDir, gameDirFn, gameReadyFn);
             }
 

@@ -337,8 +337,11 @@ struct MainLauncherView: View {
 
             if vm.controllerConnected {
                 let isNintendo = vm.controllerStyle == "nintendo"
+                let east = vm.manifest.nintendoConfirmEast
                 let hintKey = isNintendo
-                    ? (vm.activePage == "home" ? "ui.controller.hints_home_nintendo" : "ui.controller.hints_pages_nintendo")
+                    ? (vm.activePage == "home"
+                        ? (east ? "ui.controller.hints_home_nintendo" : "ui.controller.hints_home_nintendo_south")
+                        : (east ? "ui.controller.hints_pages_nintendo" : "ui.controller.hints_pages_nintendo_south"))
                     : (vm.activePage == "home" ? "ui.controller.hints_home" : "ui.controller.hints_pages")
                 let detKey = isNintendo
                     ? "ui.controller.detected_nintendo"
@@ -631,7 +634,9 @@ struct MainLauncherView: View {
                             subtitlePreview: ctrl.subtitlePreview,
                             supportedTypes: ctrl.type == "controller_diagram" ? vm.session.resolveDiagramSupportedTypes(ctrl) : [],
                             diagramLayout: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramLayout(ctrl) } : nil,
-                            diagramCallouts: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramCallouts(ctrl) } : nil
+                            diagramCallouts: ctrl.type == "controller_diagram" ? { vm.session.resolveDiagramCallouts(ctrl) } : nil,
+                            diagramExtraHints: ctrl.type == "controller_diagram" ? { lay in vm.session.resolveDiagramExtraHints(ctrl, layout: lay) } : nil,
+                            nintendoConfirmEast: vm.manifest.nintendoConfirmEast
                         )
                         GenericControlRow(desc: desc, vm: vm)
                     }

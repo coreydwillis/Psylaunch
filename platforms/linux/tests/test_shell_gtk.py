@@ -294,6 +294,92 @@ class LinuxShellTests(unittest.TestCase):
             app.run([])
             self.assertEqual(len(win_holder), 1)
 
+    def test_nintendo_south_confirm_and_diagram_extra_hints(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gdk, Gtk
+            from psylaunch_core import ControllerState, RuntimeSession, load_manifest
+            from psylaunch_gtk.controller_diagram import build_controller_diagram_widget
+            from psylaunch_gtk.window import PsylaunchWindow
+        except (ImportError, ValueError):
+            self.skipTest("GTK 4 bindings not available")
+        if not Gtk.init_check() or Gdk.Display.get_default() is None:
+            self.skipTest("GTK 4 display not available")
+        import shutil
+
+        with tempfile.TemporaryDirectory() as td:
+            game = Path(td) / "game_south"
+            shutil.copytree(DEMO_DIR, game)
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "supportedTypes": ["xbox", "playstation", "nintendo"],
+                "defaultLayout": "nintendo",
+                "nintendoConfirmStyle": "south",
+            }
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            manifest = load_manifest(game, platform="linux", environment="native")
+            self.assertFalse(manifest.nintendo_confirm_east)
+            data_dir = Path(td) / "data"
+            game_dir = Path(td) / "gamedir"
+            data_dir.mkdir()
+            game_dir.mkdir()
+            session = RuntimeSession(manifest, data_dir, game_dir)
+            app = Adw.Application(application_id="io.psylaunch.test.south")
+            ran: list[bool] = []
+
+            def _on_activate(_app) -> None:
+                win = PsylaunchWindow(app, session, None, "dark")
+                try:
+                    win.inject_controller_state(
+                        ControllerState(connected=True, buttons=frozenset(), style="nintendo"),
+                        now_ms=100,
+                        is_focused=True,
+                    )
+                    self.assertIn(manifest.ui_strings["ui.controller.hints_home_nintendo_south"], win._controller_hints_label.get_label())
+                    win.show_page(manifest.tabs[0].id)
+                    self.assertIn(manifest.ui_strings["ui.controller.hints_pages_nintendo_south"], win._controller_hints_label.get_label())
+
+                    extra_state = {"val": "Buttons"}
+                    outer, _focus, update_diag = build_controller_diagram_widget(
+                        "Test",
+                        manifest.ui_strings,
+                        {},
+                        supported_layouts=["xbox", "playstation", "nintendo"],
+                        initial_layout="nintendo",
+                        nintendo_confirm_east=False,
+                        extra_hints_fn=lambda lay: [f"Touchpad: {extra_state['val']}"] if lay == "playstation" else [],
+                    )
+                    labels: list[Gtk.Label] = []
+                    child = outer.get_first_child()
+                    while child is not None:
+                        if isinstance(child, Gtk.Label):
+                            labels.append(child)
+                        child = child.get_next_sibling()
+                    extra_lbl, hint_lbl = labels[0], labels[1]
+                    self.assertFalse(extra_lbl.get_visible())
+                    self.assertEqual(hint_lbl.get_label(), manifest.ui_strings["ui.controller.diagram_hint_nintendo_south"])
+
+                    update_diag("playstation", None)
+                    self.assertTrue(extra_lbl.get_visible())
+                    self.assertEqual(extra_lbl.get_label(), "Touchpad: Buttons")
+                    extra_state["val"] = "Cursor"
+                    update_diag(None, None)
+                    self.assertEqual(extra_lbl.get_label(), "Touchpad: Cursor")
+                    update_diag("xbox", None)
+                    self.assertFalse(extra_lbl.get_visible())
+                    ran.append(True)
+                finally:
+                    win.close()
+                    app.quit()
+
+            app.connect("activate", _on_activate)
+            app.run([])
+            self.assertEqual(ran, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

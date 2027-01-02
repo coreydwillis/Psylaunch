@@ -1364,6 +1364,54 @@
           "additionalProperties": { "$ref": "#/$defs/stringKey" },
           "description": "Static or custom slot label string keys for controller_diagram (merged beneath live rebindControlId labels, except LeftStick/RightStick which append bound click actions)."
         },
+        "slotControls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "GamepadL2": { "$ref": "#/$defs/identifier" },
+            "GamepadL1": { "$ref": "#/$defs/identifier" },
+            "GamepadSelect": { "$ref": "#/$defs/identifier" },
+            "GamepadR2": { "$ref": "#/$defs/identifier" },
+            "GamepadR1": { "$ref": "#/$defs/identifier" },
+            "GamepadStart": { "$ref": "#/$defs/identifier" },
+            "GamepadL3": { "$ref": "#/$defs/identifier" },
+            "GamepadR3": { "$ref": "#/$defs/identifier" },
+            "GamepadNorth": { "$ref": "#/$defs/identifier" },
+            "GamepadWest": { "$ref": "#/$defs/identifier" },
+            "GamepadSouth": { "$ref": "#/$defs/identifier" },
+            "GamepadEast": { "$ref": "#/$defs/identifier" },
+            "GamepadDpadUp": { "$ref": "#/$defs/identifier" },
+            "GamepadDpadDown": { "$ref": "#/$defs/identifier" },
+            "GamepadDpadLeft": { "$ref": "#/$defs/identifier" },
+            "GamepadDpadRight": { "$ref": "#/$defs/identifier" }
+          },
+          "description": "Maps canonical gamepad slots on controller_diagram to choice or segmented controls whose selected option labels populate callouts dynamically."
+        },
+        "extraHints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["templateKey"],
+            "properties": {
+              "templateKey": { "$ref": "#/$defs/stringKey" },
+              "layouts": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/controllerType" }
+              },
+              "visibleWhen": { "$ref": "#/$defs/predicate" },
+              "vars": {
+                "type": "object",
+                "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$" },
+                "additionalProperties": { "$ref": "#/$defs/identifier" }
+              }
+            }
+          },
+          "description": "Optional dynamic hint lines shown above the menu navigation hint on controller_diagram (supports layout filtering, predicates, and {var} substitution from linked controls)."
+        },
         "visibleWhen": {
           "$ref": "#/$defs/predicate"
         },

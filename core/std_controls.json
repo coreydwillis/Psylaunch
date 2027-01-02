@@ -23,7 +23,9 @@
     "bindingControlId",
     "rebindControlId",
     "callouts",
-    "supportedTypes"
+    "supportedTypes",
+    "slotControls",
+    "extraHints"
   ],
   "uiStrings": {
     "ui.nav.home": "Home",
@@ -107,10 +109,13 @@
     "ui.controller.hints_pages": "D-Pad/Stick: Move/Adjust   A/Cross: Select   B/Circle: Back   LB/RB: Pages   Start/Options: Launch",
     "ui.controller.hints_home_nintendo": "D-Pad/Stick: Move   A: Select   +: Launch",
     "ui.controller.hints_pages_nintendo": "D-Pad/Stick: Move/Adjust   A: Select   B: Back   L/R: Pages   +: Launch",
+    "ui.controller.hints_home_nintendo_south": "D-Pad/Stick: Move   B: Select   +: Launch",
+    "ui.controller.hints_pages_nintendo_south": "D-Pad/Stick: Move/Adjust   B: Select   A: Back   L/R: Pages   +: Launch",
     "ui.controller.diagram_title": "Controller Layout",
     "ui.controller.diagram_hint_xbox": "Menus: D-Pad or Stick navigates, A confirms, B goes back, LB/RB switches tabs",
     "ui.controller.diagram_hint_ps": "Menus: D-Pad or Stick navigates, Cross confirms, Circle goes back, L1/R1 switches tabs",
     "ui.controller.diagram_hint_nintendo": "Menus: D-Pad or Stick navigates, A confirms, B goes back, L/R switches tabs",
+    "ui.controller.diagram_hint_nintendo_south": "Menus: D-Pad or Stick navigates, B confirms, A goes back, L/R switches tabs",
     "ui.controller.layout_xbox": "Xbox",
     "ui.controller.layout_playstation": "PlayStation",
     "ui.controller.layout_nintendo": "Nintendo",
@@ -350,6 +355,56 @@
       "text": "Stick Response Curve",
       "keywords": ["curve", "acceleration", "analog", "stick"]
     },
+    "std.controls.controller_rumble_strength.title": {
+      "text": "Vibration Strength",
+      "keywords": ["rumble", "haptics", "vibration", "strength", "intensity"]
+    },
+    "std.controls.controller_gyro_mode.title": {
+      "text": "Gyro Mode",
+      "keywords": ["gyro", "motion", "lean", "aim", "dualsense", "dualshock", "switch"]
+    },
+    "std.controls.controller_gyro_mode.off": "Off",
+    "std.controls.controller_gyro_mode.lean": "Lean",
+    "std.controls.controller_gyro_mode.aim": "Aim",
+    "std.controls.controller_gyro_mode.aim_trigger": "Aim while holding trigger",
+    "std.controls.controller_gyro_sensitivity.title": {
+      "text": "Gyro Sensitivity",
+      "keywords": ["gyro", "motion", "sensitivity", "aim", "tilt"]
+    },
+    "std.controls.controller_gyro_invert.title": {
+      "text": "Invert Gyro",
+      "keywords": ["gyro", "motion", "invert", "reverse"]
+    },
+    "std.controls.controller_touchpad_mode.title": {
+      "text": "Touchpad Mode",
+      "keywords": ["touchpad", "playstation", "dualsense", "dualshock", "cursor", "buttons"]
+    },
+    "std.controls.controller_touchpad_mode.cursor": "Mouse Cursor",
+    "std.controls.controller_touchpad_mode.buttons": "Buttons",
+    "std.controls.controller_touchpad_mode.off": "Off",
+    "std.controls.controller_touchpad_left.title": {
+      "text": "Touchpad Left Half",
+      "keywords": ["touchpad", "left", "playstation", "button"]
+    },
+    "std.controls.controller_touchpad_right.title": {
+      "text": "Touchpad Right Half",
+      "keywords": ["touchpad", "right", "playstation", "button"]
+    },
+    "std.controls.touchpad_button.none": "None",
+    "std.controls.touchpad_button.select": "Back / Share",
+    "std.controls.touchpad_button.start": "Start / Options",
+    "std.controls.touchpad_button.south": "A / Cross",
+    "std.controls.touchpad_button.east": "B / Circle",
+    "std.controls.touchpad_button.west": "X / Square",
+    "std.controls.touchpad_button.north": "Y / Triangle",
+    "std.controls.touchpad_button.l1": "LB / L1",
+    "std.controls.touchpad_button.r1": "RB / R1",
+    "std.controls.touchpad_button.l3": "L3",
+    "std.controls.touchpad_button.r3": "R3",
+    "std.controls.touchpad_button.dpad_up": "D-Pad Up",
+    "std.controls.touchpad_button.dpad_down": "D-Pad Down",
+    "std.controls.touchpad_button.dpad_left": "D-Pad Left",
+    "std.controls.touchpad_button.dpad_right": "D-Pad Right",
     "std.launcher.appearance.title": {
       "text": "Appearance",
       "keywords": ["theme", "dark mode", "light mode"]
@@ -655,6 +710,101 @@
       "step": 10,
       "default": 200,
       "requiresBind": true
+    },
+    "std.controls.controller_rumble_strength": {
+      "type": "slider",
+      "titleKey": "std.controls.controller_rumble_strength.title",
+      "unitKey": "std.audio.volume.unit",
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.controls.controller_gyro_mode": {
+      "type": "choice",
+      "titleKey": "std.controls.controller_gyro_mode.title",
+      "default": "off",
+      "requiresBind": true,
+      "choices": [
+        { "value": "off", "labelKey": "std.controls.controller_gyro_mode.off" },
+        { "value": "lean", "labelKey": "std.controls.controller_gyro_mode.lean" },
+        { "value": "aim", "labelKey": "std.controls.controller_gyro_mode.aim" },
+        { "value": "aim_trigger", "labelKey": "std.controls.controller_gyro_mode.aim_trigger" }
+      ]
+    },
+    "std.controls.controller_gyro_sensitivity": {
+      "type": "slider",
+      "titleKey": "std.controls.controller_gyro_sensitivity.title",
+      "unitKey": "std.audio.volume.unit",
+      "min": 25,
+      "max": 400,
+      "step": 5,
+      "default": 100,
+      "requiresBind": true
+    },
+    "std.controls.controller_gyro_invert": {
+      "type": "toggle",
+      "titleKey": "std.controls.controller_gyro_invert.title",
+      "default": false,
+      "requiresBind": true
+    },
+    "std.controls.controller_touchpad_mode": {
+      "type": "choice",
+      "titleKey": "std.controls.controller_touchpad_mode.title",
+      "default": "cursor",
+      "requiresBind": true,
+      "choices": [
+        { "value": "cursor", "labelKey": "std.controls.controller_touchpad_mode.cursor" },
+        { "value": "buttons", "labelKey": "std.controls.controller_touchpad_mode.buttons" },
+        { "value": "off", "labelKey": "std.controls.controller_touchpad_mode.off" }
+      ]
+    },
+    "std.controls.controller_touchpad_left": {
+      "type": "choice",
+      "titleKey": "std.controls.controller_touchpad_left.title",
+      "default": "select",
+      "requiresBind": true,
+      "choices": [
+        { "value": "none", "labelKey": "std.controls.touchpad_button.none" },
+        { "value": "select", "labelKey": "std.controls.touchpad_button.select" },
+        { "value": "start", "labelKey": "std.controls.touchpad_button.start" },
+        { "value": "south", "labelKey": "std.controls.touchpad_button.south" },
+        { "value": "east", "labelKey": "std.controls.touchpad_button.east" },
+        { "value": "west", "labelKey": "std.controls.touchpad_button.west" },
+        { "value": "north", "labelKey": "std.controls.touchpad_button.north" },
+        { "value": "l1", "labelKey": "std.controls.touchpad_button.l1" },
+        { "value": "r1", "labelKey": "std.controls.touchpad_button.r1" },
+        { "value": "l3", "labelKey": "std.controls.touchpad_button.l3" },
+        { "value": "r3", "labelKey": "std.controls.touchpad_button.r3" },
+        { "value": "dpad_up", "labelKey": "std.controls.touchpad_button.dpad_up" },
+        { "value": "dpad_down", "labelKey": "std.controls.touchpad_button.dpad_down" },
+        { "value": "dpad_left", "labelKey": "std.controls.touchpad_button.dpad_left" },
+        { "value": "dpad_right", "labelKey": "std.controls.touchpad_button.dpad_right" }
+      ]
+    },
+    "std.controls.controller_touchpad_right": {
+      "type": "choice",
+      "titleKey": "std.controls.controller_touchpad_right.title",
+      "default": "start",
+      "requiresBind": true,
+      "choices": [
+        { "value": "none", "labelKey": "std.controls.touchpad_button.none" },
+        { "value": "select", "labelKey": "std.controls.touchpad_button.select" },
+        { "value": "start", "labelKey": "std.controls.touchpad_button.start" },
+        { "value": "south", "labelKey": "std.controls.touchpad_button.south" },
+        { "value": "east", "labelKey": "std.controls.touchpad_button.east" },
+        { "value": "west", "labelKey": "std.controls.touchpad_button.west" },
+        { "value": "north", "labelKey": "std.controls.touchpad_button.north" },
+        { "value": "l1", "labelKey": "std.controls.touchpad_button.l1" },
+        { "value": "r1", "labelKey": "std.controls.touchpad_button.r1" },
+        { "value": "l3", "labelKey": "std.controls.touchpad_button.l3" },
+        { "value": "r3", "labelKey": "std.controls.touchpad_button.r3" },
+        { "value": "dpad_up", "labelKey": "std.controls.touchpad_button.dpad_up" },
+        { "value": "dpad_down", "labelKey": "std.controls.touchpad_button.dpad_down" },
+        { "value": "dpad_left", "labelKey": "std.controls.touchpad_button.dpad_left" },
+        { "value": "dpad_right", "labelKey": "std.controls.touchpad_button.dpad_right" }
+      ]
     },
     "std.launcher.appearance": {
       "type": "segmented",

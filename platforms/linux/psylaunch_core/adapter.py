@@ -43,6 +43,7 @@ class LaunchPlan:
     cwd: str = ""
     env: dict[str, str] = field(default_factory=dict)
     preflight_warnings: list[str] = field(default_factory=list)
+    secret_env: dict[str, str] = field(default_factory=dict)
 
 
 class GameAdapterRunner:

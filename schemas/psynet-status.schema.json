@@ -16,13 +16,19 @@
     "schemaVersion": {
       "const": 1
     },
+    "gameId": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    },
     "state": {
       "enum": [
         "idle",
         "connecting",
         "in_room",
         "hosting",
+        "connected",
         "error",
+        "failed",
         "disconnected"
       ]
     },
@@ -36,7 +42,7 @@
     },
     "maxPlayers": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 0
     },
     "errorCode": {
       "type": ["string", "null"],
@@ -45,6 +51,10 @@
     "updatedAtUtc": {
       "type": "string",
       "format": "date-time"
+    },
+    "updatedAtUnix": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

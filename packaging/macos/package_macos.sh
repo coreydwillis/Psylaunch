@@ -52,6 +52,7 @@ chmod +x "$APP_BUNDLE/Contents/MacOS/$PRODUCT_ID"
 
 cp -R "$MANIFEST_DIR/." "$APP_BUNDLE/Contents/Resources/"
 cp "$PSYLAUNCH_DIR/core/std_controls.json" "$APP_BUNDLE/Contents/Resources/std_controls.json"
+cp "$PSYLAUNCH_DIR/core/theme_tokens.json" "$APP_BUNDLE/Contents/Resources/theme_tokens.json"
 cp "$PSYLAUNCH_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 cp "$PSYLAUNCH_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 

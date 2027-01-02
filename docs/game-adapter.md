@@ -56,16 +56,18 @@ Formal schemas live in [schemas/game-adapter.schema.json](../schemas/game-adapte
 | `read_settings` | Optional hook returning `{ "settings": { key: value } }` for `adapter_managed` controls on startup | `readSettingsResult` (`settings{}`) |
 | `on_setting_changed` | Handle custom side effects on edit and during *Restore Defaults* | `onSettingChangedResult` |
 | `run_action` | Execute button callbacks from `action_row` controls | `runActionResult` |
-| `build_launch_plan` | Produce final `{ executable, args, cwd, env, preflightWarnings }` | `buildLaunchPlanResult` |
+| `build_launch_plan` | Produce final `{ executable, args, cwd, env, preflightWarnings }` and optional `secretEnv` | `buildLaunchPlanResult` |
 
 Older adapters that do not implement `read_settings` fall back to manifest defaults for `adapter_managed` controls.
 
 ### Launch Context (`build_launch_plan`)
 When invoking `build_launch_plan`, the launcher passes:
-- `payload.launchMode`: declared mode from `home.launchModes` (such as `"default"`, `"multiplayer_join"`, or `"multiplayer_host"`).
+- `payload.launchMode`: declared mode from `home.launchModes` (such as `"default"`, `"multiplayer_join"`, `"multiplayer_host"`, or `"multiplayer_menu"`).
 - `payload.hosting`: when `launchMode` is `"multiplayer_host"` (or hosting options exist), includes `{ "mode", "world", "rules" }` with `rules` filtered to rules visible for the active hosting mode.
 - `payload.invite`: optional invite metadata object when joining a session.
 - `payload.secrets`: a key/value map of `secret` controls sent over `stdin` only. Never place secret values in `args`, `env`, `preflightWarnings`, logs, UI-tree dumps, or Problem Reports.
+- Optional `secretEnv` in the adapter response injects secret values (such as a host password) solely into the spawned game process environment. `secretEnv` values are never written to `--launch-plan-out` dumps (only key names are omitted/redacted), logs, or Problem Reports.
+- For multiplayer launches, `psynet-session.json` is written before `build_launch_plan` runs, and the spawned game receives `PSYLAUNCH_DATA_DIR`, `PSYNET_SESSION_PATH`, and `PSYNET_STATUS_PATH` unless overridden in `env`.
 
 ### Secret Redaction
 - Never echo values of `secret` controls (such as room passwords or API tokens) back in `stdout` messages, `stderr` logs, `preflightWarnings` or Problem Reports.

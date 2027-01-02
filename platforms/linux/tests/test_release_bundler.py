@@ -111,6 +111,67 @@ class TestReleaseBundlerAndFetch(unittest.TestCase):
         self.assertEqual(select_platform_asset(upd, "windows", "demo-", arch="x64").name, "demo-1.2.0-windows-x64.exe")
         self.assertIsNone(select_platform_asset(upd, "windows", "demo-", arch="arm64"))
 
+    def test_semver_and_resolve_latest_version(self) -> None:
+        self.assertLess(psylaunch_fetch.parse_semver_key("0.2.0-alpha.1"), psylaunch_fetch.parse_semver_key("0.2.0-beta.1"))
+        self.assertLess(psylaunch_fetch.parse_semver_key("0.2.0-beta.1"), psylaunch_fetch.parse_semver_key("0.2.0-rc.1"))
+        self.assertLess(psylaunch_fetch.parse_semver_key("0.2.0-rc.1"), psylaunch_fetch.parse_semver_key("0.2.0"))
+        self.assertIsNone(psylaunch_fetch.parse_semver_key("0.2.0+build.1"))
+
+        releases = [
+            {"tag_name": "v0.3.0", "draft": True, "prerelease": False},
+            {"tag_name": "v0.2.0-rc.1", "draft": False, "prerelease": True},
+            {"tag_name": "v0.2.0-beta.2", "draft": False, "prerelease": True},
+            {"tag_name": "v0.2.0-alpha.1", "draft": False, "prerelease": True},
+            {"tag_name": "v0.1.0", "draft": False, "prerelease": False},
+            {"tag_name": "v0.0.9", "draft": False, "prerelease": False},
+            {"tag_name": "not-semver", "draft": False, "prerelease": False},
+        ]
+        self.assertEqual(psylaunch_fetch.resolve_latest_version("coreydwillis/Psylaunch", channel="stable", fetcher=lambda _u: releases), "0.1.0")
+        self.assertEqual(psylaunch_fetch.resolve_latest_version("coreydwillis/Psylaunch", channel="prerelease", fetcher=lambda _u: releases), "0.2.0-rc.1")
+
+        releases_with_stable = list(releases) + [{"tag_name": "v0.2.0", "draft": False, "prerelease": False}]
+        self.assertEqual(psylaunch_fetch.resolve_latest_version("coreydwillis/Psylaunch", channel="prerelease", fetcher=lambda _u: releases_with_stable), "0.2.0")
+
+    def test_update_cli_latest_and_github_output(self) -> None:
+        from unittest import mock
+
+        commit = "c" * 40
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            dist = td_path / "dist"
+            tb, _ = build_release_tarball.build_tarball(ROOT, dist, version="0.1.0", commit=commit)
+            lock_path = td_path / "nested" / "psylaunch.lock.json"
+            gh_out = td_path / "gh_output.txt"
+
+            with mock.patch.object(psylaunch_fetch, "resolve_latest_version", return_value="0.1.0"):
+                rc = psylaunch_fetch.main([
+                    "update",
+                    "--latest",
+                    "--channel", "stable",
+                    "--repo", "coreydwillis/Psylaunch",
+                    "--lock", str(lock_path),
+                    "--tarball", str(tb),
+                    "--write-github-output", str(gh_out),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(lock_path.is_file())
+            out_text = gh_out.read_text(encoding="utf-8")
+            self.assertIn("changed=true\n", out_text)
+            self.assertIn("tag=v0.1.0\n", out_text)
+
+            gh_out_2 = td_path / "gh_output_2.txt"
+            with mock.patch.object(psylaunch_fetch, "resolve_latest_version", return_value="0.1.0"):
+                rc2 = psylaunch_fetch.main([
+                    "update",
+                    "--latest",
+                    "--channel", "stable",
+                    "--lock", str(lock_path),
+                    "--write-github-output", str(gh_out_2),
+                ])
+            self.assertEqual(rc2, 0)
+            self.assertIn("changed=false\n", gh_out_2.read_text(encoding="utf-8"))
+            self.assertIn("previous_version=0.1.0\n", gh_out_2.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

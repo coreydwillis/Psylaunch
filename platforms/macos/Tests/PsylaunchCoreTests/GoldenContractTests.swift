@@ -1445,4 +1445,105 @@ final class GoldenContractTests: XCTestCase {
             }
         }
     }
+
+    func testWave1PsyNetContractsAndSecretEnv() throws {
+        let manifest = try ManifestLoader.load(manifestDir: demoDir, platform: "macos", environment: "native", stdCatalogURL: stdURL)
+        let now = Date(timeIntervalSince1970: 1798779600)
+        let nowUnix = 1798779600
+        let ep = PsyNetEndpoint(host: "127.0.0.1", port: 27779, source: "default", isCustom: false)
+
+        try withTempDir { td in
+            let dataDir = td.appendingPathComponent("data")
+            let gameDir = td.appendingPathComponent("game")
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            let sess = try RuntimeSession(manifest: manifest, dataDir: dataDir, gameDir: gameDir)
+            try sess.setHostingRoomName("Co-op Test")
+            try sess.setHostingVisibility("anyone")
+            try sess.setHostingPort(27780)
+            try sess.setHostingSaveSlot("slot_2")
+
+            guard let hostPayload = sess.buildLaunchSessionPayload(launchMode: "multiplayer_host", invite: nil, endpoint: ep, now: now) else {
+                return XCTFail("hostPayload nil")
+            }
+            let hostRoom = hostPayload["room"] as? [String: Any]
+            XCTAssertEqual(hostRoom?["public"] as? Bool, true)
+            XCTAssertEqual(hostPayload["createdAtUnix"] as? Int, nowUnix)
+            XCTAssertEqual(hostPayload["ttlSeconds"] as? Int, Int(PsyNetFiles.sessionTtlSeconds))
+            let hdoc = hostPayload["hosting"] as? [String: Any]
+            XCTAssertEqual(hdoc?["visibility"] as? String, "anyone")
+            XCTAssertEqual(hdoc?["port"] as? Int, 27780)
+            XCTAssertEqual(hdoc?["saveSlot"] as? String, "slot_2")
+            XCTAssertNotNil(PsyNetFiles.validateSession(hostPayload, maxAgeSeconds: 300, now: now))
+
+            for vis in ["friends", "local"] {
+                try sess.setHostingVisibility(vis)
+                let vp = sess.buildLaunchSessionPayload(launchMode: "multiplayer_host", invite: nil, endpoint: ep, now: now)
+                XCTAssertEqual((vp?["room"] as? [String: Any])?["public"] as? Bool, false)
+            }
+
+            guard let menuPayload = sess.buildLaunchSessionPayload(launchMode: "multiplayer_menu", invite: nil, endpoint: ep, now: now) else {
+                return XCTFail("menuPayload nil")
+            }
+            XCTAssertEqual(menuPayload["role"] as? String, "menu")
+            XCTAssertNil(menuPayload["server"])
+            XCTAssertNil(menuPayload["room"])
+            XCTAssertNotNil(PsyNetFiles.validateSession(menuPayload, maxAgeSeconds: 300, now: now))
+
+            guard let norm = PsyNetFiles.validateStatus([
+                "schemaVersion": 1,
+                "game_id": "skyline_demo",
+                "state": "connected",
+                "room_code": "ROOM9",
+                "players": 0,
+                "max_players": 0,
+                "error_code": "",
+                "updated_at_unix": nowUnix
+            ], maxAgeSeconds: 60, now: now) else {
+                return XCTFail("snake_case status should validate")
+            }
+            XCTAssertEqual(norm["gameId"] as? String, "skyline_demo")
+            XCTAssertEqual(norm["roomCode"] as? String, "ROOM9")
+            XCTAssertEqual(JsonValues.asInt(norm["maxPlayers"]), 0)
+            XCTAssertEqual(JsonValues.asInt(norm["updatedAtUnix"]), nowUnix)
+
+            XCTAssertNil(PsyNetFiles.validateStatus(["schemaVersion": 1, "state": "connected", "players": 0, "maxPlayers": -1, "updatedAtUnix": nowUnix], now: now))
+            XCTAssertNil(PsyNetFiles.validateStatus(["schemaVersion": 1, "state": "connected", "players": 0, "maxPlayers": 0, "updated_at_unix": nowUnix - 120], maxAgeSeconds: 60, now: now))
+            XCTAssertNil(PsyNetFiles.validateStatus(["schemaVersion": 1, "state": "connected", "players": 0, "maxPlayers": 0, "token": "x", "updatedAtUnix": nowUnix], now: now))
+
+            let ui = manifest.uiStrings
+            XCTAssertTrue(PsyNetFiles.formatStatus(["state": "connecting"], uiStrings: ui).contains("Connecting"))
+            XCTAssertTrue(PsyNetFiles.formatStatus(["state": "hosting", "roomCode": "ABCD", "players": 1, "maxPlayers": 4], uiStrings: ui).contains("ABCD"))
+            XCTAssertTrue(PsyNetFiles.formatStatus(["state": "in_room", "roomCode": "ABCD", "players": 2, "maxPlayers": 4], uiStrings: ui).contains("ABCD"))
+            XCTAssertTrue(PsyNetFiles.formatStatus(["state": "connected", "players": 2, "maxPlayers": 4], uiStrings: ui).contains("2/4"))
+            XCTAssertTrue(PsyNetFiles.formatStatus(["state": "error", "errorCode": "timeout"], uiStrings: ui).contains("timeout"))
+            XCTAssertTrue(PsyNetFiles.formatStatus(["state": "failed"], uiStrings: ui).contains("failed"))
+            XCTAssertEqual(PsyNetFiles.formatStatus(["state": "idle"], uiStrings: ui), "")
+            XCTAssertEqual(PsyNetFiles.formatStatus(["state": "disconnected"], uiStrings: ui), "")
+            XCTAssertEqual(PsyNetFiles.formatStatus(nil, uiStrings: ui), "")
+
+            try sess.setValue("access_token", value: "top-secret-wave1")
+            let secScript = td.appendingPathComponent("sec_env.py")
+            try """
+            import json, sys
+            req = json.loads(sys.stdin.read())
+            s = req['payload']['secrets']['access_token']
+            print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {}, 'secretEnv': {'GAME_TOKEN': s}, 'preflightWarnings': []}}))
+            """.write(to: secScript, atomically: true, encoding: .utf8)
+            let secRunner = try GameAdapterRunner(command: ["python3", secScript.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 10000)
+            let plan = try sess.assembleLaunchPlan(adapterRunner: secRunner)
+            XCTAssertEqual(plan.secretEnv["GAME_TOKEN"], "top-secret-wave1")
+            XCTAssertNil(plan.env["GAME_TOKEN"])
+
+            let leakScript = td.appendingPathComponent("leak_env.py")
+            try """
+            import json, sys
+            req = json.loads(sys.stdin.read())
+            s = req['payload']['secrets']['access_token']
+            print(json.dumps({'protocolVersion': 1, 'ok': True, 'result': {'executable': 'x', 'args': [], 'cwd': '.', 'env': {'GAME_TOKEN': s}, 'preflightWarnings': []}}))
+            """.write(to: leakScript, atomically: true, encoding: .utf8)
+            let leakRunner = try GameAdapterRunner(command: ["python3", leakScript.path], manifestDir: td, platform: "macos", environment: "native", timeoutMs: 10000)
+            XCTAssertThrowsError(try sess.assembleLaunchPlan(adapterRunner: leakRunner))
+        }
+    }
 }

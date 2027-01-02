@@ -148,6 +148,13 @@ def run_headless_play(
         return 1
     env = os.environ.copy()
     env.update(plan.env)
+    if "PSYLAUNCH_DATA_DIR" not in plan.env:
+        env["PSYLAUNCH_DATA_DIR"] = str(session.data_dir)
+    if "PSYNET_SESSION_PATH" not in plan.env:
+        env["PSYNET_SESSION_PATH"] = str(session.data_dir / "psynet-session.json")
+    if "PSYNET_STATUS_PATH" not in plan.env:
+        env["PSYNET_STATUS_PATH"] = str(session.data_dir / "psynet-status.json")
+    env.update(plan.secret_env)
     proc = subprocess.Popen([exe, *plan.args], cwd=plan.cwd, env=env)
     if on_launched is not None:
         on_launched()

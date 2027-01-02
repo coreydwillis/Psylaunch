@@ -16,11 +16,31 @@ import urllib.request
 
 HEX_40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 HEX_64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$")
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$")
 
 
 class FetchError(RuntimeError):
     pass
+
+
+def parse_semver_key(version: str) -> tuple[int, int, int, int, int] | None:
+    m = SEMVER_RE.match((version or "").lstrip("v").strip())
+    if not m:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    kind = (m.group(4) or "").lower()
+    pre_num = int(m.group(5) or 0)
+    ranks = {"": 3, "rc": 2, "beta": 1, "alpha": 0}
+    return (major, minor, patch, ranks.get(kind, 0), pre_num)
+
+
+def _github_api_headers(url: str) -> dict[str, str]:
+    headers = {"User-Agent": "Psylaunch-Fetch/1.0", "Accept": "application/vnd.github+json"}
+    if url.startswith("https://api.github.com/"):
+        token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 def validate_lock(lock: dict) -> tuple[str, str, str, str]:
@@ -108,6 +128,44 @@ def _download_file(url: str, dest: Path) -> None:
             raise FetchError(f"Download failed ({resp.status}) for {url}")
         with dest.open("wb") as out:
             shutil.copyfileobj(resp, out)
+
+
+def _fetch_json(url: str) -> object:
+    if not url.startswith("https://"):
+        raise FetchError(f"Refusing non-HTTPS URL: {url}")
+    req = urllib.request.Request(url, headers=_github_api_headers(url))
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        if resp.status != 200:
+            raise FetchError(f"GitHub API request failed ({resp.status}) for {url}")
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def resolve_latest_version(repo: str, *, channel: str = "stable", fetcher=None) -> str | None:
+    """Return the highest matching semver release version (without leading v) for repo."""
+    if channel not in ("stable", "prerelease"):
+        raise FetchError(f"Invalid channel: {channel!r}")
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
+    fn = fetcher or _fetch_json
+    releases = fn(url)
+    if not isinstance(releases, list):
+        raise FetchError("Unexpected GitHub releases API response")
+    best_key: tuple[int, int, int, int, int] | None = None
+    best_ver: str | None = None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        is_pre = bool(rel.get("prerelease"))
+        if is_pre and channel != "prerelease":
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        ver = tag.lstrip("v")
+        key = parse_semver_key(ver)
+        if key is None:
+            continue
+        if best_key is None or key > best_key:
+            best_key = key
+            best_ver = ver
+    return best_ver
 
 
 def fetch_psylaunch(
@@ -211,8 +269,17 @@ def update_lock(
             "sha256": sha,
         }
         validate_lock(new_lock)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path.write_text(json.dumps(new_lock, indent=2) + "\n", encoding="utf-8")
         return new_lock
+
+
+def _write_github_output(out_path: Path | None, values: dict[str, str]) -> None:
+    if out_path is None:
+        return
+    with out_path.open("a", encoding="utf-8") as fh:
+        for k, v in values.items():
+            fh.write(f"{k}={v}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -228,18 +295,59 @@ def main(argv: list[str] | None = None) -> int:
 
     p_upd = sub.add_parser("update", help="Update psylaunch.lock.json to a new release version")
     p_upd.add_argument("--lock", default="psylaunch.lock.json")
-    p_upd.add_argument("--version", required=True, help="Target version (X.Y.Z or vX.Y.Z)")
+    p_upd.add_argument("--version", default=None, help="Target version (X.Y.Z or vX.Y.Z)")
+    p_upd.add_argument("--latest", action="store_true", help="Resolve latest release matching --channel")
+    p_upd.add_argument("--channel", choices=("stable", "prerelease"), default="stable")
     p_upd.add_argument("--repo", default=None, help="Override GitHub owner/repo")
     p_upd.add_argument("--tarball", default=None, help="Optional local tarball for offline testing")
+    p_upd.add_argument("--write-github-output", default=None, help="Optional path to append GitHub Actions outputs")
 
     args = parser.parse_args(argv)
     try:
         if args.cmd == "update":
+            lock_path = Path(args.lock)
+            gh_out = Path(args.write_github_output) if args.write_github_output else None
+            cur = {}
+            if lock_path.is_file():
+                cur = json.loads(lock_path.read_text(encoding="utf-8"))
+            prev_ver = str(cur.get("version") or "").strip()
+            target_repo = (args.repo or str(cur.get("repo") or "coreydwillis/Psylaunch")).strip()
+
+            if args.latest and args.version:
+                raise FetchError("Pass either --version or --latest, not both")
+            if args.latest:
+                target_ver = resolve_latest_version(target_repo, channel=args.channel)
+                if not target_ver:
+                    print(f"No published {args.channel} releases found for {target_repo}.")
+                    _write_github_output(gh_out, {"changed": "false", "previous_version": prev_ver})
+                    return 0
+            elif args.version:
+                target_ver = args.version.lstrip("v").strip()
+            else:
+                raise FetchError("Specify --version <X.Y.Z> or --latest")
+
+            if prev_ver and prev_ver == target_ver and not args.tarball:
+                print(f"Already on Psylaunch {target_ver}.")
+                _write_github_output(
+                    gh_out,
+                    {"changed": "false", "version": target_ver, "tag": f"v{target_ver}", "previous_version": prev_ver},
+                )
+                return 0
+
             new_lock = update_lock(
-                Path(args.lock),
-                version=args.version,
-                repo=args.repo,
+                lock_path,
+                version=target_ver,
+                repo=target_repo,
                 tarball_path=Path(args.tarball) if args.tarball else None,
+            )
+            _write_github_output(
+                gh_out,
+                {
+                    "changed": "true",
+                    "version": new_lock["version"],
+                    "tag": f"v{new_lock['version']}",
+                    "previous_version": prev_ver,
+                },
             )
             print(f"Updated {args.lock} -> {new_lock['version']} ({new_lock['commit'][:12]})")
             return 0

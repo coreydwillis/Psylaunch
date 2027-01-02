@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
 
 permissions:
   contents: write
@@ -75,6 +76,11 @@ jobs:
             echo "Release $GITHUB_REF_NAME already exists; never overwrite published releases."
             exit 1
           fi
+          PRE_ARGS=""
+          case "$GITHUB_REF_NAME" in
+            *-*) PRE_ARGS="--prerelease" ;;
+          esac
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "Psylaunch $GITHUB_REF_NAME" \
+            $PRE_ARGS \
             --generate-notes

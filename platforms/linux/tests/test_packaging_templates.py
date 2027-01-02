@@ -34,6 +34,7 @@ class TestPackagingTemplates(unittest.TestCase):
             for req in (
                 f"{prefix}/launcher.json",
                 f"{prefix}/std_controls.json",
+                f"{prefix}/theme_tokens.json",
                 f"{prefix}/LICENSE",
                 f"{prefix}/THIRD_PARTY_NOTICES.md",
                 f"{prefix}/install.sh",
@@ -49,6 +50,7 @@ class TestPackagingTemplates(unittest.TestCase):
             "packaging/linux/package_linux.sh",
             "packaging/flatpak/template.yml",
             "packaging/workflows/update-psylaunch.yml",
+            ".github/workflows/reusable-sync-consumer.yml",
             "docs/consuming.md",
             "THIRD_PARTY_NOTICES.md",
         ):
@@ -56,15 +58,27 @@ class TestPackagingTemplates(unittest.TestCase):
         win_ps1 = (ROOT / "packaging" / "windows" / "package_windows.ps1").read_text(encoding="utf-8")
         self.assertIn("discord-$discordId", win_ps1)
         self.assertIn("register_uri_scheme.cmd", win_ps1)
+        self.assertNotIn('"register_uri_scheme.reg"', win_ps1)
+        self.assertIn('"$productId.exe"', win_ps1)
+        self.assertIn("AssemblyFileVersion", win_ps1)
+        self.assertIn("AssemblyInformationalVersion", win_ps1)
+        self.assertIn("theme_tokens.json", win_ps1)
         self.assertIn("$strings.strings.$nameKey", win_ps1)
         mac_sh = (ROOT / "packaging" / "macos" / "package_macos.sh").read_text(encoding="utf-8")
         self.assertIn("CFBundleDisplayName", mac_sh)
         self.assertIn("NSLocalNetworkUsageDescription", mac_sh)
         self.assertIn("CFBundleIconFile", mac_sh)
+        self.assertIn("theme_tokens.json", mac_sh)
         flatpak = (ROOT / "packaging" / "flatpak" / "template.yml").read_text(encoding="utf-8")
         self.assertIn("--device=input", flatpak)
         self.assertIn("--socket=pulseaudio", flatpak)
         self.assertIn("hosting-options.json", flatpak)
+        self.assertIn("theme_tokens.json", flatpak)
+        upd_yml = (ROOT / "packaging" / "workflows" / "update-psylaunch.yml").read_text(encoding="utf-8")
+        self.assertIn("reusable-sync-consumer.yml", upd_yml)
+        reusable = (ROOT / ".github" / "workflows" / "reusable-sync-consumer.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_call:", reusable)
+        self.assertIn("--body-file", reusable)
 
 
 if __name__ == "__main__":

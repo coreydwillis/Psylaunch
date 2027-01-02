@@ -125,6 +125,16 @@ func runHeadlessPlay(
     proc.currentDirectoryURL = URL(fileURLWithPath: plan.cwd)
     var env = ProcessInfo.processInfo.environment
     for (k, v) in plan.env { env[k] = v }
+    if plan.env["PSYLAUNCH_DATA_DIR"] == nil {
+        env["PSYLAUNCH_DATA_DIR"] = session.dataDir.path
+    }
+    if plan.env["PSYNET_SESSION_PATH"] == nil {
+        env["PSYNET_SESSION_PATH"] = session.dataDir.appendingPathComponent(PsyNetFiles.sessionFilename).path
+    }
+    if plan.env["PSYNET_STATUS_PATH"] == nil {
+        env["PSYNET_STATUS_PATH"] = session.dataDir.appendingPathComponent(PsyNetFiles.statusFilename).path
+    }
+    for (k, v) in plan.secretEnv { env[k] = v }
     proc.environment = env
     try proc.run()
     onLaunched?()

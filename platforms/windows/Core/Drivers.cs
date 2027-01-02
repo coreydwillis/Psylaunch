@@ -1847,6 +1847,152 @@ namespace Psylaunch
             };
         }
 
+        public Dictionary<string, object> BuildLaunchSessionPayload(
+            string launchMode = "default",
+            IDictionary<string, object> invite = null,
+            PsyNetEndpoint endpoint = null,
+            DateTimeOffset? nowUtc = null)
+        {
+            object mpObj, enObj, gidObj, pvObj;
+            if (Manifest.Capabilities == null || !Manifest.Capabilities.TryGetValue("multiplayer", out mpObj))
+                return null;
+            var mp = mpObj as IDictionary<string, object>;
+            if (mp == null || !mp.TryGetValue("enabled", out enObj) || !(enObj is bool) || !(bool)enObj)
+                return null;
+            string role;
+            if (launchMode == "multiplayer_host") role = "host";
+            else if (launchMode == "multiplayer_join" || invite != null) role = "join";
+            else if (launchMode == "multiplayer_menu") role = "menu";
+            else return null;
+            string gameId = (mp.TryGetValue("psynetGameId", out gidObj) && gidObj is string) ? ((string)gidObj).Trim() : "";
+            if (string.IsNullOrEmpty(gameId)) return null;
+            long pv = 1;
+            if (mp.TryGetValue("protocolVersion", out pvObj) && MiniJson.IsNumber(pvObj))
+                pv = Math.Max(1L, Convert.ToInt64(pvObj, CultureInfo.InvariantCulture));
+            DateTimeOffset now = nowUtc ?? DateTimeOffset.UtcNow;
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "schemaVersion", 1L },
+                { "gameId", gameId },
+                { "protocolVersion", pv },
+                { "role", role },
+                { "createdAtUtc", now.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) },
+                { "createdAtUnix", now.ToUnixTimeSeconds() },
+                { "ttlSeconds", (long)PsyNetFiles.SessionTtlSeconds },
+            };
+            if (role != "menu")
+            {
+                var ep = endpoint ?? PsyNetClient.DiscoverServer(Manifest.Capabilities, DataDir);
+                string host = "";
+                int port = 0;
+                if (role == "join" && invite != null)
+                {
+                    object hObj, pObj;
+                    if (invite.TryGetValue("host", out hObj) && hObj is string && invite.TryGetValue("port", out pObj) && MiniJson.IsNumber(pObj))
+                    {
+                        string h = ((string)hObj).Trim();
+                        int p = Convert.ToInt32(pObj, CultureInfo.InvariantCulture);
+                        if (!string.IsNullOrEmpty(h) && p >= 1 && p <= 65535)
+                        {
+                            host = h;
+                            port = p;
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(host) || port <= 0)
+                {
+                    if (ep != null)
+                    {
+                        host = ep.Host;
+                        port = ep.Port;
+                    }
+                    else if (role == "host")
+                    {
+                        int hp = GetHostingPort();
+                        host = "127.0.0.1";
+                        port = (hp >= 1 && hp <= 65535) ? hp : PsyNetClient.DefaultPort;
+                    }
+                }
+                if (string.IsNullOrEmpty(host) || port < 1 || port > 65535) return null;
+                var room = new Dictionary<string, object>(StringComparer.Ordinal);
+                string code = "";
+                if (role == "join" && invite != null)
+                {
+                    object cObj;
+                    if (invite.TryGetValue("code", out cObj) && cObj is string) code = ((string)cObj).Trim();
+                }
+                else
+                {
+                    code = (GetHostingRoomCode() ?? "").Trim();
+                }
+                if (!string.IsNullOrEmpty(code) && code.Length <= 32)
+                    room["code"] = code;
+                if (role == "host")
+                {
+                    string rname = (GetHostingRoomName() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(rname))
+                        room["name"] = rname.Length > 64 ? rname.Substring(0, 64) : rname;
+                    room["public"] = string.Equals(GetHostingVisibility(), "anyone", StringComparison.Ordinal);
+                    room["hasPassword"] = !string.IsNullOrEmpty(GetHostingPassword());
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(GetHostingPassword()))
+                        room["hasPassword"] = true;
+                    if (invite != null)
+                    {
+                        object fpObj;
+                        if (invite.TryGetValue("fingerprint", out fpObj) && fpObj is string)
+                        {
+                            string fp = ((string)fpObj).Trim();
+                            if (!string.IsNullOrEmpty(fp)) room["fingerprint"] = fp;
+                        }
+                    }
+                }
+                payload["server"] = new Dictionary<string, object>(StringComparer.Ordinal) { { "host", host }, { "port", (long)port } };
+                payload["room"] = room;
+            }
+            if (role == "host")
+            {
+                var hctx = BuildHostingContext();
+                if (hctx != null)
+                {
+                    string mode = StrProp(hctx, "mode", "");
+                    if (!string.IsNullOrEmpty(mode))
+                    {
+                        var safeRules = new Dictionary<string, object>(StringComparer.Ordinal);
+                        object rulesObj;
+                        if (hctx.TryGetValue("rules", out rulesObj) && rulesObj is IDictionary<string, object>)
+                        {
+                            foreach (var kv in (IDictionary<string, object>)rulesObj)
+                            {
+                                var probe = new Dictionary<string, object>(StringComparer.Ordinal) { { kv.Key, kv.Value } };
+                                if (!PsyNetFiles.HasSensitiveKey(probe))
+                                    safeRules[kv.Key] = kv.Value;
+                            }
+                        }
+                        var hdoc = new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "mode", mode },
+                            { "world", StrProp(hctx, "world", "") },
+                            { "rules", safeRules },
+                        };
+                        string vis = StrProp(hctx, "visibility", "");
+                        if (vis == "anyone" || vis == "friends" || vis == "local")
+                            hdoc["visibility"] = vis;
+                        int hport = GetHostingPort();
+                        if (hport >= 1 && hport <= 65535)
+                            hdoc["port"] = (long)hport;
+                        string slot = (GetHostingSaveSlot() ?? "").Trim();
+                        if (!string.IsNullOrEmpty(slot))
+                            hdoc["saveSlot"] = slot.Length > 64 ? slot.Substring(0, 64) : slot;
+                        payload["hosting"] = hdoc;
+                    }
+                }
+            }
+            return payload;
+        }
+
         public LaunchPlan AssembleLaunchPlan(GameAdapterRunner runner, string launchMode = "default", IDictionary<string, object> invite = null)
         {
             var plan = new LaunchPlan();
@@ -1880,6 +2026,10 @@ namespace Psylaunch
                 if (res.Result.TryGetValue("env", out envObj) && envObj is IDictionary<string, object>)
                     foreach (var kv in (IDictionary<string, object>)envObj)
                         plan.Env[kv.Key] = Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
+                object secretEnvObj;
+                if (res.Result.TryGetValue("secretEnv", out secretEnvObj) && secretEnvObj is IDictionary<string, object>)
+                    foreach (var kv in (IDictionary<string, object>)secretEnvObj)
+                        plan.SecretEnv[kv.Key] = Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
                 Func<string, string, bool> secretLeaked = (secVal, cand) =>
                 {
                     if (cand == null) return false;
@@ -1997,13 +2147,22 @@ namespace Psylaunch
         public const int SessionTtlSeconds = 300;
         public const int StatusTtlSeconds = 60;
 
-        static readonly HashSet<string> ValidRoles = new HashSet<string>(StringComparer.Ordinal) { "host", "join" };
+        static readonly HashSet<string> ValidRoles = new HashSet<string>(StringComparer.Ordinal) { "host", "join", "menu" };
         static readonly HashSet<string> ValidStates = new HashSet<string>(StringComparer.Ordinal)
         {
-            "idle", "connecting", "in_room", "hosting", "error", "disconnected"
+            "idle", "connecting", "in_room", "hosting", "connected", "error", "failed", "disconnected"
+        };
+        static readonly HashSet<string> ValidVisibilities = new HashSet<string>(StringComparer.Ordinal) { "anyone", "friends", "local" };
+        static readonly Dictionary<string, string> StatusKeyAliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "game_id", "gameId" },
+            { "room_code", "roomCode" },
+            { "max_players", "maxPlayers" },
+            { "error_code", "errorCode" },
+            { "updated_at_unix", "updatedAtUnix" },
         };
 
-        static bool HasSensitiveKey(object obj)
+        internal static bool HasSensitiveKey(object obj)
         {
             var dict = obj as IDictionary<string, object>;
             if (dict != null)
@@ -2053,16 +2212,20 @@ namespace Psylaunch
 
         static readonly HashSet<string> AllowedSessionKeys = new HashSet<string>(StringComparer.Ordinal)
         {
-            "schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc"
+            "schemaVersion", "gameId", "protocolVersion", "role", "server", "room", "hosting", "createdAtUtc", "createdAtUnix", "ttlSeconds"
         };
-        static readonly HashSet<string> AllowedStatusKeys = new HashSet<string>(StringComparer.Ordinal)
+        static readonly HashSet<string> AllowedHostingKeys = new HashSet<string>(StringComparer.Ordinal)
         {
-            "schemaVersion", "state", "roomCode", "players", "maxPlayers", "errorCode", "updatedAtUtc"
+            "mode", "world", "rules", "visibility", "port", "saveSlot"
+        };
+        static readonly HashSet<string> AllowedStatusRawKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "schemaVersion", "gameId", "game_id", "state", "roomCode", "room_code", "players", "maxPlayers", "max_players", "errorCode", "error_code", "updatedAtUtc", "updatedAtUnix", "updated_at_unix"
         };
 
-        static bool IsValidGameId(string gameId)
+        static bool IsValidGameId(string gameId, int maxLen = 16)
         {
-            if (string.IsNullOrEmpty(gameId) || gameId.Length > 16) return false;
+            if (string.IsNullOrEmpty(gameId) || gameId.Length > maxLen) return false;
             for (int i = 0; i < gameId.Length; i++)
             {
                 char ch = gameId[i];
@@ -2072,7 +2235,7 @@ namespace Psylaunch
             return true;
         }
 
-        public static IDictionary<string, object> ValidateSession(object doc, int maxAgeSeconds = SessionTtlSeconds, DateTimeOffset? nowUtc = null)
+        public static IDictionary<string, object> ValidateSession(object doc, int maxAgeSeconds = SessionTtlSeconds, DateTimeOffset? nowUtc = null, bool requireCreatedUtc = false)
         {
             var dict = doc as IDictionary<string, object>;
             if (dict == null || HasSensitiveKey(dict)) return null;
@@ -2083,53 +2246,103 @@ namespace Psylaunch
             object v;
             long sv;
             if (!dict.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;
-            if (!dict.TryGetValue("gameId", out v) || !(v is string) || !IsValidGameId((string)v)) return null;
+            if (!dict.TryGetValue("gameId", out v) || !(v is string) || !IsValidGameId((string)v, 16)) return null;
             long pv;
             if (!dict.TryGetValue("protocolVersion", out v) || !TryStrictInt(v, out pv) || pv < 1) return null;
             if (!dict.TryGetValue("role", out v) || !(v is string) || !ValidRoles.Contains((string)v)) return null;
-            if (!dict.TryGetValue("server", out v)) return null;
-            var server = v as IDictionary<string, object>;
-            if (server == null) return null;
-            if (!server.TryGetValue("host", out v) || !(v is string) || string.IsNullOrWhiteSpace((string)v)) return null;
-            long port;
-            if (!server.TryGetValue("port", out v) || !TryStrictInt(v, out port) || port < 1 || port > 65535) return null;
-            if (!dict.TryGetValue("room", out v)) return null;
-            var room = v as IDictionary<string, object>;
-            if (room == null) return null;
-            foreach (string rk in room.Keys)
+            string role = (string)v;
+            bool needServerRoom = role == "host" || role == "join";
+            if (needServerRoom || dict.ContainsKey("server"))
             {
-                if (rk != "code" && rk != "name" && rk != "public" && rk != "hasPassword" && rk != "fingerprint") return null;
+                if (!dict.TryGetValue("server", out v)) return null;
+                var server = v as IDictionary<string, object>;
+                if (server == null) return null;
+                if (!server.TryGetValue("host", out v) || !(v is string) || string.IsNullOrWhiteSpace((string)v)) return null;
+                long port;
+                if (!server.TryGetValue("port", out v) || !TryStrictInt(v, out port) || port < 1 || port > 65535) return null;
             }
-            object rv;
-            if (room.TryGetValue("code", out rv))
+            if (needServerRoom || dict.ContainsKey("room"))
             {
-                var s = rv as string;
-                if (s == null || s.Length < 1 || s.Length > 32) return null;
-            }
-            if (room.TryGetValue("name", out rv))
-            {
-                var s = rv as string;
-                if (s == null || s.Length < 1 || s.Length > 64) return null;
-            }
-            if (room.TryGetValue("public", out rv) && !(rv is bool)) return null;
-            if (room.TryGetValue("hasPassword", out rv) && !(rv is bool)) return null;
-            if (room.TryGetValue("fingerprint", out rv))
-            {
-                var fp = rv as string;
-                if (fp == null || fp.Length < 1 || fp.Length > 128) return null;
-                for (int i = 0; i < fp.Length; i++)
+                if (!dict.TryGetValue("room", out v)) return null;
+                var room = v as IDictionary<string, object>;
+                if (room == null) return null;
+                foreach (string rk in room.Keys)
                 {
-                    char ch = fp[i];
-                    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ':' || ch == '_' || ch == '-'))
-                        return null;
+                    if (rk != "code" && rk != "name" && rk != "public" && rk != "hasPassword" && rk != "fingerprint") return null;
+                }
+                object rv;
+                if (room.TryGetValue("code", out rv))
+                {
+                    var s = rv as string;
+                    if (s == null || s.Length < 1 || s.Length > 32) return null;
+                }
+                if (room.TryGetValue("name", out rv))
+                {
+                    var s = rv as string;
+                    if (s == null || s.Length < 1 || s.Length > 64) return null;
+                }
+                if (room.TryGetValue("public", out rv) && !(rv is bool)) return null;
+                if (room.TryGetValue("hasPassword", out rv) && !(rv is bool)) return null;
+                if (room.TryGetValue("fingerprint", out rv))
+                {
+                    var fp = rv as string;
+                    if (fp == null || fp.Length < 1 || fp.Length > 128) return null;
+                    for (int i = 0; i < fp.Length; i++)
+                    {
+                        char ch = fp[i];
+                        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ':' || ch == '_' || ch == '-'))
+                            return null;
+                    }
                 }
             }
-            DateTimeOffset created;
-            if (!dict.TryGetValue("createdAtUtc", out v) || !TryParseUtc(v, out created)) return null;
+            if (dict.TryGetValue("hosting", out v))
+            {
+                var hosting = v as IDictionary<string, object>;
+                if (hosting == null) return null;
+                foreach (string hk in hosting.Keys)
+                {
+                    if (!AllowedHostingKeys.Contains(hk)) return null;
+                }
+                object hv;
+                if (!hosting.TryGetValue("mode", out hv) || !(hv is string) || ((string)hv).Length == 0) return null;
+                if (!hosting.TryGetValue("world", out hv) || !(hv is string)) return null;
+                if (!hosting.TryGetValue("rules", out hv) || !(hv is IDictionary<string, object>)) return null;
+                if (hosting.TryGetValue("visibility", out hv) && (!(hv is string) || !ValidVisibilities.Contains((string)hv))) return null;
+                if (hosting.TryGetValue("port", out hv))
+                {
+                    long hp;
+                    if (!TryStrictInt(hv, out hp) || hp < 1 || hp > 65535) return null;
+                }
+                if (hosting.TryGetValue("saveSlot", out hv) && (!(hv is string) || ((string)hv).Length > 64)) return null;
+            }
+            long? createdUnix = null;
+            if (dict.TryGetValue("createdAtUnix", out v))
+            {
+                long cu;
+                if (!TryStrictInt(v, out cu) || cu < 0) return null;
+                createdUnix = cu;
+            }
+            int? ttlOverride = null;
+            if (dict.TryGetValue("ttlSeconds", out v))
+            {
+                long tv;
+                if (!TryStrictInt(v, out tv) || tv < 1 || tv > 86400) return null;
+                ttlOverride = (int)tv;
+            }
+            DateTimeOffset created = DateTimeOffset.MinValue;
+            bool hasCreated = dict.TryGetValue("createdAtUtc", out v) && TryParseUtc(v, out created);
+            if (requireCreatedUtc && !hasCreated) return null;
+            if (!hasCreated && createdUnix.HasValue)
+            {
+                try { created = DateTimeOffset.FromUnixTimeSeconds(createdUnix.Value); hasCreated = true; }
+                catch { return null; }
+            }
+            if (!hasCreated) return null;
             if (maxAgeSeconds > 0)
             {
+                int effectiveTtl = ttlOverride.HasValue ? Math.Min(maxAgeSeconds, ttlOverride.Value) : maxAgeSeconds;
                 var now = nowUtc ?? DateTimeOffset.UtcNow;
-                if ((now - created).TotalSeconds > maxAgeSeconds) return null;
+                if ((now - created).TotalSeconds > effectiveTtl) return null;
             }
             return dict;
         }
@@ -2140,29 +2353,84 @@ namespace Psylaunch
             if (dict == null || HasSensitiveKey(dict)) return null;
             foreach (string k in dict.Keys)
             {
-                if (!AllowedStatusKeys.Contains(k)) return null;
+                if (!AllowedStatusRawKeys.Contains(k)) return null;
+            }
+            var norm = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var kv in dict)
+            {
+                string canon;
+                if (!StatusKeyAliases.TryGetValue(kv.Key, out canon)) canon = kv.Key;
+                if (!norm.ContainsKey(canon) || string.Equals(kv.Key, canon, StringComparison.Ordinal))
+                    norm[canon] = kv.Value;
             }
             object v;
             long sv;
-            if (!dict.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;
-            if (!dict.TryGetValue("state", out v) || !(v is string) || !ValidStates.Contains((string)v)) return null;
+            if (!norm.TryGetValue("schemaVersion", out v) || !TryStrictInt(v, out sv) || sv != 1) return null;
+            if (norm.TryGetValue("gameId", out v) && (!(v is string) || !IsValidGameId((string)v, 32))) return null;
+            if (!norm.TryGetValue("state", out v) || !(v is string) || !ValidStates.Contains((string)v)) return null;
             long players;
-            if (!dict.TryGetValue("players", out v) || !TryStrictInt(v, out players) || players < 0) return null;
+            if (!norm.TryGetValue("players", out v) || !TryStrictInt(v, out players) || players < 0) return null;
             long maxPlayers;
-            if (!dict.TryGetValue("maxPlayers", out v) || !TryStrictInt(v, out maxPlayers) || maxPlayers < 1) return null;
-            DateTimeOffset updated;
-            if (!dict.TryGetValue("updatedAtUtc", out v) || !TryParseUtc(v, out updated)) return null;
+            if (!norm.TryGetValue("maxPlayers", out v) || !TryStrictInt(v, out maxPlayers) || maxPlayers < 0) return null;
+            long? updatedUnix = null;
+            if (norm.TryGetValue("updatedAtUnix", out v))
+            {
+                long uu;
+                if (!TryStrictInt(v, out uu) || uu < 0) return null;
+                updatedUnix = uu;
+            }
+            DateTimeOffset updated = DateTimeOffset.MinValue;
+            bool hasUpdated = norm.TryGetValue("updatedAtUtc", out v) && TryParseUtc(v, out updated);
+            if (!hasUpdated && updatedUnix.HasValue)
+            {
+                try { updated = DateTimeOffset.FromUnixTimeSeconds(updatedUnix.Value); hasUpdated = true; }
+                catch { return null; }
+            }
+            if (!hasUpdated) return null;
             if (maxAgeSeconds > 0)
             {
                 var now = nowUtc ?? DateTimeOffset.UtcNow;
                 if ((now - updated).TotalSeconds > maxAgeSeconds) return null;
             }
-            return dict;
+            return norm;
+        }
+
+        public static string FormatStatus(IDictionary<string, object> status, IDictionary<string, string> uiStrings)
+        {
+            if (status == null || uiStrings == null) return "";
+            object sObj, pObj, mObj, rObj, eObj;
+            string state = status.TryGetValue("state", out sObj) && sObj is string ? (string)sObj : "";
+            string players = status.TryGetValue("players", out pObj) && pObj != null ? Convert.ToString(pObj, CultureInfo.InvariantCulture) : "0";
+            string maxPlayers = status.TryGetValue("maxPlayers", out mObj) && mObj != null ? Convert.ToString(mObj, CultureInfo.InvariantCulture) : "0";
+            string room = status.TryGetValue("roomCode", out rObj) && rObj is string ? (string)rObj : "";
+            if (state == "connecting")
+                return ManifestLoader.UiText(uiStrings, "ui.psynet.status.connecting");
+            if (state == "hosting")
+                return ManifestLoader.UiText(uiStrings, "ui.psynet.status.hosting",
+                    new KeyValuePair<string, string>("room", room),
+                    new KeyValuePair<string, string>("players", players),
+                    new KeyValuePair<string, string>("max", maxPlayers));
+            if (state == "in_room")
+                return ManifestLoader.UiText(uiStrings, "ui.psynet.status.in_room",
+                    new KeyValuePair<string, string>("room", room),
+                    new KeyValuePair<string, string>("players", players),
+                    new KeyValuePair<string, string>("max", maxPlayers));
+            if (state == "connected")
+                return ManifestLoader.UiText(uiStrings, "ui.psynet.status.connected",
+                    new KeyValuePair<string, string>("players", players),
+                    new KeyValuePair<string, string>("max", maxPlayers));
+            if (state == "error" || state == "failed")
+            {
+                string code = status.TryGetValue("errorCode", out eObj) && eObj is string && ((string)eObj).Length > 0 ? (string)eObj : state;
+                return ManifestLoader.UiText(uiStrings, "ui.psynet.status.error",
+                    new KeyValuePair<string, string>("code", code));
+            }
+            return "";
         }
 
         public static string WriteSession(string dataDir, IDictionary<string, object> session)
         {
-            if (ValidateSession(session, 0) == null)
+            if (ValidateSession(session, 0, null, true) == null)
                 throw new ArgumentException("Invalid psynet-session.json payload");
             string text = MiniJson.Write(session, true) + "\n";
             if (Encoding.UTF8.GetByteCount(text) > MaxBytes)

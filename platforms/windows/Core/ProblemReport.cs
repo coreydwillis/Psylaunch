@@ -102,7 +102,7 @@ namespace Psylaunch
             {
                 if (!File.Exists(path)) return null;
                 byte[] buf;
-                using (var fs = File.OpenRead(path))
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     long len = fs.Length;
                     long start = Math.Max(0, len - MaxLogBytes);

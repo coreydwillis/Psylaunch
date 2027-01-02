@@ -35,20 +35,22 @@ A game `launcher.json` may specify optional `#RRGGBB` overrides under `product.t
 
 ## 2. Session and Status Files
 
-All PsyNet IPC files live in the launcher's `dataDir` (never inside the game install directory) and are capped at `65536` bytes. Issue #31 defines the schemas and `PsyNetFiles` I/O helpers across all 3 cores; issue #13 wires them into the game launch and exit lifecycle.
+All PsyNet IPC files live in the launcher's `dataDir` (never inside the game install directory) and are capped at `65536` bytes. Psylaunch exports `PSYLAUNCH_DATA_DIR`, `PSYNET_SESSION_PATH`, and `PSYNET_STATUS_PATH` to the spawned game process and packages `core/theme_tokens.json` with every release bundle.
 
 | File | Schema | Owner (Writer) | Reader | TTL | Permissions |
 | --- | --- | --- | --- | --- | --- |
-| `psynet-session.json` | `schemas/psynet-session.schema.json` | Psylaunch (before game launch, wired in #13) | `psynet-ui` / game adapter | 300s (`createdAtUtc`) | `0600` (POSIX) |
-| `psynet-status.json` | `schemas/psynet-status.schema.json` | `psynet-ui` / game adapter | Psylaunch | 60s (`updatedAtUtc`) | `0600` (POSIX) |
+| `psynet-session.json` | `schemas/psynet-session.schema.json` | Psylaunch (written before `build_launch_plan`) | `psynet-ui` / game adapter | 300s (`ttlSeconds` / `createdAtUtc` / `createdAtUnix`) | `0600` (POSIX) |
+| `psynet-status.json` | `schemas/psynet-status.schema.json` | `psynet-ui` / game adapter | Psylaunch (polled live while game runs) | 60s (`updatedAtUtc` / `updatedAtUnix`) | `0600` (POSIX) |
 
 ### Security and Lifecycle Rules
 
-1. **No passwords or secrets:** Neither `psynet-session.json` nor `psynet-status.json` may contain password, passcode, secret, or token keys (`hasPassword` boolean is allowed). `PsyNetFiles` in Python, Swift, and C# rejects any payload containing sensitive keys on both write and read, and `schemas/psynet-session.schema.json` enforces `propertyNames` on `hosting.rules`.
-2. **Atomic writes:** Writers write to a temporary file in `dataDir`, set `0600` permissions on POSIX, and atomically replace the target file.
-3. **Symlink and size protection:** Readers reject symlinks (`ReparsePoint` on Windows) and files larger than `65536` bytes.
-4. **Staleness and cleanup:** Readers ignore files whose UTC timestamp exceeds the TTL (`300s` for `psynet-session.json`, `60s` for `psynet-status.json`), and `delete_psynet_session` / `DeleteSession` / `deleteSession` removes `psynet-session.json` on game exit (wired in #13).
-5. **Unknown `schemaVersion`:** Readers reject any `schemaVersion` other than `1`.
+1. **No passwords or secrets:** Neither `psynet-session.json` nor `psynet-status.json` may contain password, passcode, secret, or token keys (`hasPassword` boolean is allowed). `PsyNetFiles` in Python, Swift, and C# rejects any payload containing sensitive keys on both write and read, and `schemas/psynet-session.schema.json` enforces `propertyNames` on `hosting.rules`. Host passwords may be passed only via `secretEnv` in `build_launch_plan`, which is injected solely into the spawned child process and never written to disk, logs, or `--launch-plan-out`.
+2. **Roles and additive fields:** `psynet-session.json` supports `role` values `"host"`, `"join"`, and `"menu"` (`server` and `room` are required for `"host"` and `"join"`). It includes `createdAtUtc`, `createdAtUnix`, `ttlSeconds`, and (for `"host"`) `hosting` with `mode`, `world`, `rules`, `visibility`, `port`, and `saveSlot`.
+3. **Transition compatibility:** `psynet-status.json` accepts `state` values `idle`, `connecting`, `in_room`, `hosting`, `connected`, `error`, `failed`, and `disconnected`, plus optional `gameId` and `updatedAtUnix` (`maxPlayers` minimum `0`). During transition, `PsyNetFiles` also accepts and normalizes `psynet-ui` provisional snake_case aliases (`game_id`, `room_code`, `max_players`, `error_code`, `updated_at_unix`).
+4. **Atomic writes:** Writers write to a temporary file in `dataDir`, set `0600` permissions on POSIX, and atomically replace the target file.
+5. **Symlink and size protection:** Readers reject symlinks (`ReparsePoint` on Windows) and files larger than `65536` bytes.
+6. **Staleness and cleanup:** Readers ignore files whose UTC or Unix timestamp exceeds the TTL, and `delete_psynet_session` / `DeleteSession` / `deleteSession` removes `psynet-session.json` on launch failure, cancellation, or game exit.
+7. **Unknown `schemaVersion`:** Readers reject any `schemaVersion` other than `1`.
 
 ## 3. Legacy Game Adapter Translation
 

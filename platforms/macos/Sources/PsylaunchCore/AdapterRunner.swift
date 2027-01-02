@@ -26,6 +26,23 @@ public struct LaunchPlan: Equatable {
     public let cwd: String
     public let env: [String: String]
     public let preflightWarnings: [String]
+    public let secretEnv: [String: String]
+
+    public init(
+        executable: String,
+        args: [String],
+        cwd: String,
+        env: [String: String],
+        preflightWarnings: [String],
+        secretEnv: [String: String] = [:]
+    ) {
+        self.executable = executable
+        self.args = args
+        self.cwd = cwd
+        self.env = env
+        self.preflightWarnings = preflightWarnings
+        self.secretEnv = secretEnv
+    }
 }
 
 public final class PrepareCancelHandle {

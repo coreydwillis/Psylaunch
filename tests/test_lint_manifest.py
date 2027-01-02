@@ -673,6 +673,18 @@ class LintManifestTests(unittest.TestCase):
             self.assertTrue(any("injectSdlGamecontrollerConfig" in e for e in errors), errors)
             self.assertTrue(any("sdlSwapAbxySetting" in e for e in errors), errors)
 
+        with tempfile.TemporaryDirectory() as td:
+            game = _copy_demo(Path(td))
+            m = json.loads((game / "launcher.json").read_text(encoding="utf-8"))
+            m["capabilities"]["controller"] = {
+                "enabled": True,
+                "injectSdlGamecontrollerConfig": True,
+                "sdlSwapAbxySetting": "fov",
+            }
+            (game / "launcher.json").write_text(json.dumps(m), encoding="utf-8")
+            errors, _, _ = lint_manifest.lint_game_dir(game)
+            self.assertTrue(any("must reference a toggle control" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

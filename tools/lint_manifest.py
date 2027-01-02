@@ -1222,6 +1222,11 @@ def lint_game_dir(
             errors.append(f"{rloc}: references unknown control {ref_id!r}")
         elif control_types.get(ref_id) not in ("choice", "segmented"):
             errors.append(f"{rloc}: must reference a choice or segmented control (got {control_types.get(ref_id)!r})")
+    if deferred_sdl_swap_ref is not None and deferred_sdl_swap_ref in control_ids:
+        if control_types.get(deferred_sdl_swap_ref) != "toggle":
+            errors.append(
+                f"capabilities.controller.sdlSwapAbxySetting: must reference a toggle control (got {control_types.get(deferred_sdl_swap_ref)!r})"
+            )
 
     hosting_file = launcher.get("hostingOptionsFile")
     if hosting_file:
